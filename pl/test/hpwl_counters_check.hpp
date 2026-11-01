@@ -11,6 +11,7 @@
 
 #include "modules/hpwl_gradient/cycle_counters.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
@@ -43,10 +44,11 @@ inline int check_counter_log(const CounterEntry* log, const std::vector<pinrec::
 
     int entry = 0;
     uint64_t previous_stamp = 0;
-    // The next entry, which must be `id`; its span since the previous stage mark goes to `stage`. Meow.
-    const auto take_stage = [&](uint32_t id, long k, uint64_t beats) -> uint64_t {
+    // The next entry, which must be `id`; its span since the previous stage mark goes to `stage`.
+    // stamp_entries_on reads the stamp that many entries later. Meow.
+    const auto take_stage = [&](uint32_t id, long k, uint64_t beats, int stamp_entries_on = 0) -> uint64_t {
         if (entry >= num_entries || log[entry + 1].id != id) { fail("mark out of order", k, entry < num_entries ? (long)log[entry + 1].id : -1, id); return 0; }
-        const uint64_t stamp = log[entry + 1].cycle;
+        const uint64_t stamp = log[std::min(entry + 1 + stamp_entries_on, num_entries)].cycle;
         if (stamp < previous_stamp) fail("stamp went backwards", k, (long)stamp, (long)previous_stamp);
         const uint64_t span = stamp - previous_stamp;
         out.stage[id] += span;
@@ -65,7 +67,9 @@ inline int check_counter_log(const CounterEntry* log, const std::vector<pinrec::
         if (d.num_slot_beats > 0) take_stage(plalgo::MARK_LOAD, k, d.num_slot_beats);
         if (d.num_macro_beats > 0) take_stage(plalgo::MARK_REFRESH, k, d.num_macro_beats);
         take_stage(plalgo::MARK_GROUP_ENDS, k, pinrec::NUM_GROUP_ENDS);
-        const uint64_t beat_span = take_stage(plalgo::MARK_BEAT_LOOP, k, d.num_beats);
+        // MARK_BEAT_LOOP's write carries a constant, so HLS schedules it as report_probes starts (seen in
+        // hw_emu: always 5 cycles). The first probe entry carries data read from the probes: that is the end. Meow.
+        const uint64_t beat_span = take_stage(plalgo::MARK_BEAT_LOOP, k, d.num_beats, 1);
         uint64_t probe_values[9];
         for (int p = 0; p < 9; p++) {
             const uint32_t id = plalgo::PROBE_RECORDS_STARVED + p;

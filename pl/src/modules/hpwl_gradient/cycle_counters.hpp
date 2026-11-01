@@ -69,8 +69,9 @@ fetch_records:
     }
 }
 
-// Runs after the probes: the beat loop's mark, stamped when the last beat entered stage C (stage C's
-// remaining ~60 pipeline cycles fall into the next span). Meow.
+// Runs after the probes. MARK_BEAT_LOOP only opens the group: its write carries a constant, so HLS
+// schedules it at this process's start. PROBE_RECORDS_STARVED's stamp is the beat loop's end, the last
+// beat entering stage C (stage C's remaining ~60 pipeline cycles fall into the next span). Meow.
 static void report_probes(hls::stream<ProbeCounts>& records_counts, hls::stream<ProbeCounts>& pins_counts,
                           hls::stream<ProbeCounts>& sums_counts, hls::stream<CounterMark>& marks) {
     const ProbeCounts records = records_counts.read(), pins = pins_counts.read(), sums = sums_counts.read();
