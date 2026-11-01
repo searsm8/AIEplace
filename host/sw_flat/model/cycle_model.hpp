@@ -2,12 +2,14 @@
 #define SW_FLAT_CYCLE_MODEL_HPP
 
 // cycle_model.hpp -- device cycles per chunked gradient evaluation (one axis), per phase, from a
-// Chunked design's static trip counts and its borrowed op lists. Started as a copy of
+// Chunked design's static trip counts and its borrowed blocks. Started as a copy of
 // vck5000/bring_up/beat_packer/cycle_model.hpp @ ef62dba (#47 M0); rewritten for the borrowed-copy exchange
 // (#47 B3, .claude/1_REVIEW/reports/PLAN_47_mailbox_redesign_20261006.md):
 //
-//   TODAY   hpwl_gradient_CU as built (B3 + C8): send_borrowed_pass (shared-row load + send ops),
-//           compute_pass, merge_borrowed_pass (shared-row reload + merge ops + shared-row drain).
+//   TODAY   hpwl_gradient_CU as B3 built it (+ C8): send_borrowed_pass (shared-row load + send ops),
+//           compute_pass, merge_borrowed_pass (shared-row reload + merge ops + shared-row drain). Kept as
+//           the baseline the others are measured against; B3's passes and its op lists were deleted
+//           2026-10-29 (#47 D), so b3_op_counts gives the lists' lengths in closed form.
 //   FUSED   B4: send and merge ride on iteration_update's chunk-major stream, so send_borrowed_pass and
 //           merge_borrowed_pass's reload / drain disappear. Charged instead: each block's beats, written
 //           (send) and read (merge) as if DDR-bound, and merge stalls on a lane that needs more adds
@@ -145,6 +147,20 @@ inline long merge_stall_cycles(const Chunked& ch, int owner, const std::vector<l
     return stalls;
 }
 
+// The lengths of B3's send and merge op lists for one block (its generator, beat_packer.hpp
+// borrowed_block_ops, deleted in #47 D; held equal to it on every block of 4 chunked designs). Send:
+// one ENTRY per node and every half-row beat of the block. Merge: one ENTRY per node and the half-row
+// beats up to the last one an entry reads -- bank b's i-th entry needs beat i * BANKS/LANES + b/LANES. Meow.
+inline void b3_op_counts(const Chunk& borrower, const Chunk::BorrowedBlock& block, long& send_ops, long& merge_ops) {
+    std::vector<long> per_bank(BANKS, 0);
+    for (long i = block.first; i < block.first + block.count; i++) per_bank[borrower.enc.bank[borrower.borrowed_order[i]]]++;
+    long merge_beats = 0;
+    for (int b = 0; b < BANKS; b++)
+        if (per_bank[b]) merge_beats = std::max(merge_beats, (per_bank[b] - 1) * (BANKS / LANES) + b / LANES + 1);
+    send_ops  = block.count + block.rows * BANKS / LANES;
+    merge_ops = block.count + merge_beats;
+}
+
 inline Phases model_cycles(const Chunked& ch, Variant v, int adders_per_lane = 2) {
     Phases p;
     const bool chunked = ch.num_chunks > 1, fused = chunked && v == Variant::FUSED;
@@ -173,9 +189,10 @@ inline Phases model_cycles(const Chunked& ch, Variant v, int adders_per_lane = 2
                 p.update_send  += block.rows * BANKS / LANES;
                 p.update_merge += block.rows * BANKS / LANES;
             } else {
-                const BorrowedOps ops = block_ops(ch, c, block, owner_slot);
-                p.send  += (long)ops.send.size() + O;
-                p.merge += (long)ops.merge.size() + O;
+                long send_ops, merge_ops;
+                b3_op_counts(c, block, send_ops, merge_ops);
+                p.send  += send_ops + O;
+                p.merge += merge_ops + O;
             }
         }
     return p;

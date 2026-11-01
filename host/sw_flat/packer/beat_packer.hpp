@@ -104,8 +104,8 @@
 //  C7  Borrowed nodes sit in the chunk's borrowed rows, [first_borrowed_slot, first_fixed_slot): one block per
 //      owner, owners ascending, each block starting on a fresh row; inside a block every bank fills
 //      its rows in emission order (the owner's slot order). borrowed_order lists the borrowed nodes in that
-//      order, borrowed_blocks the blocks. Every block's send and merge op lists fit BORROWED_BUFFER_ROWS.
-//      Capacity is checked on num_slots, so it covers the borrowed rows.       [check_chunked]
+//      order, borrowed_blocks the blocks. Capacity is checked on num_slots, so it covers the borrowed
+//      rows. (Each block's fit in the exchange's ring: borrowed_fusion.hpp.)  [check_chunked]
 //  C8  Shared owned nodes (borrowed by another chunk) take the lowest owned rows of their bank, so
 //      every one sits below first_private_slot: the borrowed passes reload / drain only that prefix.
 //      Rows only -- banks, and so beats and hazards, are unchanged.            [check_chunked]
@@ -1128,8 +1128,8 @@ inline int check(const Netlist& nl, const Encoded& enc, const Config& cfg) {
 //
 // Borrowed nodes' values move through the borrowers' BORROWED rows (C7): the owner writes a block's positions
 // into the borrower's position image and later adds what the borrower drained into the same block of
-// the gradient image into its own (pin_record.hpp BorrowedBlockDesc). Every DDR access is sequential; the
-// random side is always on chip. Meow.
+// the gradient image into its own (iteration_update_CU's fused exchange, borrowed_fusion.hpp). Every DDR
+// access is sequential; the random side is always on chip. Meow.
 
 struct Chunk {
     Encoded enc;                             // local: enc.work node ids are chunk-local
@@ -1395,53 +1395,7 @@ inline Chunked encode_chunked(const Netlist& nl, const Config& cfg, long capacit
     return ch;
 }
 
-// One borrowed block's op lists (pin_record.hpp BorrowedBlockDesc), from its entries in emission order: each
-// entry's bank and the owner slot it carries; its row is the next of its bank, from the block's
-// first row. Send: BORROWED_BEAT writes the next half-row as soon as every bank of that half has put its
-// last entry there. Merge: BORROWED_BEAT loads a half-row just before its first entry needs it. Either
-// list is infeasible if a buffer row would be reused before it is written out (send) or used (merge)
-// -- the block needs more than BORROWED_BUFFER_ROWS rows in flight. Meow.
-struct BorrowedOps { std::vector<uint32_t> send, merge; bool feasible = true; long max_rows_in_flight = 0; };
-
-inline BorrowedOps borrowed_block_ops(const std::vector<long>& owner_slots, const std::vector<int>& banks, long rows) {
-    BorrowedOps t;
-    const long R = BORROWED_BUFFER_ROWS, beats = rows * BANKS / LANES;
-    std::vector<long> total(BANKS, 0), placed(BANKS, 0);
-    for (int b : banks) total[b]++;
-    auto half_final = [&](long beat) {   // every bank of the half has placed its entry for that row, or never will
-        const long row = beat * LANES / BANKS, half = beat % (BANKS / LANES);
-        for (int b = (int)half * LANES; b < (int)(half + 1) * LANES; b++) if (placed[b] <= row && total[b] > row) return false;
-        return true;
-    };
-    long written = 0;
-    for (size_t i = 0; i < banks.size(); i++) {
-        const long row = placed[banks[i]];
-        if ((row - R + 1) * (BANKS / LANES) > written) t.feasible = false;   // buffer row still holds row - R
-        t.max_rows_in_flight = std::max(t.max_rows_in_flight, row + 1 - written * LANES / BANKS);
-        t.send.push_back(make_borrowed_entry((uint32_t)owner_slots[i], banks[i]));
-        placed[banks[i]]++;
-        while (written < beats && half_final(written)) { t.send.push_back(BORROWED_BEAT_OP); written++; }
-    }
-    while (written < beats) { t.send.push_back(BORROWED_BEAT_OP); written++; }
-
-    std::fill(placed.begin(), placed.end(), 0);   // now: entries consumed per bank
-    long loaded = 0;
-    for (size_t i = 0; i < banks.size(); i++) {
-        const int b = banks[i];
-        const long need = placed[b] * (BANKS / LANES) + b / LANES;
-        for (; loaded <= need; loaded++) {
-            const long row = loaded * LANES / BANKS, half = loaded % (BANKS / LANES);
-            for (int k = (int)half * LANES; k < (int)(half + 1) * LANES; k++)
-                if (row >= R && placed[k] <= row - R && total[k] > row - R) t.feasible = false;   // row - R not used yet
-            t.merge.push_back(BORROWED_BEAT_OP);
-        }
-        t.merge.push_back(make_borrowed_entry((uint32_t)owner_slots[i], b));
-        placed[b]++;
-    }
-    return t;
-}
-
-// Owner-side slot of every owned node, for the borrowed ops. Meow.
+// Owner-side slot of every owned node, for the borrowed exchange. Meow.
 inline std::vector<long> owner_slots_of(const Chunked& ch) {
     std::vector<long> owner_slot(ch.global.kind.size(), -1);
     for (int j = 0; j < ch.num_chunks; j++)
@@ -1449,17 +1403,6 @@ inline std::vector<long> owner_slots_of(const Chunked& ch) {
             if (!ch.chunks[j].borrowed[l] && ch.owner[ch.chunks[j].work_node[l]] == j)
                 owner_slot[ch.chunks[j].work_node[l]] = ch.chunks[j].enc.node_slot[l];
     return owner_slot;
-}
-
-inline BorrowedOps block_ops(const Chunked& ch, const Chunk& borrower, const Chunk::BorrowedBlock& block, const std::vector<long>& owner_slot) {
-    std::vector<long> slots;
-    std::vector<int> banks;
-    for (long i = block.first; i < block.first + block.count; i++) {
-        const int l = borrower.borrowed_order[i];
-        slots.push_back(owner_slot[borrower.work_node[l]]);
-        banks.push_back(borrower.enc.bank[l]);
-    }
-    return borrowed_block_ops(slots, banks, block.rows);
 }
 
 // Slot-major position image of chunk k, one axis. Own cells/macros carry their position, fixed
@@ -1484,8 +1427,6 @@ struct ChunkedDevice {
     std::vector<float>            slot_images;    // slot-major, each chunk a whole number of beats
     std::vector<MacroBeat>        macro_beats;
     std::vector<SlotBeat>         macro_offsets;  // beat for beat with macro_beats, this axis
-    std::vector<BorrowedBlockDesc> borrowed_blocks;  // per owner, borrowers ascending (ChunkDesc first_borrowed_block, num_borrowers)
-    std::vector<uint32_t>          borrowed_ops;     // every borrowed block's send and merge ops
     std::vector<float>            offset_table;
     int                           offset_bits = 0;
 };
@@ -1495,9 +1436,6 @@ inline ChunkedDevice chunked_device_arrays(const Chunked& ch, int axis, const st
     ChunkedDevice dev;
     dev.offset_table  = ch.global.offset_table[axis];
     dev.offset_bits   = ch.chunks[0].enc.offset_bits;
-    std::vector<long> slot_beat_offset(ch.num_chunks + 1, 0);
-    for (int k = 0; k < ch.num_chunks; k++) slot_beat_offset[k + 1] = slot_beat_offset[k] + ch.chunks[k].enc.num_slots / LANES;
-    const std::vector<long> owner_slot = owner_slots_of(ch);
     for (int k = 0; k < ch.num_chunks; k++) {
         const Chunk& c = ch.chunks[k];
         if (c.enc.offset_bits != dev.offset_bits) { fprintf(stderr, "chunks disagree on offset_bits\n"); exit(2); }
@@ -1513,23 +1451,6 @@ inline ChunkedDevice chunked_device_arrays(const Chunked& ch, int axis, const st
         d.first_fixed_slot     = (int32_t)c.enc.first_fixed_slot;
         d.macro_beat_offset    = (int32_t)dev.macro_beats.size();
         d.num_macro_beats      = (int32_t)c.enc.macro_beats.size();   // SKIP beats included
-        d.first_borrowed_block = (int32_t)dev.borrowed_blocks.size();
-        for (int borrower = 0; borrower < ch.num_chunks; borrower++)   // this chunk as owner (C7)
-            for (const Chunk::BorrowedBlock& block : ch.chunks[borrower].borrowed_blocks) {
-                if (block.owner != k) continue;
-                const BorrowedOps ops = block_ops(ch, ch.chunks[borrower], block, owner_slot);
-                if (!ops.feasible) { fprintf(stderr, "borrowed block %d -> %d needs more than %d buffer rows\n", k, borrower, BORROWED_BUFFER_ROWS); exit(2); }
-                BorrowedBlockDesc block_desc;
-                block_desc.send_op_offset = (int32_t)dev.borrowed_ops.size();
-                block_desc.num_send_ops = (int32_t)ops.send.size();
-                dev.borrowed_ops.insert(dev.borrowed_ops.end(), ops.send.begin(), ops.send.end());
-                block_desc.merge_op_offset = (int32_t)dev.borrowed_ops.size();
-                block_desc.num_merge_ops = (int32_t)ops.merge.size();
-                dev.borrowed_ops.insert(dev.borrowed_ops.end(), ops.merge.begin(), ops.merge.end());
-                block_desc.block_beat_offset = (int32_t)(slot_beat_offset[borrower] + block.start_row * BANKS / LANES);
-                dev.borrowed_blocks.push_back(block_desc);
-            }
-        d.num_borrowers        = (int32_t)dev.borrowed_blocks.size() - d.first_borrowed_block;
         dev.desc.push_back(d);
 
         dev.records.insert(dev.records.end(), c.enc.records[axis].begin(), c.enc.records[axis].end());
@@ -1548,55 +1469,9 @@ inline std::vector<int> chunked_large_nets(const Chunked& ch) {
     return large_nets;
 }
 
-// Replays one block's send and merge ops on NODE IDS, exactly as the device moves floats (row buffer,
-// per-bank row counters, half-row beats), and checks that every borrower slot of the block receives
-// its own node from the owner, and that every merge entry adds that node into its owner slot. A buffer
-// row reused too early, a wrong bank or row, or a beat out of place all show as a wrong node. Meow.
-inline bool borrowed_ops_deliver(const Chunked& ch, const Chunk& borrower, const Chunk::BorrowedBlock& block, const BorrowedOps& ops) {
-    const Chunk& owner = ch.chunks[block.owner];
-    std::vector<int> owner_node(owner.enc.num_slots, -1), borrower_node(borrower.enc.num_slots, -1);
-    for (size_t l = 0; l < owner.work_node.size(); l++) if (owner.enc.node_slot[l] >= 0) owner_node[owner.enc.node_slot[l]] = owner.work_node[l];
-    for (size_t l = 0; l < borrower.work_node.size(); l++) if (borrower.enc.node_slot[l] >= 0) borrower_node[borrower.enc.node_slot[l]] = borrower.work_node[l];
-    const long R = BORROWED_BUFFER_ROWS, first_slot = block.start_row * BANKS;
-    std::vector<int> buffer(BANKS * R, -1), row(BANKS, 0);
-    long beat = 0;
-    for (uint32_t op : ops.send) {
-        if (op & BORROWED_BEAT_OP) {
-            const long r = beat * LANES / BANKS, half = beat % (BANKS / LANES);
-            for (int j = 0; j < LANES; j++) {
-                const int b = (int)half * LANES + j;
-                const long slot = first_slot + beat * LANES + j;
-                const int want = slot < borrower.enc.num_slots ? borrower_node[slot] : -2;
-                if (want >= 0 && buffer[b * R + r % R] != want) return false;   // a real slot got the wrong node
-            }
-            beat++;
-        } else {
-            const int b = borrowed_entry_bank(op);
-            buffer[b * R + row[b]++ % R] = owner_node[borrowed_entry_slot(op)];
-        }
-    }
-    if (beat != block.rows * BANKS / LANES) return false;
-    std::fill(buffer.begin(), buffer.end(), -1);
-    std::fill(row.begin(), row.end(), 0);
-    beat = 0;
-    for (uint32_t op : ops.merge) {
-        if (op & BORROWED_BEAT_OP) {
-            const long r = beat * LANES / BANKS, half = beat % (BANKS / LANES);
-            for (int j = 0; j < LANES; j++) buffer[((int)half * LANES + j) * R + r % R] = borrower_node[first_slot + beat * LANES + j];
-            beat++;
-        } else {
-            const int b = borrowed_entry_bank(op);
-            const int node = buffer[b * R + row[b]++ % R];
-            if (node < 0 || node != owner_node[borrowed_entry_slot(op)]) return false;   // adds another node's gradient
-        }
-    }
-    return true;
-}
-
 // Chunked checker: every chunk decodes on its own (local slots -> parsed geometry); the union must
-// be the in-scope netlist exactly. Plus ownership, capacity, the borrowed layout (C7), and the borrowed ops
-// replayed on node ids: every borrowed node's slot receives the node its borrower expects, and every merge
-// adds into that node's owner slot. Meow.
+// be the in-scope netlist exactly. Plus ownership, capacity, and the borrowed layout (C7). The exchange's
+// op lists are checked where they are built (borrowed_fusion.hpp, iteration_update_CU_test). Meow.
 inline int check_chunked(const Netlist& nl, const Chunked& ch, const Config& cfg) {
     Failures fail;
     if (!ch.fits) { fail("no chunk count fits the capacity", ch.capacity); return fail.count; }
@@ -1664,9 +1539,6 @@ inline int check_chunked(const Netlist& nl, const Chunked& ch, const Config& cfg
                     if (e.node_slot[l] != next_row[e.bank[l]]++ * BANKS + e.bank[l]) { fail("a bank's rows in a borrowed block not in emission order (C7)", k); break; }
                 }
                 if (*std::max_element(next_row.begin(), next_row.end()) - block.start_row != block.rows) fail("borrowed block row count (C7)", k);
-                const BorrowedOps ops = block_ops(ch, c, block, owner_slot);
-                if (!ops.feasible) fail("borrowed block needs more than BORROWED_BUFFER_ROWS rows in flight (C7)", k);
-                if (!borrowed_ops_deliver(ch, c, block, ops)) fail("borrowed ops deliver a node to the wrong slot (C7)", k);
                 row += block.rows;
                 covered += block.count;
             }
