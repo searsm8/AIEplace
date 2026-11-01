@@ -23,7 +23,11 @@ extern "C" void hpwl_gradient_CU_top(
         int                             offset_bits,
         float                           inv_gamma,
         float                           inv_lut_step,
-        int64_t*                        hpwl_total_fixed) {
+        int64_t*                        hpwl_total_fixed
+#ifdef PL_HPWL_COUNTERS
+        , CounterEntry*                 counters
+#endif
+        ) {
 #pragma HLS INTERFACE m_axi port=chunks         bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=group_ends     bundle=gmem9 offset=slave max_widen_bitwidth=32
 #pragma HLS INTERFACE m_axi port=records        bundle=gmem1 offset=slave
@@ -38,6 +42,16 @@ extern "C" void hpwl_gradient_CU_top(
 #pragma HLS INTERFACE m_axi port=hpwl_total_fixed bundle=gmem5 offset=slave
 #pragma HLS INTERFACE m_axi port=grad           bundle=gmem8 offset=slave
 
+#ifdef PL_HPWL_COUNTERS
+#pragma HLS INTERFACE m_axi port=counters bundle=gmem4 offset=slave
+#pragma HLS DATAFLOW // the recorder's cycle count must run while the CU does, so they are two processes. Meow.
+    hls::stream<CounterMark> marks;
+#pragma HLS STREAM variable=marks depth=32
+    hpwl_gradient_CU(chunks, group_ends, num_chunks, records, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
+                     offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed, marks);
+    cycle_recorder(marks, counters);
+#else
     hpwl_gradient_CU(chunks, group_ends, num_chunks, records, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
                      offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed);
+#endif
 }

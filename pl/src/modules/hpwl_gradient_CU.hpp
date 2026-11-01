@@ -59,6 +59,44 @@ namespace plalgo {
 #endif
 constexpr int BEAT_FIFO_DEPTH = PL_BEAT_FIFO_DEPTH;
 
+#ifdef PL_HPWL_COUNTERS
+// gradient_beat_loop with a stream_probe on each of its three streams (the DDR read becomes a stage of
+// its own to give the first one a stream): same stages, deeper FIFOs, so the deadlock bound above holds. Meow.
+static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats,
+                               const int group_end_REG[pinrec::NUM_GROUP_ENDS],
+                               const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
+                               const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
+                               const LutPair lut_BRAM[EXP_LOOKUPS][GRAD_LUT_MAX], int lut_size,
+                               float inv_lut_step, float inv_gamma,
+                               float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot,
+                               int offset_bits, int64_t& chunk_hpwl_fixed, hls::stream<CounterMark>& marks) {
+#pragma HLS DATAFLOW
+    hls::stream<pinrec::RecordBeat> ddr_beats, record_beats;
+    hls::stream<PinBeat> stage_a_beats, pin_beats;
+    hls::stream<SumBeat> stage_b_beats, sum_beats;
+    hls::stream<NetBbox> net_bboxes;
+    hls::stream<NetSum>  net_sums;
+    hls::stream<ProbeCounts> records_counts, pins_counts, sums_counts;
+#pragma HLS STREAM variable=ddr_beats depth=4
+#pragma HLS STREAM variable=record_beats depth=4
+#pragma HLS STREAM variable=stage_a_beats depth=4
+#pragma HLS STREAM variable=pin_beats depth=BEAT_FIFO_DEPTH
+#pragma HLS STREAM variable=stage_b_beats depth=4
+#pragma HLS STREAM variable=sum_beats depth=BEAT_FIFO_DEPTH
+#pragma HLS STREAM variable=net_bboxes depth=16
+#pragma HLS STREAM variable=net_sums depth=16
+
+    fetch_records(records_DDR, num_beats, ddr_beats);
+    stream_probe(ddr_beats, record_beats, num_beats, records_counts);
+    hpwl_CU(record_beats, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,
+            stage_a_beats, net_bboxes, chunk_hpwl_fixed);
+    stream_probe(stage_a_beats, pin_beats, num_beats, pins_counts);
+    wa_sums(pin_beats, net_bboxes, num_beats, lut_BRAM, lut_size, inv_lut_step, stage_b_beats, net_sums);
+    stream_probe(stage_b_beats, sum_beats, num_beats, sums_counts);
+    wa_gradient(sum_beats, net_sums, num_beats, inv_gamma, grad_URAM, first_fixed_slot);
+    report_probes(records_counts, pins_counts, sums_counts, marks);
+}
+#else
 static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats,
                                const int group_end_REG[pinrec::NUM_GROUP_ENDS],
                                const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
@@ -87,6 +125,7 @@ static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_be
     // Stage C: read each pin's sum trees, compute its gradient, scatter-add results into grad_URAM
     wa_gradient(sum_beats, net_sums, num_beats, inv_gamma, grad_URAM, first_fixed_slot);   // wa_gradient.hpp
 }
+#endif // PL_HPWL_COUNTERS
 
 static void hpwl_gradient_CU(
         const pinrec::ChunkDesc*        chunks_DDR,        // [num_chunks]
@@ -104,7 +143,8 @@ static void hpwl_gradient_CU(
         int                             offset_bits,
         float                           inv_gamma,
         float                           inv_lut_step,
-        int64_t&                        hpwl_total_fixed) { // this axis, pinrec::hpwl_to_fixed units
+        int64_t&                        hpwl_total_fixed  // this axis, pinrec::hpwl_to_fixed units
+        PL_MARKS_PARAM) {
 
     ONCHIP_ARRAY float pos_URAM[pinrec::BANKS][ROWS_PER_BANK];
 #pragma HLS ARRAY_PARTITION variable=pos_URAM complete dim=1
@@ -124,8 +164,8 @@ static void hpwl_gradient_CU(
     int group_end_REG[pinrec::NUM_GROUP_ENDS];
 #pragma HLS ARRAY_PARTITION variable=group_end_REG complete dim=0
 
-    load_offset_table(offset_table_DDR, offset_table_size, offset_BRAM);   // record_gather.hpp
-    load_exp_lut(exp_lut_DDR, lut_size, lut_BRAM);   // wa_sums.hpp
+    load_offset_table(offset_table_DDR, offset_table_size, offset_BRAM PL_MARKS_ARG);   // record_gather.hpp
+    load_exp_lut(exp_lut_DDR, lut_size, lut_BRAM PL_MARKS_ARG);   // wa_sums.hpp
 
     int64_t hpwl_sum = 0;
     // For each chunk: load all its positions (owned, borrowed, fixed) into URAM, compute every one of
@@ -137,18 +177,21 @@ compute_pass:
         const int movable_slot_beats = desc.first_fixed_slot / pinrec::LANES;
         int64_t chunk_hpwl_fixed;
         load_pos_zero_grad(pos_DDR + desc.slot_beat_offset, desc.num_slot_beats, movable_slot_beats,   // slot_arrays.hpp
-                           pos_URAM, grad_URAM);
-        refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM);   // slot_arrays.hpp; borrowed macros arrived with the borrowed rows (C6)
-        load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG);   // record_gather.hpp
+                           pos_URAM, grad_URAM PL_MARKS_ARG);
+        refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM PL_MARKS_ARG);   // slot_arrays.hpp; borrowed macros arrived with the borrowed rows (C6)
+        load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG PL_MARKS_ARG);   // record_gather.hpp
         gradient_beat_loop(records_DDR + desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM,   // this file
                            offset_BRAM, lut_BRAM, lut_size, inv_lut_step, inv_gamma, grad_URAM,
-                           desc.first_fixed_slot, offset_bits, chunk_hpwl_fixed);
+                           desc.first_fixed_slot, offset_bits, chunk_hpwl_fixed PL_MARKS_ARG);
         hpwl_sum += chunk_hpwl_fixed;
         // pos_URAM is passed as the fold's scratch accumulator: positions are dead once the beat loop is done. Meow.
-        fold_macro_pins(macro_beats_DDR + desc.macro_beat_offset, desc.num_macro_beats, grad_URAM, pos_URAM);   // slot_arrays.hpp
-        drain_slot_array(grad_URAM, movable_slot_beats, grad_DDR + desc.slot_beat_offset);   // slot_arrays.hpp
+        fold_macro_pins(macro_beats_DDR + desc.macro_beat_offset, desc.num_macro_beats, grad_URAM, pos_URAM PL_MARKS_ARG);   // slot_arrays.hpp
+        drain_slot_array(grad_URAM, movable_slot_beats, grad_DDR + desc.slot_beat_offset PL_MARKS_ARG);   // slot_arrays.hpp
     }
     hpwl_total_fixed = hpwl_sum;
+#ifdef PL_HPWL_COUNTERS
+    marks.write(CounterMark{MARK_DONE, 0});
+#endif
 }
 
 } // namespace plalgo

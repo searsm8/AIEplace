@@ -4,6 +4,8 @@
 #   make xclbin   hpwl_gradient_CU as a Vitis kernel: v++ -c -> -l -> -p, into build/$(TARGET)/.
 #                 TARGET = sw_emu (default, minutes) | hw_emu | hw. Needs Vitis + XRT in the
 #                 environment:  source ../setup_env.sh  (PATH is stripped of /mnt/ below).
+#                 COUNTERS=1 builds the cycle counters in (modules/hpwl_gradient/cycle_counters.hpp),
+#                 into build/$(TARGET)_counters/.
 #                 The host that drives it is host/sw_flat's `make hpwl-gradient-xrt`.
 
 .PHONY: test clean xclbin clean-xclbin
@@ -29,7 +31,7 @@ LINK_OPTS_hw    = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath sy
 
 KERNEL   = hpwl_gradient_CU_top
 KERNEL_SRC = synth/hpwl_gradient_CU/$(KERNEL).cpp
-HW_DIR   = build/$(TARGET)
+HW_DIR   = build/$(TARGET)$(if $(COUNTERS),_counters)
 XO       = $(HW_DIR)/$(KERNEL).xo
 XSA      = $(HW_DIR)/$(KERNEL).xsa
 XCLBIN   = $(HW_DIR)/$(KERNEL).xclbin
@@ -43,7 +45,7 @@ xclbin: $(XCLBIN) $(HW_DIR)/emconfig.json
 
 $(XO): $(KERNEL_SRC) $(shell find src -name '*.hpp')
 	@mkdir -p $(HW_DIR)
-	$(VPP) -c -k $(KERNEL) -Isrc --hls.clock $(HLS_FREQ_HZ):$(KERNEL) $< -o $@
+	$(VPP) -c -k $(KERNEL) -Isrc $(if $(COUNTERS),-DPL_HPWL_COUNTERS) --hls.clock $(HLS_FREQ_HZ):$(KERNEL) $< -o $@
 
 $(XSA): $(XO)
 	$(VPP) -l $(LINK_OPTS_$(TARGET)) --clock.freqHz $(KERNEL_FREQ_HZ):$(KERNEL)_1 $< -o $@

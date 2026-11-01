@@ -7,6 +7,7 @@
 // From vck5000/bring_up/hpwl_computer_v2 and hpwl_gradient_computer (modules/*.hpp) @ 41f2193 (#45). Meow.
 
 #include "format/pin_record.hpp"
+#include "modules/hpwl_gradient/cycle_counters.hpp"
 
 namespace plalgo {
 
@@ -33,10 +34,11 @@ constexpr int ROWS_PER_BANK    = SLOT_CAPACITY / pinrec::BANKS;   // 32K
 // the same cycle: separate arrays, so the zeroing costs no extra cycles. Meow.
 static void load_pos_zero_grad(const pinrec::SlotBeat* pos_DDR, int num_slot_beats, int movable_slot_beats,
                                float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
-                               float grad_URAM[pinrec::BANKS][ROWS_PER_BANK]) {
+                               float grad_URAM[pinrec::BANKS][ROWS_PER_BANK] PL_MARKS_PARAM) {
 load_pos_zero_grad:
     for (int b = 0; b < num_slot_beats; b++) {
 #pragma HLS PIPELINE II=1
+        PL_MARK_LAST(b, num_slot_beats, MARK_LOAD)
         const pinrec::SlotBeat beat = pos_DDR[b];
         const bool movable = b < movable_slot_beats;
         for (int j = 0; j < pinrec::LANES; j++) {
@@ -52,11 +54,12 @@ load_pos_zero_grad:
 }
 
 static void drain_slot_array(const float src_URAM[pinrec::BANKS][ROWS_PER_BANK], int num_slot_beats,
-                             pinrec::SlotBeat* dst_DDR) {
+                             pinrec::SlotBeat* dst_DDR PL_MARKS_PARAM) {
     // The reverse of load_pos_zero_grad: URAM -> DDR, one beat per cycle. Meow.
 drain_slots:
     for (int b = 0; b < num_slot_beats; b++) {
 #pragma HLS PIPELINE II=1
+        PL_MARK_LAST(b, num_slot_beats, MARK_DRAIN)
         pinrec::SlotBeat beat;
         for (int j = 0; j < pinrec::LANES; j++)
             beat.v[j] = (b & 1) ? src_URAM[j + pinrec::LANES][b >> 1] : src_URAM[j][b >> 1];
@@ -83,13 +86,14 @@ static float macro_pin_tree(const float lane_grad[pinrec::LANES]) {
 }
 
 static void refresh_macro_pins(const pinrec::MacroBeat* macro_beats_DDR, const pinrec::SlotBeat* macro_offsets_DDR,
-                               int num_macro_beats, float pos_URAM[pinrec::BANKS][ROWS_PER_BANK]) {
+                               int num_macro_beats, float pos_URAM[pinrec::BANKS][ROWS_PER_BANK] PL_MARKS_PARAM) {
     // Set each macro pin's position to its macro's position plus the pin's offset, so the nets see
     // the pin where the macro is now: up to 16 pins of one macro per beat. Meow.
 refresh_macros:   // reads macro slots, writes macro-pin slots: disjoint, so no carried dependence
     for (int t = 0; t < num_macro_beats; t++) {
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=pos_URAM inter false // tells HLS the read and write are disjoint, so it can schedule II=1
+        PL_MARK_LAST(t, num_macro_beats, MARK_REFRESH)
         const pinrec::MacroBeat beat = macro_beats_DDR[t];
         const pinrec::SlotBeat  lane_offset = macro_offsets_DDR[t];   // a second port: both words arrive in one cycle
         if (beat.macro_slot == pinrec::MACRO_BEAT_SKIP) continue;   // fold-schedule padding
@@ -129,13 +133,14 @@ refresh_macros:   // reads macro slots, writes macro-pin slots: disjoint, so no 
 // largest failing group at 250 MHz (2026-10-26). Meow.
 static void fold_macro_pins(const pinrec::MacroBeat* macro_beats_DDR, int num_macro_beats,
                             float grad_URAM[pinrec::BANKS][ROWS_PER_BANK],
-                            float acc_URAM[pinrec::BANKS][ROWS_PER_BANK]) {
+                            float acc_URAM[pinrec::BANKS][ROWS_PER_BANK] PL_MARKS_PARAM) {
     // Sum each macro's pin gradients into the macro's gradient: the macro moves as one body. Meow.
 fold_macros:
     for (int t = 0; t < num_macro_beats; t++) {
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=grad_URAM inter false
 #pragma HLS DEPENDENCE variable=acc_URAM type=inter direction=RAW distance=pinrec::MACRO_FOLD_DISTANCE dependent=true
+        PL_MARK_LAST(t, num_macro_beats, MARK_FOLD)
         const pinrec::MacroBeat beat = macro_beats_DDR[t];
         if (beat.macro_slot == pinrec::MACRO_BEAT_SKIP) continue;
         // Bank-major read: bank b reads the row lane b % LANES names, then each lane takes the bank

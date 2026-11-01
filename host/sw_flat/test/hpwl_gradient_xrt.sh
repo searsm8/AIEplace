@@ -2,20 +2,21 @@
 # hpwl_gradient_xrt.sh -- runs build/hpwl_gradient_xrt (hpwl_gradient_CU through XRT vs the same CU in g++,
 # bit for bit) on the D6 config of each design, with the PL arithmetic switched on.
 #
-#   TARGET=sw_emu|hw_emu|hw hpwl_gradient_xrt.sh [synthetic | suite/name ...]
+#   [COUNTERS=1] TARGET=sw_emu|hw_emu|hw hpwl_gradient_xrt.sh [synthetic | suite/name ...]
 #     default, sw_emu and hw: synthetic (16 chunks), one small design, one with movable macros, one
 #                             chunked (bigblue4, 3 chunks)
 #     default, hw_emu:        synthetic only; a real benchmark is hours of RTL simulation
 #
-# The xclbin is pl/build/$TARGET/hpwl_gradient_CU_top.xclbin (`make -C pl xclbin TARGET=...`). Logs in
-# build/hpwl_gradient_xrt_runs/$TARGET/. Exits non-zero unless every design passes. Meow.
+# The xclbin is pl/build/$TARGET/hpwl_gradient_CU_top.xclbin (`make -C pl xclbin TARGET=...`), or with
+# COUNTERS=1 pl/build/${TARGET}_counters/ (or $XCLBIN), whose kernel the host reads the cycle log from.
+# Logs in build/hpwl_gradient_xrt_runs/$TARGET/. Exits non-zero unless every design passes. Meow.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TARGET=${TARGET:-sw_emu}
-HW_DIR=$(cd "$HERE/../../../pl" && pwd)/build/$TARGET
-XCLBIN=$HW_DIR/hpwl_gradient_CU_top.xclbin
+HW_DIR=$(cd "$HERE/../../../pl" && pwd)/build/$TARGET${COUNTERS:+_counters}
+XCLBIN=${XCLBIN:-$HW_DIR/hpwl_gradient_CU_top.xclbin}
 CHECK=$HERE/../build/hpwl_gradient_xrt
-WORK=$HERE/../build/hpwl_gradient_xrt_runs/$TARGET
+WORK=${WORK:-$HERE/../build/hpwl_gradient_xrt_runs/$TARGET${COUNTERS:+_counters}}
 DESIGNS=("$@")
 if [[ ${#DESIGNS[@]} -eq 0 ]]; then
     DESIGNS=(synthetic)

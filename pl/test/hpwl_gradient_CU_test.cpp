@@ -28,6 +28,9 @@
 #include "wa_gradient_golden.hpp"
 #include "modules/hpwl_gradient_CU.hpp"
 #include "borrowed_fusion.hpp"
+#ifdef PL_HPWL_COUNTERS
+#include "hpwl_counters_check.hpp"
+#endif
 
 #include <cstdio>
 
@@ -51,9 +54,21 @@ static DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axi
     std::vector<pinrec::SlotBeat> grad(pos.size());
     for (auto& beat : grad) for (float& v : beat.v) v = NAN;     // unwritten slots stay visibly wrong
     DeviceAxis out;
+#ifdef PL_HPWL_COUNTERS
+    hls::stream<CounterMark> marks;
+    hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(), dev.macro_beats.data(), dev.macro_offsets.data(),
+                     dev.offset_table.data(), (int)dev.offset_table.size(), lut.table.data(), lut.size,
+                     grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, out.hpwl_total_fixed, marks);
+    std::vector<CounterEntry> counter_log(MAX_COUNTER_ENTRIES + 1);
+    cycle_recorder(marks, counter_log.data());
+    counters::Summary summary;
+    if (dev.desc.size() * 15 + 3 < (size_t)MAX_COUNTER_ENTRIES && counters::check_counter_log(counter_log.data(), dev.desc, false, summary))
+        exit(1);
+#else
     hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(), dev.macro_beats.data(), dev.macro_offsets.data(),
                      dev.offset_table.data(), (int)dev.offset_table.size(), lut.table.data(), lut.size,
                      grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, out.hpwl_total_fixed);
+#endif
 
     std::vector<float> grad_slots(grad.size() * pinrec::LANES);
     std::memcpy(grad_slots.data(), grad.data(), grad_slots.size() * sizeof(float));

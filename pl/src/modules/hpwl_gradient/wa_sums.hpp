@@ -65,13 +65,14 @@ static inline float lut_exp_pair(const LutPair lut_BRAM[GRAD_LUT_MAX], int lut_s
 }
 
 // One copy per concurrent lookup: 32 lookups per beat, one read each. Meow.
-static void load_exp_lut(const float* exp_lut_DDR, int lut_size, LutPair lut_BRAM[EXP_LOOKUPS][GRAD_LUT_MAX]) {
+static void load_exp_lut(const float* exp_lut_DDR, int lut_size, LutPair lut_BRAM[EXP_LOOKUPS][GRAD_LUT_MAX] PL_MARKS_PARAM) {
     float prev = 0.0f;
     // Copy the exp table DDR -> BRAM, storing each entry with its neighbour so one read gives both
     // points the interpolation needs. Meow.
 load_lut:
     for (int i = 0; i < lut_size; i++) {
 #pragma HLS PIPELINE II=1
+        PL_MARK_LAST(i, lut_size, MARK_EXP_LUT)
         const float value = exp_lut_DDR[i];
         if (i > 0)
             for (int copy = 0; copy < EXP_LOOKUPS; copy++) lut_BRAM[copy][i - 1] = LutPair{prev, value};

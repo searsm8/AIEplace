@@ -23,11 +23,12 @@ constexpr int OFFSET_TABLE_MAX = 1 << OFFSET_BITS_MAX;           // measured nee
 
 // One offset table copy per lane: 16 random reads per cycle, one per copy. Meow.
 static void load_offset_table(const float* offset_table_DDR, int offset_table_size,
-                              float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX]) {
+                              float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX] PL_MARKS_PARAM) {
     // Copy the pin-offset table (pin position relative to its node) DDR -> BRAM, once per lane. Meow.
 load_offsets:
     for (int i = 0; i < offset_table_size; i++) {
 #pragma HLS PIPELINE II=1
+        PL_MARK_LAST(i, offset_table_size, MARK_OFFSET_TABLE)
         const float value = offset_table_DDR[i];
         for (int lane = 0; lane < pinrec::LANES; lane++) offset_BRAM[lane][i] = value;
     }
@@ -37,11 +38,12 @@ load_offsets:
 // positions, not counts). Groups 0..14 are small-net degrees 2..16; groups 15..21 are large-net
 // spans 2..8. Large nets are grouped by span, not degree: the packer may give a net more beats than
 // ceil(degree/16), and the device never needs a large net's degree. Meow.
-static void load_group_ends(const int32_t* group_ends_DDR, int group_end_REG[pinrec::NUM_GROUP_ENDS]) {
+static void load_group_ends(const int32_t* group_ends_DDR, int group_end_REG[pinrec::NUM_GROUP_ENDS] PL_MARKS_PARAM) {
     // Copy this chunk's group boundaries DDR -> registers. Meow.
 load_group_ends:
     for (int k = 0; k < pinrec::NUM_GROUP_ENDS; k++) {
 #pragma HLS PIPELINE II=1
+        PL_MARK_LAST(k, pinrec::NUM_GROUP_ENDS, MARK_GROUP_ENDS)
         group_end_REG[k] = group_ends_DDR[k];
     }
 }

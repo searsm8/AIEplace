@@ -14,6 +14,8 @@
 //   [2] HPWL      the device's hpwl_total_fixed equals the g++ CU's
 //   [3] GOLDEN    (config only) every OWNED slot equals sw_flat's own gradient: record_stream_check's
 //                 claim, carried across the device path
+//   [4] COUNTERS  (a kernel built with COUNTERS=1) per-chunk stage cycles from its log, asserted by
+//                 pl/test/hpwl_counters_check.hpp: where the time went, on each of COUNTER_RUNS runs
 // The borrowed exchange around the CU is iteration_update_CU's (#47 B4 = A), here its golden:
 // borrowed_fusion.hpp's fused_send on the inputs, fused_merge on the device image before [3].
 // Emulation (sw_emu / hw_emu) is chosen by XCL_EMULATION_MODE, as for any XRT host. Meow.
@@ -24,10 +26,12 @@
 #include "modules/hpwl_gradient_CU.hpp"
 #include "borrowed_fusion.hpp"
 #include "../../../pl/test/wa_gradient_golden.hpp"
+#include "../../../pl/test/hpwl_counters_check.hpp"
 
 #include "xrt/xrt_bo.h"
 #include "xrt/xrt_device.h"
 #include "xrt/xrt_kernel.h"
+#include "experimental/xrt_xclbin.h"
 
 #include <chrono>
 #include <cmath>
@@ -36,6 +40,9 @@
 #include <cstring>
 
 namespace {
+
+constexpr int COUNTERS_ARG = 16;   // the kernel's last argument, when it has one
+constexpr int COUNTER_RUNS = 5;
 
 // Everything one kernel call reads, in the form both the g++ CU and the device take. Meow.
 struct AxisInputs {
@@ -50,6 +57,7 @@ struct AxisResult {
     std::vector<pinrec::SlotBeat> grad;
     int64_t hpwl_fixed = -1;
     double kernel_ms = 0;
+    std::vector<plalgo::CounterEntry> counter_log;   // empty when the kernel has no counters
 };
 
 AxisInputs make_inputs(const packer::Chunked& ch, packer::ChunkedDevice dev, std::vector<float> exp_lut, float inv_gamma, float inv_lut_step)
@@ -113,7 +121,7 @@ xrt::bo to_device(const xrt::device& device, const xrt::kernel& kernel, int arg,
     return bo;
 }
 
-AxisResult run_xrt(const xrt::device& device, xrt::kernel& kernel, const AxisInputs& in)
+AxisResult run_xrt(const xrt::device& device, xrt::kernel& kernel, const AxisInputs& in, bool has_counters)
 {
     AxisResult out;
     out.grad = nan_image(in.pos.size());
@@ -127,11 +135,28 @@ AxisResult run_xrt(const xrt::device& device, xrt::kernel& kernel, const AxisInp
     xrt::bo exp_lut      = to_device(device, kernel, 9, in.exp_lut);
     xrt::bo grad         = to_device(device, kernel, 11, out.grad);
     xrt::bo hpwl_total   = to_device(device, kernel, 15, std::vector<int64_t>{-1});
+    xrt::bo counters;
+    xrt::run run(kernel);
+    int arg = 0;
+    for (const xrt::bo* bo : {&chunks, &group_ends}) run.set_arg(arg++, *bo);
+    run.set_arg(arg++, (int)in.dev.desc.size());
+    for (const xrt::bo* bo : {&records, &pos, &macro_beats, &macro_offsets, &offset_table}) run.set_arg(arg++, *bo);
+    run.set_arg(arg++, (int)in.dev.offset_table.size());
+    run.set_arg(arg++, exp_lut);
+    run.set_arg(arg++, (int)in.exp_lut.size());
+    run.set_arg(arg++, grad);
+    run.set_arg(arg++, in.dev.offset_bits);
+    run.set_arg(arg++, in.inv_gamma);
+    run.set_arg(arg++, in.inv_lut_step);
+    run.set_arg(arg++, hpwl_total);
+    if (has_counters) {
+        out.counter_log.assign(plalgo::MAX_COUNTER_ENTRIES + 1, plalgo::CounterEntry{});
+        counters = to_device(device, kernel, COUNTERS_ARG, out.counter_log);
+        run.set_arg(COUNTERS_ARG, counters);
+    }
 
     const auto start = std::chrono::steady_clock::now();
-    xrt::run run = kernel(chunks, group_ends, (int)in.dev.desc.size(), records, pos, macro_beats, macro_offsets,
-                          offset_table, (int)in.dev.offset_table.size(), exp_lut, (int)in.exp_lut.size(), grad,
-                          in.dev.offset_bits, in.inv_gamma, in.inv_lut_step, hpwl_total);
+    run.start();
     run.wait();
     out.kernel_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
@@ -139,23 +164,66 @@ AxisResult run_xrt(const xrt::device& device, xrt::kernel& kernel, const AxisInp
     grad.read(out.grad.data(), out.grad.size() * sizeof(pinrec::SlotBeat), 0);
     hpwl_total.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
     hpwl_total.read(&out.hpwl_fixed, sizeof out.hpwl_fixed, 0);
+    if (has_counters) {
+        counters.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        counters.read(out.counter_log.data(), out.counter_log.size() * sizeof(plalgo::CounterEntry), 0);
+    }
     return out;
 }
 
+// [4] for one run: the log's checks, then one line per stage, cycles against the packer's beats. The
+// percentages are of the total; an overhead is the stage's cycles above one beat per cycle. Meow.
+void report_counters(const AxisResult& hw, const AxisInputs& in, int axis, int run, int& failures)
+{
+    const char* emulation = std::getenv("XCL_EMULATION_MODE");
+    const bool real_cycles = !(emulation && std::strcmp(emulation, "sw_emu") == 0);
+    counters::Summary sum;
+    const int violations = counters::check_counter_log(hw.counter_log.data(), in.dev.desc, real_cycles, sum);
+    failures += violations;
+    const char* mhz_env = std::getenv("KERNEL_MHZ");
+    const double kernel_mhz = mhz_env ? atof(mhz_env) : 250.0;
+    const double counted_ms = sum.total / (kernel_mhz * 1e3);
+    printf("[4] COUNTERS  axis %d run %d: %s, %llu cycles = %.3f ms at %.0f MHz, host %.3f ms\n", axis, run,
+           violations ? "VIOLATIONS" : "ok", (unsigned long long)sum.total, counted_ms, kernel_mhz, hw.kernel_ms);
+    if (!emulation && hw.kernel_ms < counted_ms) {   // the log says the kernel ran longer than the host waited: wrong clock
+        printf("FAIL counters: host %.3f ms < counted %.3f ms at %.0f MHz\n", hw.kernel_ms, counted_ms, kernel_mhz);
+        failures++;
+    }
+    for (int s = 0; s < counters::NUM_STAGES; s++) {
+        const long overhead = (long)sum.stage[s] - (long)sum.stage_beats[s];
+        printf("    %-13s %10llu cycles %5.1f%%  beats %9llu  overhead %9ld  %6.3f cycles/beat\n", counters::STAGE_NAME[s],
+               (unsigned long long)sum.stage[s], 100.0 * sum.stage[s] / sum.total, (unsigned long long)sum.stage_beats[s], overhead,
+               sum.stage_beats[s] ? (double)sum.stage[s] / sum.stage_beats[s] : 0.0);
+    }
+    const char* STREAM_NAME[3] = {"DDR->A", "A->B", "B->C"};
+    for (int stream = 0; stream < 3; stream++)
+        printf("    probe %-7s starved %9llu  blocked %9llu  beats %9llu\n", STREAM_NAME[stream], (unsigned long long)sum.probe[3 * stream],
+               (unsigned long long)sum.probe[3 * stream + 1], (unsigned long long)sum.probe[3 * stream + 2]);
+}
+
 // [1] and [2] for one axis; returns the device's grad image as floats for [3]. Meow.
-std::vector<float> check_axis(const xrt::device& device, xrt::kernel& kernel, const AxisInputs& in, int axis, int& failures)
+std::vector<float> check_axis(const xrt::device& device, xrt::kernel& kernel, const AxisInputs& in, int axis, bool has_counters, int& failures)
 {
     printf("[info]        axis %d: %zu chunks, %zu record beats, %zu slot beats (the kernel's work)\n",
            axis, in.dev.desc.size(), in.records.size(), in.pos.size());
     const AxisResult golden = run_gpp(in);
-    const AxisResult hw = run_xrt(device, kernel, in);
+    const char* emulation = std::getenv("XCL_EMULATION_MODE");
+    const int extra_runs = has_counters && !(emulation && std::strcmp(emulation, "hw_emu") == 0) ? COUNTER_RUNS - 1 : 0;
+    const AxisResult hw = run_xrt(device, kernel, in, has_counters);
+    if (has_counters) report_counters(hw, in, axis, 0, failures);
+    for (int run = 1; run <= extra_runs; run++) {   // the spread, and each run still bit-exact
+        const AxisResult again = run_xrt(device, kernel, in, has_counters);
+        report_counters(again, in, axis, run, failures);
+        const bool image_same = std::memcmp(again.grad.data(), golden.grad.data(), golden.grad.size() * sizeof(pinrec::SlotBeat)) == 0;
+        if (!image_same || again.hpwl_fixed != golden.hpwl_fixed) { printf("FAIL run %d differs from the g++ CU\n", run); failures++; }
+    }
 
     const float* mine = reinterpret_cast<const float*>(golden.grad.data());
     const float* theirs = reinterpret_cast<const float*>(hw.grad.data());
     const long slots = (long)golden.grad.size() * pinrec::LANES;
     long differing = 0;
     for (long slot = 0; slot < slots; slot++) differing += std::memcmp(&mine[slot], &theirs[slot], sizeof(float)) != 0;
-    printf("[1] IMAGE     axis %d: %ld of %ld slots differ from the g++ CU (need 0); kernel run %.1f ms\n",
+    printf("[1] IMAGE     axis %d: %ld of %ld slots differ from the g++ CU (need 0); kernel run %.3f ms\n",
            axis, differing, slots, hw.kernel_ms);
     failures += differing != 0;
 
@@ -166,7 +234,7 @@ std::vector<float> check_axis(const xrt::device& device, xrt::kernel& kernel, co
     return std::vector<float>(theirs, theirs + slots);
 }
 
-int run_synthetic(const xrt::device& device, xrt::kernel& kernel, long capacity)
+int run_synthetic(const xrt::device& device, xrt::kernel& kernel, bool has_counters, long capacity)
 {
     fixture::SyntheticSpec spec;
     spec.cells = 1200; spec.macros = 5; spec.fixed = 20; spec.nets = 1140;
@@ -179,7 +247,7 @@ int run_synthetic(const xrt::device& device, xrt::kernel& kernel, long capacity)
     for (int axis = 0; axis < 2; axis++) {
         const std::vector<float> node_pos = fixture::random_positions(nl.movable.size(), 11u + axis, golden::EXTENT);
         check_axis(device, kernel, make_inputs(ch, packer::chunked_device_arrays(ch, axis, node_pos), lut.table,
-                                               1.0f / golden::GAMMA, lut.inv_step), axis, failures);
+                                               1.0f / golden::GAMMA, lut.inv_step), axis, has_counters, failures);
     }
     printf("%s synthetic: %d chunks at capacity %ld, %zu nodes\n", failures ? "FAIL" : "PASS", ch.num_chunks, capacity,
            nl.movable.size());
@@ -201,7 +269,8 @@ int main(int argc, char** argv)
     xrt::device device = device_bdf ? xrt::device(std::string(device_bdf)) : xrt::device(0);
     const xrt::uuid uuid = device.load_xclbin(argv[1]);
     xrt::kernel kernel(device, uuid, "hpwl_gradient_CU_top");
-    if (std::strcmp(argv[2], "synthetic") == 0) return run_synthetic(device, kernel, argc > 3 ? atol(argv[3]) : 1536);
+    const bool has_counters = xrt::xclbin(argv[1]).get_kernel("hpwl_gradient_CU_top").get_num_args() > COUNTERS_ARG;
+    if (std::strcmp(argv[2], "synthetic") == 0) return run_synthetic(device, kernel, has_counters, argc > 3 ? atol(argv[3]) : 1536);
 
     const int iterations = argc > 3 ? atoi(argv[3]) : 30;
     sw_flat::PlacerConfig cfg = sw_flat::read_placer_config(argv[2]);
@@ -217,8 +286,8 @@ int main(int argc, char** argv)
     placer.merge_borrowed_gradients();   // as the fused_merge below does; sw_flat does it in the update. Meow.
 
     int failures = 0;
-    std::vector<float> device_grad[2] = {check_axis(device, kernel, placer_inputs(placer, 0), 0, failures),
-                                         check_axis(device, kernel, placer_inputs(placer, 1), 1, failures)};
+    std::vector<float> device_grad[2] = {check_axis(device, kernel, placer_inputs(placer, 0), 0, has_counters, failures),
+                                         check_axis(device, kernel, placer_inputs(placer, 1), 1, has_counters, failures)};
     const auto parcels = sw_flat::borrowed_parcels(placer.chunked);
     for (int axis = 0; axis < 2; axis++)
         for (int j = 0; j < placer.chunked.num_chunks; j++) sw_flat::fused_merge(placer.chunked, j, parcels[j], device_grad[axis]);

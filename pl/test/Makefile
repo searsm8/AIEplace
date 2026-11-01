@@ -18,7 +18,7 @@ BUILD     = build
 # -MMD -MP: a header edit rebuilds exactly the harnesses that include it. Meow.
 DEPFLAGS  = -MMD -MP
 
-HARNESSES = pin_record_test hpwl_gradient_CU_test bin_density_CU_test iteration_update_CU_test
+HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test bin_density_CU_test iteration_update_CU_test
 BINS      = $(addprefix $(BUILD)/, $(HARNESSES))
 
 .PHONY: test clean
@@ -35,6 +35,11 @@ test: $(BINS)
 
 run-%: $(BUILD)/%
 	$(BUILD)/$*
+
+# hpwl_gradient_CU_test again with the cycle counters built in: same verdict, plus the log's checks. Meow.
+$(BUILD)/hpwl_gradient_CU_counters_test: hpwl_gradient_CU_test.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -DPL_HPWL_COUNTERS -o $@ $<
 
 $(BUILD)/%: %.cpp
 	@mkdir -p $(BUILD)
