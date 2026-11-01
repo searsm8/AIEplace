@@ -30,10 +30,10 @@
 #include <hls_stream.h>
 #endif
 
-// Cycles per beat of the math loops. HLS shares every float unit over this many cycles, so 2 halves their
-// DSPs and the beat rate; the arithmetic is unchanged. Meow.
+// Cycles per beat of the math loops (Mark, 2026-11-01). HLS shares every float unit over this many cycles:
+// 640 -> 408 DSP at 2, and the three CUs fit the chip's 1,968 at 1,923. The arithmetic is unchanged. Meow.
 #ifndef PL_UPDATE_BEAT_II
-#define PL_UPDATE_BEAT_II 1
+#define PL_UPDATE_BEAT_II 2
 #endif
 
 namespace plalgo {

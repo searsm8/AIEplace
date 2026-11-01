@@ -137,6 +137,27 @@ loop. Estimate from the per-op counts: at most ~190 DSP (10 of STEP's 12 ops per
 would break bit-exactness invisibly to C tests. RTL co-sim of `a*b + c` on inputs chosen to separate the two
 (64/64, IP behavioural model at 2.5 ns): matches two roundings, none match one. Not checked on the card.
 
+## Update 2026-11-01 (latest): beat II=2 is the default (Mark); unit sharing dropped
+**`PL_UPDATE_BEAT_II` = 2: 408 DSP, 2.354 ns, loops II 1 (merge) / 2 / 2; tier 1 5/5, check-iteration-update 5/5.**
+The COMBINE/STEP shared loop was built and bit-exact 5/5 but `update_beats` never finished scheduling (II=97 from
+counters updated 100 stages apart, fixed; then 40-min timeouts, three times, with `update_lane`, `merge_chain` and
+`lane_tree` as functions each II=1). Patch: `.claude/2_ARTIFACTS/scratch_45/shared_loop_wip_20261101.patch`.
+Estimated ~480 DSP (101%), worse than II=2 even if it closed.
+
+**Expected share of an iteration, bigblue4 at 250 MHz (estimate, nothing below but the gradient is measured).**
+| piece | ms | basis |
+|---|---|---|
+| gradient, 2 axes | 9.7 | measured, build I |
+| density deposit | ~3.1 | 2 x (136 K cell + 180 K filler beats) + 147 K cycles, no slow path; CU misses timing today |
+| force gather | ~3 | not built; assumed about one deposit |
+| field solve | ? | not built; no number exists |
+| update, cycles only | 5.7 | COMBINE 632 K, STEP 800 K cycles |
+| update, DDR floor | 8.2+ | ~630 MB per iteration (13 + 18 streams x 64 B x 316 K beats) at 76.8 GB/s, the peak of 3 channels; sustained not measured |
+
+Update is 27-34% of the iteration without the field solve (5.7 or 8.2 of ~21-24 ms), up to ~47% if DDR sustains 60%
+of peak. **DDR, not II, is the likely limit:** 13 streams at II=2 ask for ~100 GB/s, past the peak, so II=1's
+extra speed could not be used. Reading fewer arrays (the die ranges added 2) would help more than a lower II.
+
 ## Cost of the exchange, M0 comparison
 The B3 passes this replaces cost ≈ 0.6 M cycles per axis on bigblue4 (M0: C8 1.57 M vs B4 0.98 M), each
 gradient evaluation; the fused version as built adds ≈ 84 K cycles to each of the two update calls.

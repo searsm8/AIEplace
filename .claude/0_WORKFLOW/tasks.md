@@ -783,8 +783,9 @@ fft_a, pci_bridge32_b, mms/adaptec1, bigblue3, bigblue4 (3 iterations each, `mak
 check-iteration-update`) under the new `[sw_flat] reductions = "lanes"` (the device's sum order; default
 off, check-placer unchanged). The force gather is an input array until it exists. **C-synth closed 2026-11-01: every loop II=1,
 2.354 ns at 2.5, 640 DSP / 458 K LUT est. (864 before the host took over die ranges). Bit-exact unchanged. ⚠️ With
-the other two CUs that is 2,155 of 1,968 DSP (110%), or 1,923 (98%) with `PL_UPDATE_BEAT_II = 2`, ~2.5 ms more per
-iteration on bigblue4: Mark's call, as is COMBINE/STEP unit sharing (not built, ≤ ~190 DSP).** Open after that: `initialization()` on the device, DDR ports, `hpwl_gradient_CU` without its passes. [[REPORT_45_iteration_update_CU_20261029.md]] **Step 8 brought forward (2026-10-19, Mark: (a) 250 MHz,
+the other two CUs that was 2,155 of 1,968 DSP. **Beat II=2 is now the default (Mark): 408 DSP, three CUs 1,923 (98%),
+before force gather and field solve.** COMBINE/STEP unit sharing dropped: never finished scheduling, patch kept. DDR, not
+II, looks like update's limit (est. 27-34% of an iteration, bigblue4).** Open after that: `initialization()` on the device, DDR ports, `hpwl_gradient_CU` without its passes. [[REPORT_45_iteration_update_CU_20261029.md]] **Step 8 brought forward (2026-10-19, Mark: (a) 250 MHz,
 emulation first, a baseline to improve on):** `make -C pl xclbin TARGET=...` plus the XRT host
 `make -C host/sw_flat hpwl-gradient-xrt`. **sw_emu 4/4 and hw_emu 3/3 (synthetic with 16 chunks, mgc_pci_bridge32_b,
 mgc_fft_a) PASS bit-exact** vs the g++ CU. **hw: 250 MHz failed timing** (WNS −0.729 ns, the borrowed-copy
