@@ -113,6 +113,30 @@ this CU, not yet tried: COMBINE and STEP never run together but share no float u
 16 float dividers; the 4-deep chain (the 2-adder plan); fewer lanes on this CU (it streams 16 slots per
 cycle against a gradient that takes ms). Vivado has not run on this CU; no co-sim yet.
 
+## Update 2026-11-01 (later): DSP budget measured
+Per stage at 864: merge chain 128, COMBINE math 282, STEP 445. **224 of STEP's were `die_range`, 14 float ops
+per lane on constants.** The range is now four host-filled per-slot arrays (`die_lo/hi_x/y`, replacing
+width and height, so +2 DDR streams); check-iteration-update 5/5 bit-exact.
+
+| C-synth, 2.5 ns, all at 2.354 ns est. | DSP | LUT est. | total with the other two CUs |
+|---|---|---|---|
+| before | 864 | 454 K | 2,379 (121%) |
+| die ranges from the host (committed) | **640** | 458 K | 2,155 (110%) |
+| + `PL_UPDATE_BEAT_II = 2` (switch, default 1) | **408** | 446 K | 1,923 (98%) |
+
+II=2 makes HLS share each float unit over 2 cycles in `combine_beats` and `step_beats`; merge stays II=1
+(its 128 chain adders are not halved). Same arithmetic by construction; only the csynth was run at 2.
+Cost on bigblue4, from the cycle counts above at 250 MHz (not measured): COMBINE ~1.6 -> ~2.5 ms, STEP ~1.6 ->
+~3.2 ms, so ~2.5 ms more per iteration beside ~15 ms of gradient. Halves each loop's DDR rate too.
+
+**Sharing float units between COMBINE and STEP was not built.** It needs both math bodies and the exchange in one
+loop. Estimate from the per-op counts: at most ~190 DSP (10 of STEP's 12 ops per lane + its 2 reducers; the 32
+`fmadd`s cannot go through operand muxes). It overlaps with II=2, which already shares those units in time.
+
+**`fmadd` is safe.** HLS merged 64 mul+add pairs per run, and `bin_density_CU` has them too. A single-rounding unit
+would break bit-exactness invisibly to C tests. RTL co-sim of `a*b + c` on inputs chosen to separate the two
+(64/64, IP behavioural model at 2.5 ns): matches two roundings, none match one. Not checked on the card.
+
 ## Cost of the exchange, M0 comparison
 The B3 passes this replaces cost ≈ 0.6 M cycles per axis on bigblue4 (M0: C8 1.57 M vs B4 0.98 M), each
 gradient evaluation; the fused version as built adds ≈ 84 K cycles to each of the two update calls.

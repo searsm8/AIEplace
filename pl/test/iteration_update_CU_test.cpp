@@ -55,7 +55,8 @@ struct Fixture {
     std::vector<long> movable_slots, borrowed_slots;
     std::vector<uint16_t> movable_mask;        // per beat
     std::vector<float> force[2], cur_node[2], cur_probe[2], cur_grad[2], next_probe[2], next_grad[2];
-    std::vector<float> inv_precond, num_pins, area, width, height;
+    std::vector<float> inv_precond, num_pins, area, width, height, die_lo[2], die_hi[2];
+    float die[2], clamp[2];
     UpdateScalars sc{};
 };
 
@@ -121,10 +122,14 @@ Fixture make_fixture(const packer::Netlist& nl, long capacity, int fm_passes, in
     f.sc.step_length = 0.37f;
     f.sc.momentum_coeff = 0.81f;
     f.sc.lambda_area_coef = 1.3e-4f;
-    f.sc.die_w = 21000.0f;
-    f.sc.die_h = 20500.0f;
-    f.sc.clamp_w = 150.0f * (float)M_SQRT2;
-    f.sc.clamp_h = 150.0f * (float)M_SQRT2;
+    f.die[0] = 21000.0f;
+    f.die[1] = 20500.0f;
+    f.clamp[0] = f.clamp[1] = 150.0f * (float)M_SQRT2;
+    for (int a = 0; a < 2; a++) {
+        f.die_lo[a].assign(f.num_slots, 0.0f);
+        f.die_hi[a].assign(f.num_slots, 0.0f);
+        for (long s : f.movable_slots) die_range(a ? f.height[s] : f.width[s], f.clamp[a], f.die[a], f.die_lo[a][s], f.die_hi[a][s]);
+    }
     f.sc.precond_enabled = 1;
     return f;
 }
@@ -143,12 +148,12 @@ DeviceOut run_device(const Fixture& f, int mode, const std::vector<pinrec::Fused
         nn[a] = to_beats(std::vector<float>(f.num_slots, NAN));
     }
     std::vector<SlotBeat> ipw = to_beats(f.inv_precond), pins = to_beats(f.num_pins), area = to_beats(f.area);
-    std::vector<SlotBeat> width = to_beats(f.width), height = to_beats(f.height);
+    std::vector<SlotBeat> lo[2] = {to_beats(f.die_lo[0]), to_beats(f.die_lo[1])}, hi[2] = {to_beats(f.die_hi[0]), to_beats(f.die_hi[1])};
     DeviceOut out;
     iteration_update_CU(mode, f.ch.num_chunks, f.dev.desc.data(), owners.data(), ops.data(), (int)f.filler_beat_offset, (int)f.num_filler_beats,
                         f.movable_mask.data(), force[0].data(), force[1].data(), cn[0].data(), cn[1].data(), cp[0].data(), cp[1].data(),
                         cg[0].data(), cg[1].data(), nn[0].data(), nn[1].data(), np[0].data(), np[1].data(), ng[0].data(), ng[1].data(), ng[0].data(), ng[1].data(),
-                        ipw.data(), pins.data(), area.data(), width.data(), height.data(), f.sc, out.norms);
+                        ipw.data(), pins.data(), area.data(), lo[0].data(), hi[0].data(), lo[1].data(), hi[1].data(), f.sc, out.norms);
     for (int a = 0; a < 2; a++) { out.grad[a] = to_floats(ng[a]); out.node[a] = to_floats(nn[a]); out.probe[a] = to_floats(np[a]); }
     out.inv_precond = to_floats(ipw);
     return out;
@@ -319,7 +324,7 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
                 n[a] = g.cur_probe[a][s] - g.sc.step_length * pg;
                 p[a] = n[a] + g.sc.momentum_coeff * (n[a] - g.cur_node[a][s]);
             }
-            const float sizes[2] = {g.width[s], g.height[s]}, clamps[2] = {g.sc.clamp_w, g.sc.clamp_h}, dies[2] = {g.sc.die_w, g.sc.die_h};
+            const float sizes[2] = {g.width[s], g.height[s]}, clamps[2] = {g.clamp[0], g.clamp[1]}, dies[2] = {g.die[0], g.die[1]};
             for (int a = 0; a < 2; a++) {
                 const float cw = std::max(sizes[a], clamps[a]);
                 float lo = 0.5f * (cw - sizes[a]), hi = dies[a] - 0.5f * (cw + sizes[a]);

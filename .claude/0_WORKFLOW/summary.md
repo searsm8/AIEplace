@@ -112,7 +112,7 @@ hw xclbin built at **200 MHz** (WNS +0.031 ns). **Clock work (10-27):** **230 MH
 **Step 6, update piece (10-29): `iteration_update_CU`** — two calls per iteration (COMBINE: merge + combine + BB/L1
 norms; STEP: precond + Nesterov step + clamp + send), #47's borrowed exchange fused in (B4 = A). **Bit-exact vs
 `Placer::iteration_update`** on 5 designs incl. bigblue3 (K=2) and bigblue4 (K=3) under sw_flat's new `reductions = "lanes"`
-(default off); force gather still an input. **C-synth closed 11-01: all loops II=1, 864 DSP; ⚠️ the 3 CUs total 2,379 of 1,968 DSP** ([[REPORT_45_iteration_update_CU_20261029.md]]). **Passes out of `hpwl_gradient_CU` (10-29, #47 D):**
+(default off); force gather still an input. **C-synth closed 11-01: all loops II=1, 640 DSP; ⚠️ the 3 CUs total 2,155 of 1,968 DSP (1,923 at beat II=2)** ([[REPORT_45_iteration_update_CU_20261029.md]]). **Passes out of `hpwl_gradient_CU` (10-29, #47 D):**
 compute pass only, bit-exact with M2's exchange around it; on the VCK5000 at 250 MHz (build I) 4/4 PASS incl. bigblue4,
 WNS 0.000, near-critical endpoints 556 → 247 ([[REPORT_47_pass_removal_20261029.md]]). **Then:** density path.
   → [[PLAN_45_integration_20261006.md]]

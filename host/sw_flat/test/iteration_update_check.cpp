@@ -104,14 +104,21 @@ int main(int argc, char** argv)
            merge_ops + owned_beats - shared_beats + num_filler_beats, send_ops + owned_beats - shared_beats + num_filler_beats,
            owned_beats + num_filler_beats);
 
-    std::vector<float> pins(num_slots, 0.0f), area(num_slots, 0.0f), width(num_slots, 0.0f), height(num_slots, 0.0f);
+    std::vector<float> pins(num_slots, 0.0f), area(num_slots, 0.0f), die_lo[2], die_hi[2];
     for (int i = 0; i < (int)p.reduce_slots.size(); i++) {
         const long s = p.reduce_slots[i];
         pins[s] = i < p.filler_start ? p.num_pins[s] : 0.0f;   // update_precond_weights' rule
         area[s] = p.area[s];
     }
-    for (long s : movable) { width[s] = L.width[s]; height[s] = L.height[s]; }
-    const std::vector<SlotBeat> pins_b = beats_of(pins), area_b = beats_of(area), width_b = beats_of(width), height_b = beats_of(height);
+    const float die_size[2] = {(float)p.die_w, (float)p.die_h};
+    const float clamp_size[2] = {p.cfg.enable_density_clamp ? p.bin_w * (float)M_SQRT2 : 0.0f, p.cfg.enable_density_clamp ? p.bin_h * (float)M_SQRT2 : 0.0f};
+    for (int a = 0; a < 2; a++) {
+        die_lo[a].assign(num_slots, 0.0f);
+        die_hi[a].assign(num_slots, 0.0f);
+        for (long s : movable) plalgo::die_range(a ? L.height[s] : L.width[s], clamp_size[a], die_size[a], die_lo[a][s], die_hi[a][s]);
+    }
+    const std::vector<SlotBeat> pins_b = beats_of(pins), area_b = beats_of(area);
+    const std::vector<SlotBeat> lo_x_b = beats_of(die_lo[0]), hi_x_b = beats_of(die_hi[0]), lo_y_b = beats_of(die_lo[1]), hi_y_b = beats_of(die_hi[1]);
 
     p.run_until(first);
     bool ok = true;
@@ -142,7 +149,7 @@ int main(int argc, char** argv)
                                     cur_node[0].data(), cur_node[1].data(), cur_probe[0].data(), cur_probe[1].data(),
                                     cur_grad[0].data(), cur_grad[1].data(), next_node[0].data(), next_node[1].data(),
                                     next_probe[0].data(), next_probe[1].data(), next_grad[0].data(), next_grad[1].data(), next_grad[0].data(), next_grad[1].data(),
-                                    inv_pw_b.data(), pins_b.data(), area_b.data(), width_b.data(), height_b.data(), sc, norms);
+                                    inv_pw_b.data(), pins_b.data(), area_b.data(), lo_x_b.data(), hi_x_b.data(), lo_y_b.data(), hi_y_b.data(), sc, norms);
 
         // The golden: iteration_update's first three calls. Meow.
         p.merge_borrowed_gradients();
@@ -166,10 +173,6 @@ int main(int argc, char** argv)
         sc.step_length = p.step_length;
         sc.momentum_coeff = p.momentum_coeff;
         sc.lambda_area_coef = p.precond_coef * p.density_weight;
-        sc.die_w = (float)p.die_w;
-        sc.die_h = (float)p.die_h;
-        sc.clamp_w = p.cfg.enable_density_clamp ? p.bin_w * (float)M_SQRT2 : 0.0f;
-        sc.clamp_h = p.cfg.enable_density_clamp ? p.bin_h * (float)M_SQRT2 : 0.0f;
         sc.precond_enabled = p.cfg.enable_preconditioning;
         // The swap: STEP reads COMBINE's next as current and writes into COMBINE's current, whose borrowed
         // rows still hold the previous iteration's copies. Meow.
@@ -178,7 +181,7 @@ int main(int argc, char** argv)
                                     next_node[0].data(), next_node[1].data(), next_probe[0].data(), next_probe[1].data(),
                                     next_grad[0].data(), next_grad[1].data(), cur_node[0].data(), cur_node[1].data(),
                                     cur_probe[0].data(), cur_probe[1].data(), cur_grad[0].data(), cur_grad[1].data(), cur_grad[0].data(), cur_grad[1].data(),
-                                    inv_pw_b.data(), pins_b.data(), area_b.data(), width_b.data(), height_b.data(), sc, norms);
+                                    inv_pw_b.data(), pins_b.data(), area_b.data(), lo_x_b.data(), hi_x_b.data(), lo_y_b.data(), hi_y_b.data(), sc, norms);
         Check node, probe, sent, ipw;
         for (long s : movable) {
             node.count(slot_value(cur_node[0], s), p.next.node_pos[s].x);   node.count(slot_value(cur_node[1], s), p.next.node_pos[s].y);

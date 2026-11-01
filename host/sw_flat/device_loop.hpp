@@ -48,7 +48,8 @@ struct DeviceArrays {
     const densrec::FixedBeat*     fixed_base;     // the fixed nodes' capped deposit (#35)
     const pinrec::SlotBeat*       num_pins;       // per slot, constant: the preconditioner's pin term (fillers 0)
     const pinrec::SlotBeat*       area;           // per slot, constant: its area term, times lambda
-    const pinrec::SlotBeat*       size[2];        // per slot, constant: width, height (the die clamp)
+    const pinrec::SlotBeat*       die_lo[2];      // per slot, constant: the die clamp's range, per axis (die_range)
+    const pinrec::SlotBeat*       die_hi[2];
     const uint16_t*               movable;        // per beat, constant: lanes that are OWNED or FILLER
     const pinrec::FusedOwnerDesc* owners;         // per chunk: the fused exchange's op lists (#47 B4)
     const uint64_t*               fused_ops;

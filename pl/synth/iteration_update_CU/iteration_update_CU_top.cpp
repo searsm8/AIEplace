@@ -21,7 +21,8 @@ extern "C" void iteration_update_CU_top(
         pinrec::SlotBeat* combined_x, pinrec::SlotBeat* combined_y,   // the host passes next_grad's buffers
         pinrec::SlotBeat* inv_precond,
         const pinrec::SlotBeat* num_pins, const pinrec::SlotBeat* area,
-        const pinrec::SlotBeat* width, const pinrec::SlotBeat* height,
+        const pinrec::SlotBeat* die_lo_x, const pinrec::SlotBeat* die_hi_x,
+        const pinrec::SlotBeat* die_lo_y, const pinrec::SlotBeat* die_hi_y,
         UpdateScalars scalars, float* norms) {
 #pragma HLS INTERFACE m_axi port=chunks      bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=owners      bundle=gmem0 offset=slave
@@ -44,8 +45,10 @@ extern "C" void iteration_update_CU_top(
 #pragma HLS INTERFACE m_axi port=inv_precond bundle=gmem17 offset=slave
 #pragma HLS INTERFACE m_axi port=num_pins    bundle=gmem18 offset=slave
 #pragma HLS INTERFACE m_axi port=area        bundle=gmem19 offset=slave
-#pragma HLS INTERFACE m_axi port=width       bundle=gmem20 offset=slave
-#pragma HLS INTERFACE m_axi port=height      bundle=gmem21 offset=slave
+#pragma HLS INTERFACE m_axi port=die_lo_x    bundle=gmem20 offset=slave
+#pragma HLS INTERFACE m_axi port=die_hi_x    bundle=gmem21 offset=slave
+#pragma HLS INTERFACE m_axi port=die_lo_y    bundle=gmem25 offset=slave
+#pragma HLS INTERFACE m_axi port=die_hi_y    bundle=gmem26 offset=slave
 #pragma HLS INTERFACE m_axi port=norms       bundle=gmem22 offset=slave
 #pragma HLS INTERFACE m_axi port=combined_x  bundle=gmem23 offset=slave
 #pragma HLS INTERFACE m_axi port=combined_y  bundle=gmem24 offset=slave
@@ -53,5 +56,5 @@ extern "C" void iteration_update_CU_top(
     iteration_update_CU(mode, num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats, movable,
                         force_x, force_y, cur_node_x, cur_node_y, cur_probe_x, cur_probe_y, cur_grad_x, cur_grad_y,
                         next_node_x, next_node_y, next_probe_x, next_probe_y, next_grad_x, next_grad_y, combined_x, combined_y, inv_precond,
-                        num_pins, area, width, height, scalars, norms);
+                        num_pins, area, die_lo_x, die_hi_x, die_lo_y, die_hi_y, scalars, norms);
 }
