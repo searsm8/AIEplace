@@ -781,9 +781,9 @@ in slot order, each module vs sw_flat `pl+Bprime`. **Step 6's update piece lande
 Nesterov step + clamp + send), #47's exchange fused in. **Bit-exact vs `Placer::iteration_update`** on
 fft_a, pci_bridge32_b, mms/adaptec1, bigblue3, bigblue4 (3 iterations each, `make -C host/sw_flat
 check-iteration-update`) under the new `[sw_flat] reductions = "lanes"` (the device's sum order; default
-off, check-placer unchanged). The force gather is an input array until it exists. **C-synth: STEP's loop II=1;
-COMBINE's loop does not finish scheduling (90-min timeout) — the next step**, suspects in the report. Open
-after that: `initialization()` on the device, DDR ports, `hpwl_gradient_CU` without its passes. [[REPORT_45_iteration_update_CU_20261029.md]] **Step 8 brought forward (2026-10-19, Mark: (a) 250 MHz,
+off, check-placer unchanged). The force gather is an input array until it exists. **C-synth closed 2026-11-01: every loop II=1,
+2.354 ns at 2.5, 864 DSP / 454 K LUT est. Bit-exact unchanged. ⚠️ With the other two CUs that is 2,379 of 1,968 DSP
+(121%): the budget is the next decision.** Open after that: `initialization()` on the device, DDR ports, `hpwl_gradient_CU` without its passes. [[REPORT_45_iteration_update_CU_20261029.md]] **Step 8 brought forward (2026-10-19, Mark: (a) 250 MHz,
 emulation first, a baseline to improve on):** `make -C pl xclbin TARGET=...` plus the XRT host
 `make -C host/sw_flat hpwl-gradient-xrt`. **sw_emu 4/4 and hw_emu 3/3 (synthetic with 16 chunks, mgc_pci_bridge32_b,
 mgc_fft_a) PASS bit-exact** vs the g++ CU. **hw: 250 MHz failed timing** (WNS −0.729 ns, the borrowed-copy

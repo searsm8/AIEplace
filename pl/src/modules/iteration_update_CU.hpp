@@ -26,6 +26,9 @@
 #include "modules/hpwl_gradient/slot_arrays.hpp"   // ONCHIP_ARRAY
 
 #include <cmath>
+#ifndef PL_TIER1_STUB   // tier-1 harnesses supply an hls::stream stand-in (test/tier1_stub.hpp)
+#include <hls_stream.h>
+#endif
 
 namespace plalgo {
 
@@ -79,15 +82,18 @@ static void reset_exchange(int next_row_REG[MAX_BORROWERS][pinrec::BANKS], int b
     }
 }
 
-static void combine_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const pinrec::FusedOwnerDesc* owners_DDR,
-                         const uint64_t* fused_ops_DDR, int filler_beat_offset, int num_filler_beats,
-                         const uint16_t* movable_DDR, const pinrec::SlotBeat* force_x_DDR, const pinrec::SlotBeat* force_y_DDR,
-                         const pinrec::SlotBeat* cur_probe_x_DDR, const pinrec::SlotBeat* cur_probe_y_DDR,
-                         const pinrec::SlotBeat* cur_grad_x_DDR, const pinrec::SlotBeat* cur_grad_y_DDR,
-                         const pinrec::SlotBeat* next_probe_x_DDR, const pinrec::SlotBeat* next_probe_y_DDR,
-                         pinrec::SlotBeat* next_grad_x_DDR, pinrec::SlotBeat* next_grad_y_DDR,
-                         const pinrec::SlotBeat* inv_precond_DDR,
-                         float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], float norms_out[4]) {
+// One owned or filler beat with its borrowed gradients merged in, on its way to the combine. Meow.
+struct MergedBeat {
+    pinrec::SlotBeat wl[2];   // both axes: WL gradient + every borrower's
+    int  addr;                // the beat, in the slot images
+    bool filler, last;        // last: no beat, the end of the call
+};
+
+// Stage 1: the exchange. Every chunk's fused merge ops beside its owned beats, then the fillers. Meow.
+static void merge_stage(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const pinrec::FusedOwnerDesc* owners_DDR,
+                        const uint64_t* fused_ops_DDR, int filler_beat_offset, int num_filler_beats,
+                        const pinrec::SlotBeat* next_grad_x_DDR, const pinrec::SlotBeat* next_grad_y_DDR,
+                        float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], hls::stream<MergedBeat>& merged) {
     int next_row_REG[MAX_BORROWERS][pinrec::BANKS];
 #pragma HLS ARRAY_PARTITION variable=next_row_REG complete dim=0
     int beat_count_REG[MAX_BORROWERS];
@@ -96,16 +102,8 @@ static void combine_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, co
 #pragma HLS ARRAY_PARTITION variable=addend_REG complete dim=0
     bool held_REG[MAX_BORROWERS][pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=held_REG complete dim=0
-    SlotReducer pos_sum, grad_sum, gwl_sum, gden_sum;
-#pragma HLS ARRAY_PARTITION variable=pos_sum.acc complete
-#pragma HLS ARRAY_PARTITION variable=grad_sum.acc complete
-#pragma HLS ARRAY_PARTITION variable=gwl_sum.acc complete
-#pragma HLS ARRAY_PARTITION variable=gden_sum.acc complete
-    pos_sum.clear(); grad_sum.clear(); gwl_sum.clear(); gden_sum.clear();
 
-    // Every chunk's owned beats, then the fillers: merge each owner's borrowed gradients in, subtract the
-    // density force, and sum the four norms. Meow.
-combine_segments:
+merge_segments:
     for (int seg = 0; seg <= num_chunks; seg++) {
         const pinrec::FusedOwnerDesc own = seg < num_chunks ? owners_DDR[seg] : pinrec::FusedOwnerDesc{};
         const Segment g = segment_of(seg, num_chunks, chunks_DDR, own, filler_beat_offset, num_filler_beats, false);
@@ -113,14 +111,10 @@ combine_segments:
         int t = 0;
         // One op or one private beat per cycle. A beat is finished at its BOUNDARY op (private beats are
         // all boundary): its owner lanes then hold the WL gradient plus every borrowed one. Meow.
-    combine_beats:
+    merge_beats:
         for (int i = 0; i < g.num_ops + g.owned_beats - g.shared_beats; i++) {
 #pragma HLS LOOP_TRIPCOUNT max=65536
 #pragma HLS PIPELINE II=1
-            // An owned beat is written after it is read, and never read again in this call; the blocks
-            // read here are borrowed rows, which this call never writes. Meow.
-#pragma HLS DEPENDENCE variable=next_grad_x_DDR inter false
-#pragma HLS DEPENDENCE variable=next_grad_y_DDR inter false
 #pragma HLS DEPENDENCE variable=ring_BRAM inter false
             const FusedOp op = decode_fused_op(i < g.num_ops ? fused_ops_DDR[g.op_offset + i] : pinrec::FUSED_BOUNDARY);
             const int beat_addr = op.beat ? own.block_beat_offset[op.borrower] + beat_count_REG[op.borrower] : g.base + t;
@@ -130,54 +124,118 @@ combine_segments:
             if (op.beat || (op.boundary && !g.filler)) { grad_in[0] = next_grad_x_DDR[beat_addr]; grad_in[1] = next_grad_y_DDR[beat_addr]; }
             if (op.beat) merge_load_beat(op, grad_in, ring_BRAM, beat_count_REG);
             else         merge_group(op, ring_BRAM, next_row_REG, addend_REG, held_REG);
-            if (!op.boundary) continue;
+            if (op.boundary) {
+                MergedBeat out;
+                out.addr = g.base + t;
+                out.filler = g.filler;
+                out.last = false;
+                for (int j = 0; j < pinrec::LANES; j++) {
+                    float add_x[MAX_BORROWERS], add_y[MAX_BORROWERS];
+                    bool held[MAX_BORROWERS];
+                    for (int s = 0; s < MAX_BORROWERS; s++) {
+                        add_x[s] = addend_REG[s][0][j];
+                        add_y[s] = addend_REG[s][1][j];
+                        held[s] = held_REG[s][j];
+                        held_REG[s][j] = false;
+                    }
+                    out.wl[0].v[j] = merge_chain(grad_in[0].v[j], add_x, held);   // merge_borrowed_gradients
+                    out.wl[1].v[j] = merge_chain(grad_in[1].v[j], add_y, held);
+                }
+                merged.write(out);
+                t++;
+            }
+        }
+    }
+    MergedBeat end;
+    end.addr = 0;
+    end.filler = false;
+    end.last = true;
+    merged.write(end);
+}
 
-            const int addr = g.base + t;
-            const uint16_t movable = movable_DDR[addr];
-            const pinrec::SlotBeat fx = force_x_DDR[addr], fy = force_y_DDR[addr];
-            const pinrec::SlotBeat cpx = cur_probe_x_DDR[addr], cpy = cur_probe_y_DDR[addr];
-            const pinrec::SlotBeat cgx = cur_grad_x_DDR[addr], cgy = cur_grad_y_DDR[addr];
-            const pinrec::SlotBeat npx = next_probe_x_DDR[addr], npy = next_probe_y_DDR[addr];
-            const pinrec::SlotBeat ipw = inv_precond_DDR[addr];
-            pinrec::SlotBeat out_x, out_y;
-            float pos_terms[pinrec::LANES], grad_terms[pinrec::LANES], gwl_terms[pinrec::LANES], gden_terms[pinrec::LANES];
+// Stage 2: combine_gradients and lipschitz_estimate's terms, per beat, and the four norms. Meow.
+static void combine_stage(hls::stream<MergedBeat>& merged, const uint16_t* movable_DDR,
+                          const pinrec::SlotBeat* force_x_DDR, const pinrec::SlotBeat* force_y_DDR,
+                          const pinrec::SlotBeat* cur_probe_x_DDR, const pinrec::SlotBeat* cur_probe_y_DDR,
+                          const pinrec::SlotBeat* cur_grad_x_DDR, const pinrec::SlotBeat* cur_grad_y_DDR,
+                          const pinrec::SlotBeat* next_probe_x_DDR, const pinrec::SlotBeat* next_probe_y_DDR,
+                          pinrec::SlotBeat* combined_x_DDR, pinrec::SlotBeat* combined_y_DDR,
+                          const pinrec::SlotBeat* inv_precond_DDR, float norms_out[4]) {
+    SlotReducer pos_sum, grad_sum, gwl_sum, gden_sum;
+#pragma HLS ARRAY_PARTITION variable=pos_sum.acc complete
+#pragma HLS ARRAY_PARTITION variable=grad_sum.acc complete
+#pragma HLS ARRAY_PARTITION variable=gwl_sum.acc complete
+#pragma HLS ARRAY_PARTITION variable=gden_sum.acc complete
+    pos_sum.clear(); grad_sum.clear(); gwl_sum.clear(); gden_sum.clear();
+
+    // One beat per cycle, until the end marker. Meow.
+combine_beats:
+    for (;;) {
+#pragma HLS PIPELINE II=1
+        const MergedBeat in = merged.read();
+        if (in.last) break;
+        const int addr = in.addr;
+        const uint16_t movable = movable_DDR[addr];
+        const pinrec::SlotBeat fx = force_x_DDR[addr], fy = force_y_DDR[addr];
+        const pinrec::SlotBeat cpx = cur_probe_x_DDR[addr], cpy = cur_probe_y_DDR[addr];
+        const pinrec::SlotBeat cgx = cur_grad_x_DDR[addr], cgy = cur_grad_y_DDR[addr];
+        const pinrec::SlotBeat npx = next_probe_x_DDR[addr], npy = next_probe_y_DDR[addr];
+        const pinrec::SlotBeat ipw = inv_precond_DDR[addr];
+        pinrec::SlotBeat out_x, out_y;
+        float pos_terms[pinrec::LANES], grad_terms[pinrec::LANES], gwl_terms[pinrec::LANES], gden_terms[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=pos_terms complete
 #pragma HLS ARRAY_PARTITION variable=grad_terms complete
 #pragma HLS ARRAY_PARTITION variable=gwl_terms complete
 #pragma HLS ARRAY_PARTITION variable=gden_terms complete
-            for (int j = 0; j < pinrec::LANES; j++) {
-                const bool m = (movable >> j) & 1;
-                float add_x[MAX_BORROWERS], add_y[MAX_BORROWERS];
-                bool held[MAX_BORROWERS];
-                for (int s = 0; s < MAX_BORROWERS; s++) { add_x[s] = addend_REG[s][0][j]; add_y[s] = addend_REG[s][1][j]; held[s] = held_REG[s][j]; }
-                const float wl_x = merge_chain(grad_in[0].v[j], add_x, held);   // merge_borrowed_gradients
-                const float wl_y = merge_chain(grad_in[1].v[j], add_y, held);
-                // combine_gradients: the two L1 terms, then g -= electro. Meow.
-                gwl_terms[j]  = m && !g.filler ? fabsf(wl_x) + fabsf(wl_y) : 0.0f;
-                gden_terms[j] = m ? fabsf(fx.v[j]) + fabsf(fy.v[j]) : 0.0f;
-                const float g_x = wl_x - fx.v[j], g_y = wl_y - fy.v[j];
-                out_x.v[j] = m ? g_x : wl_x;
-                out_y.v[j] = m ? g_y : wl_y;
-                // lipschitz_estimate's terms. Meow.
-                const float dx = npx.v[j] - cpx.v[j], dy = npy.v[j] - cpy.v[j];
-                pos_terms[j] = m ? dx * dx + dy * dy : 0.0f;
-                const float dgx = ipw.v[j] * (g_x - cgx.v[j]), dgy = ipw.v[j] * (g_y - cgy.v[j]);
-                grad_terms[j] = m ? dgx * dgx + dgy * dgy : 0.0f;
-            }
-            next_grad_x_DDR[addr] = out_x;
-            next_grad_y_DDR[addr] = out_y;
-            pos_sum.add_beat(pos_terms);
-            grad_sum.add_beat(grad_terms);
-            gwl_sum.add_beat(gwl_terms);
-            gden_sum.add_beat(gden_terms);
-            for (int s = 0; s < MAX_BORROWERS; s++) for (int j = 0; j < pinrec::LANES; j++) held_REG[s][j] = false;
-            t++;
+        for (int j = 0; j < pinrec::LANES; j++) {
+            const bool m = (movable >> j) & 1;
+            const float wl_x = in.wl[0].v[j], wl_y = in.wl[1].v[j];
+            // combine_gradients: the two L1 terms, then g -= electro. Meow.
+            gwl_terms[j]  = m && !in.filler ? fabsf(wl_x) + fabsf(wl_y) : 0.0f;
+            gden_terms[j] = m ? fabsf(fx.v[j]) + fabsf(fy.v[j]) : 0.0f;
+            const float g_x = wl_x - fx.v[j], g_y = wl_y - fy.v[j];
+            out_x.v[j] = m ? g_x : wl_x;
+            out_y.v[j] = m ? g_y : wl_y;
+            // lipschitz_estimate's terms. Meow.
+            const float dx = npx.v[j] - cpx.v[j], dy = npy.v[j] - cpy.v[j];
+            pos_terms[j] = m ? dx * dx + dy * dy : 0.0f;
+            const float dgx = ipw.v[j] * (g_x - cgx.v[j]), dgy = ipw.v[j] * (g_y - cgy.v[j]);
+            grad_terms[j] = m ? dgx * dgx + dgy * dgy : 0.0f;
         }
+        combined_x_DDR[addr] = out_x;
+        combined_y_DDR[addr] = out_y;
+        pos_sum.add_beat(pos_terms);
+        grad_sum.add_beat(grad_terms);
+        gwl_sum.add_beat(gwl_terms);
+        gden_sum.add_beat(gden_terms);
     }
     norms_out[0] = pos_sum.total();
     norms_out[1] = grad_sum.total();
     norms_out[2] = gwl_sum.total();
     norms_out[3] = gden_sum.total();
+}
+
+// Two stages, because one loop holding both never finished scheduling (90 min, 2026-10-29). next_grad and
+// combined are one DDR buffer under two arguments, so neither process both reads and writes one: the
+// merge reads owned rows and borrowed blocks, the combine rewrites owned rows, and a beat is rewritten
+// only after the merge has read it. Meow.
+static void combine_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const pinrec::FusedOwnerDesc* owners_DDR,
+                         const uint64_t* fused_ops_DDR, int filler_beat_offset, int num_filler_beats,
+                         const uint16_t* movable_DDR, const pinrec::SlotBeat* force_x_DDR, const pinrec::SlotBeat* force_y_DDR,
+                         const pinrec::SlotBeat* cur_probe_x_DDR, const pinrec::SlotBeat* cur_probe_y_DDR,
+                         const pinrec::SlotBeat* cur_grad_x_DDR, const pinrec::SlotBeat* cur_grad_y_DDR,
+                         const pinrec::SlotBeat* next_probe_x_DDR, const pinrec::SlotBeat* next_probe_y_DDR,
+                         const pinrec::SlotBeat* next_grad_x_DDR, const pinrec::SlotBeat* next_grad_y_DDR,
+                         pinrec::SlotBeat* combined_x_DDR, pinrec::SlotBeat* combined_y_DDR,
+                         const pinrec::SlotBeat* inv_precond_DDR,
+                         float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], float norms_out[4]) {
+#pragma HLS DATAFLOW
+    hls::stream<MergedBeat> merged;
+#pragma HLS STREAM variable=merged depth=4
+    merge_stage(num_chunks, chunks_DDR, owners_DDR, fused_ops_DDR, filler_beat_offset, num_filler_beats,
+                next_grad_x_DDR, next_grad_y_DDR, ring_BRAM, merged);
+    combine_stage(merged, movable_DDR, force_x_DDR, force_y_DDR, cur_probe_x_DDR, cur_probe_y_DDR, cur_grad_x_DDR, cur_grad_y_DDR,
+                  next_probe_x_DDR, next_probe_y_DDR, combined_x_DDR, combined_y_DDR, inv_precond_DDR, norms_out);
 }
 
 static void step_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const pinrec::FusedOwnerDesc* owners_DDR,
@@ -305,7 +363,8 @@ static void iteration_update_CU(
         const pinrec::SlotBeat* cur_grad_x_DDR,  const pinrec::SlotBeat* cur_grad_y_DDR,
         pinrec::SlotBeat* next_node_x_DDR, pinrec::SlotBeat* next_node_y_DDR,
         pinrec::SlotBeat* next_probe_x_DDR, pinrec::SlotBeat* next_probe_y_DDR,             // STEP writes owned rows and borrowed blocks
-        pinrec::SlotBeat* next_grad_x_DDR, pinrec::SlotBeat* next_grad_y_DDR,               // COMBINE: read (owned, blocks), owned rewritten
+        const pinrec::SlotBeat* next_grad_x_DDR, const pinrec::SlotBeat* next_grad_y_DDR,   // COMBINE: read (owned, blocks)
+        pinrec::SlotBeat* combined_x_DDR, pinrec::SlotBeat* combined_y_DDR,                 // COMBINE: owned rewritten; the SAME buffers as next_grad
         pinrec::SlotBeat* inv_precond_DDR,                                                   // 1 / precond_weight: COMBINE reads, STEP writes
         const pinrec::SlotBeat* num_pins_DDR, const pinrec::SlotBeat* area_DDR,             // STEP: constant (fillers' pins 0)
         const pinrec::SlotBeat* width_DDR,    const pinrec::SlotBeat* height_DDR,           // STEP: constant, DBU
@@ -322,7 +381,8 @@ static void iteration_update_CU(
     if (mode == UPDATE_COMBINE)
         combine_pass(num_chunks, chunks_DDR, owners_DDR, fused_ops_DDR, filler_beat_offset, num_filler_beats, movable_DDR,
                      force_x_DDR, force_y_DDR, cur_probe_x_DDR, cur_probe_y_DDR, cur_grad_x_DDR, cur_grad_y_DDR,
-                     next_probe_x_DDR, next_probe_y_DDR, next_grad_x_DDR, next_grad_y_DDR, inv_precond_DDR, ring_BRAM, norms_out);
+                     next_probe_x_DDR, next_probe_y_DDR, next_grad_x_DDR, next_grad_y_DDR, combined_x_DDR, combined_y_DDR,
+                     inv_precond_DDR, ring_BRAM, norms_out);
     else
         step_pass(num_chunks, chunks_DDR, owners_DDR, fused_ops_DDR, filler_beat_offset, num_filler_beats, movable_DDR,
                   cur_node_x_DDR, cur_node_y_DDR, cur_probe_x_DDR, cur_probe_y_DDR, cur_grad_x_DDR, cur_grad_y_DDR,

@@ -147,7 +147,7 @@ DeviceOut run_device(const Fixture& f, int mode, const std::vector<pinrec::Fused
     DeviceOut out;
     iteration_update_CU(mode, f.ch.num_chunks, f.dev.desc.data(), owners.data(), ops.data(), (int)f.filler_beat_offset, (int)f.num_filler_beats,
                         f.movable_mask.data(), force[0].data(), force[1].data(), cn[0].data(), cn[1].data(), cp[0].data(), cp[1].data(),
-                        cg[0].data(), cg[1].data(), nn[0].data(), nn[1].data(), np[0].data(), np[1].data(), ng[0].data(), ng[1].data(),
+                        cg[0].data(), cg[1].data(), nn[0].data(), nn[1].data(), np[0].data(), np[1].data(), ng[0].data(), ng[1].data(), ng[0].data(), ng[1].data(),
                         ipw.data(), pins.data(), area.data(), width.data(), height.data(), f.sc, out.norms);
     for (int a = 0; a < 2; a++) { out.grad[a] = to_floats(ng[a]); out.node[a] = to_floats(nn[a]); out.probe[a] = to_floats(np[a]); }
     out.inv_precond = to_floats(ipw);

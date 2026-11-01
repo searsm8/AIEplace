@@ -2,8 +2,8 @@
 
 **Result: `iteration_update_CU` is bit-exact against sw_flat's `Placer::iteration_update` on 5 real designs
 (two chunked: bigblue3 K=2, bigblue4 K=3), 3 consecutive iterations each, and against #47 M2 on synthetic
-designs with mutants. C-synthesis: UPDATE_STEP's loop II=1; UPDATE_COMBINE's loop does not yet finish
-scheduling (open).** Contract and design choices:
+designs with mutants. C-synthesis (closed 2026-11-01, see Update): every loop II=1, 2.354 ns at 2.5 ns,
+864 DSP, which puts the three CUs together over the chip's DSP budget.** Contract and design choices:
 [[PLAN_45_iteration_update_CU_20261029.md]].
 
 ## What was built
@@ -82,6 +82,36 @@ obvious next lever; they need the same DDR argument in several processes, so a d
   lane and axis right after it, in the same cycle; (3) `next_grad` read and rewritten through one port with
   `DEPENDENCE inter false`. Next try: register the merged addends one cycle (split the GROUP's steering from
   the BOUNDARY's chain), then synthesize COMBINE alone (a `mode`-specific top) to bound each run.
+
+## Update 2026-11-01: COMBINE closed, every loop II=1
+Superseding "did NOT finish" above (kept as the record). Two changes, both needed to learn the cause:
+1. **COMBINE split into two DATAFLOW stages:** `merge_stage` (exchange + add chain) -> `combine_stage` (math,
+   norms). The write goes through new arguments `combined_x/y`, which the host points at next_grad's
+   buffers, so no argument has a reader and a writer in different processes. This reverses PLAN
+   deviation 1's premise. Alone it did not help: `merge_beats` stalled in the scheduler the same way, so
+   the math was not the cause.
+2. **The cause: run-time indices in the merge's op steps.** `merge_load_beat` / `merge_group` indexed the rings,
+   row counters and addend registers by run-time `s` and lane, giving every register several write sites
+   behind mux trees. Rewritten as static loops over s, bank and lane: one write site each.
+Scheduling went from > 75 min unfinished to ~5 min. The fabs, FP and chain logic did not change.
+
+| C-synth, 2.5 ns, `iteration_update_CU_top` | |
+|---|---|
+| `merge_beats` / `combine_beats` / `step_beats` | **Final II 1 / 1 / 1**, depth 89 / 145 / 207 |
+| estimated clock | 2.354 ns (target 2.50) |
+| BRAM18 / DSP / FF / LUT / URAM | 256 / 864 / 764 K / 454 K / 0 |
+| COMBINE alone | 256 / 416 / 449 K / 276 K / 0 |
+
+Tier 1 4/4 and `check-iteration-update` 5/5 bit-exact on the final code. Report copied to
+`.claude/2_ARTIFACTS/scratch_45/iteration_update_check_20261029/`.
+
+**Budget: the three CUs as they stand do NOT fit in DSP.** 826 (`hpwl_gradient_CU`, routed) + 689
+(`bin_density_CU`, csynth) + 864 = **2,379 of 1,968 (121%)**, before any field-solve logic or force gather.
+LUT is estimates only: csynth 251 + 517 + 454 = 1,222 K of 900 K, but csynth overstates (hpwl 251 -> 151 K routed,
+bin_density 517 -> 294 K Vivado synth), so ~700 K (~80%) is the likelier figure, itself tight. The levers in
+this CU, not yet tried: COMBINE and STEP never run together but share no float units (416 + ~448 DSP); the
+16 float dividers; the 4-deep chain (the 2-adder plan); fewer lanes on this CU (it streams 16 slots per
+cycle against a gradient that takes ms). Vivado has not run on this CU; no co-sim yet.
 
 ## Cost of the exchange, M0 comparison
 The B3 passes this replaces cost ≈ 0.6 M cycles per axis on bigblue4 (M0: C8 1.57 M vs B4 0.98 M), each

@@ -141,7 +141,7 @@ int main(int argc, char** argv)
                                     filler_beat_offset, num_filler_beats, movable_mask.data(), force[0].data(), force[1].data(),
                                     cur_node[0].data(), cur_node[1].data(), cur_probe[0].data(), cur_probe[1].data(),
                                     cur_grad[0].data(), cur_grad[1].data(), next_node[0].data(), next_node[1].data(),
-                                    next_probe[0].data(), next_probe[1].data(), next_grad[0].data(), next_grad[1].data(),
+                                    next_probe[0].data(), next_probe[1].data(), next_grad[0].data(), next_grad[1].data(), next_grad[0].data(), next_grad[1].data(),
                                     inv_pw_b.data(), pins_b.data(), area_b.data(), width_b.data(), height_b.data(), sc, norms);
 
         // The golden: iteration_update's first three calls. Meow.
@@ -177,7 +177,7 @@ int main(int argc, char** argv)
                                     filler_beat_offset, num_filler_beats, movable_mask.data(), force[0].data(), force[1].data(),
                                     next_node[0].data(), next_node[1].data(), next_probe[0].data(), next_probe[1].data(),
                                     next_grad[0].data(), next_grad[1].data(), cur_node[0].data(), cur_node[1].data(),
-                                    cur_probe[0].data(), cur_probe[1].data(), cur_grad[0].data(), cur_grad[1].data(),
+                                    cur_probe[0].data(), cur_probe[1].data(), cur_grad[0].data(), cur_grad[1].data(), cur_grad[0].data(), cur_grad[1].data(),
                                     inv_pw_b.data(), pins_b.data(), area_b.data(), width_b.data(), height_b.data(), sc, norms);
         Check node, probe, sent, ipw;
         for (long s : movable) {

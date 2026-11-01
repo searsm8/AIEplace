@@ -63,7 +63,9 @@ Merge's add: at the boundary each lane sums `wl + a_0 + a_1 + ...` in ascending 
 chain (a lane no borrower holds is selected, not `+ 0.0`, which would flip -0.0). Bit-identical to M2 and B3.
 
 Deviations from PLAN_47 / the brief, and why:
-1. **No separate `borrowed_send` / `borrowed_merge` stream processes.** In a DATAFLOW region the merge would
+1. *(Annotated 2026-11-01: wrong premise for merge. Two arguments on one buffer pass the check, and COMBINE
+   is now two DATAFLOW stages; see the report's Update. Send stays in STEP's loop.)*
+   **No separate `borrowed_send` / `borrowed_merge` stream processes.** In a DATAFLOW region the merge would
    read `next_grad` (borrowed blocks) while the update writes it (owned rows): one argument, a reader and a
    writer in different processes, which HLS's dataflow check rejects. The exchange is instead op-step
    functions (`iteration_update/borrowed_exchange.hpp`) inlined into the CU's one pipelined loop, one
