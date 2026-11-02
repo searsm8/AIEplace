@@ -766,7 +766,7 @@ wins outright and B is shelved. Not started.
 
 ## #45 — Integration: one parse, slot order everywhere, `hpwl_gradient_CU`, in `/AIEplace/pl` (opened 2026-10-06, Mark)
 
-**Update DDR traffic (2026-11-02):** three reductions BUILT into `iteration_update_CU`: 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, 27 -> 23 ports, 408 -> 400 DSP, 446 -> 420 K LUT; bit-exact 5/5 incl. bigblue4 (`check-iteration-update`), `check-update-traffic` 44/44. **Next:** the 7-port plan (not built, needs manual-burst readers; 3 CUs now 37 of 30 ports), and run `ddr_bandwidth` on vck. **Open:** `precond_enabled = false` on the CU untested; STEP during initialization not on the device. -> [[REPORT_45_update_traffic_20261102.md]]
+**Update DDR traffic (2026-11-02):** three reductions BUILT into `iteration_update_CU`: 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, 27 -> 23 ports, 408 -> 400 DSP, 446 -> 420 K LUT; bit-exact 5/5 incl. bigblue4 (`check-iteration-update`), `check-update-traffic` 44/44. **Next:** the 7-port plan: ⚠️ the CU has NO 512-bit bursts today (every slot access single-beat), so reads and writes must become bursting processes; shared-port read prototype proven in RTL co-sim, 1 transfer per cycle, 3 CUs still 37 of 30 ports -> [[PLAN_45_update_ports_20261102.md]]. Also run `ddr_bandwidth` on vck. **Open:** `precond_enabled = false` on the CU untested; STEP during initialization not on the device. -> [[REPORT_45_update_traffic_20261102.md]]
 
 **Cycle counters (2026-11-02):** build J (build I + `COUNTERS=1`, 250 MHz, WNS −0.001, bit-exact, GP-pass
 HPWL gradient only) on the card: bigblue4 **4.67 ms per axis**, stages sum to the total; 81 % beats at
