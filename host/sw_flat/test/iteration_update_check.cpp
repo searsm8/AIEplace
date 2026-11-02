@@ -128,7 +128,8 @@ int main(int argc, char** argv)
 
         // Device state from the placer, at iteration k's gradient (owned: WL only; borrowed: unmerged). Meow.
         std::vector<SlotBeat> force[2], cur_node[2], cur_probe[2], cur_grad[2], next_node[2], next_probe[2], next_grad[2];
-        std::vector<float> inv_pw(num_slots, 0.0f);
+        // NaN off the movable lanes: every read of them must be masked, so STEP need not rewrite them. Meow.
+        std::vector<float> inv_pw(num_slots, NAN);
         for (long s : movable) inv_pw[s] = 1.0f / p.precond_weight[s];
         std::vector<SlotBeat> inv_pw_b = beats_of(inv_pw);
         for (int a = 0; a < 2; a++) {
@@ -174,6 +175,9 @@ int main(int argc, char** argv)
         sc.momentum_coeff = p.momentum_coeff;
         sc.lambda_area_coef = p.precond_coef * p.density_weight;
         sc.precond_enabled = p.cfg.enable_preconditioning;
+        // With the preconditioner on, STEP must not depend on the old inv_precond at all: the DDR port plan
+        // drops that read. Meow.
+        if (sc.precond_enabled) for (SlotBeat& beat : inv_pw_b) for (float& lane : beat.v) lane = NAN;
         // The swap: STEP reads COMBINE's next as current and writes into COMBINE's current, whose borrowed
         // rows still hold the previous iteration's copies. Meow.
         plalgo::iteration_update_CU(plalgo::UPDATE_STEP, p.chunked.num_chunks, desc.desc.data(), fused.owners.data(), fused.ops.data(),

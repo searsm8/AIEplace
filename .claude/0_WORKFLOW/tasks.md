@@ -766,6 +766,8 @@ wins outright and B is shelved. Not started.
 
 ## #45 — Integration: one parse, slot order everywhere, `hpwl_gradient_CU`, in `/AIEplace/pl` (opened 2026-10-06, Mark)
 
+**Update DDR traffic (2026-11-02):** three reductions proven bit-equal in software, 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration (`make check-update-traffic`, 44/44; poison in `check-iteration-update`, 5/5). **Next:** Mark to choose; build them into `iteration_update_CU`, then the 7-port plan (not built, needs manual-burst readers). Falsified by: a csynth where the table or moved sum costs more than it saves. -> [[REPORT_45_update_traffic_20261102.md]]
+
 **Cycle counters (2026-11-02):** build J (build I + `COUNTERS=1`, 250 MHz, WNS −0.001, bit-exact, GP-pass
 HPWL gradient only) on the card: bigblue4 **4.67 ms per axis**, stages sum to the total; 81 % beats at
 one per cycle, 139 K cycles starved on DDR in the beat loop, 0 blocked anywhere; floor 3.78 ms. One port

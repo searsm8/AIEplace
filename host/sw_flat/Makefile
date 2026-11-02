@@ -25,6 +25,8 @@
 #                         (test/record_stream_check.sh).
 #   make check-iteration-update  iteration_update_CU's two calls vs Placer::iteration_update, bit for bit, 3 iterations
 #                         on 5 designs, two chunked (test/iteration_update_check.sh).
+#   make check-update-traffic  the DDR reductions proposed for iteration_update_CU give the same bits,
+#                         44 designs, 30 iterations (test/update_traffic_check.sh).
 #   make hpwl-gradient-xrt  hpwl_gradient_CU through XRT (pl/'s `make xclbin`) vs the same CU in g++, bit for
 #                         bit (test/hpwl_gradient_xrt.sh). Needs `source ../../setup_env.sh`; TARGET=sw_emu
 #                         (default) | hw_emu | hw picks the xclbin and the emulation mode.
@@ -56,7 +58,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-iteration-update check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-iteration-update check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model check-record-stream hpwl-gradient-xrt clean
 check-database: $(BUILD)/flat_database_check
 	bash test/flat_database_check.sh
 
@@ -102,6 +104,12 @@ $(BUILD)/record_stream_check: $(BUILD)/flat_database.o $(BUILD)/record_stream_ch
 
 check-iteration-update: $(BUILD)/iteration_update_check
 	bash test/iteration_update_check.sh
+
+check-update-traffic: $(BUILD)/update_traffic_check
+	bash test/update_traffic_check.sh
+
+$(BUILD)/update_traffic_check: $(BUILD)/flat_database.o $(BUILD)/update_traffic_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 $(BUILD)/iteration_update_check.o: CPPFLAGS += -Ipacker
 $(BUILD)/iteration_update_check: $(BUILD)/flat_database.o $(BUILD)/iteration_update_check.o $(PLACER_LIB) $(COMMON_OBJS)

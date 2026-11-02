@@ -1,5 +1,5 @@
 # Summary — project status at a glance
-*Updated 2026-10-29. Branch `pl_algo`. If this file and the code disagree, the code wins — say so.*
+*Updated 2026-11-02. Branch `pl_algo`. If this file and the code disagree, the code wins — say so.*
 > **Soft cap — one in, one out.** Current state only, ~2 screens. To add a line, remove one:
 > superseded snapshots & dated "Closed" narration → [[journal.md]]; finished task sections → [[history.md]].
 > If it's done and no longer live context, it isn't "where things stand" — evict it.
@@ -115,7 +115,7 @@ norms; STEP: precond + Nesterov step + clamp + send), #47's borrowed exchange fu
 (default off); force gather still an input. **C-synth closed 11-01: merge II=1, math II=2 (Mark), 408 DSP; ⚠️ the 3 CUs total 1,923 of 1,968 DSP, before force gather and field solve** ([[REPORT_45_iteration_update_CU_20261029.md]]). **Passes out of `hpwl_gradient_CU` (10-29, #47 D):**
 compute pass only, bit-exact with M2's exchange around it; on the VCK5000 at 250 MHz (build I) 4/4 PASS incl. bigblue4,
 WNS 0.000, near-critical endpoints 556 → 247 ([[REPORT_47_pass_removal_20261029.md]]). **Measured on the card (11-02, build J with counters):
-bigblue4 4.67 ms per axis: 81 % beats at 1/cycle, 19 % DDR waits, pipeline never blocks; floor 3.78 ms; one port sustains 13.1-13.6 GB/s read, 11.9 write** ([[REPORT_45_hpwl_gradient_cycles_20261102.md]]). **Then:** density path.
+bigblue4 4.67 ms per axis: 81 % beats at 1/cycle, 19 % DDR waits, pipeline never blocks; floor 3.78 ms; one port sustains 13.1-13.6 GB/s read, 11.9 write** ([[REPORT_45_hpwl_gradient_cycles_20261102.md]]). **Then:** density path. **Update traffic (11-02):** 3 reductions bit-equal in software, 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, not built ([[REPORT_45_update_traffic_20261102.md]]).
   → [[PLAN_45_integration_20261006.md]]
 - **Building blocks (#41/#42, closed 2026-10-06; history.md):** chunked gradient tier-1 exact, II=1,
   post-route 3.955 ns vs 3.33; one axis 256 of 463 URAM; FM 1 pass 0.38× externals.
