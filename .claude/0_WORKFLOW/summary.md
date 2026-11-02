@@ -114,7 +114,8 @@ norms; STEP: precond + Nesterov step + clamp + send), #47's borrowed exchange fu
 `Placer::iteration_update`** on 5 designs incl. bigblue3 (K=2) and bigblue4 (K=3) under sw_flat's new `reductions = "lanes"`
 (default off); force gather still an input. **C-synth closed 11-01: merge II=1, math II=2 (Mark), 408 DSP; ⚠️ the 3 CUs total 1,923 of 1,968 DSP, before force gather and field solve** ([[REPORT_45_iteration_update_CU_20261029.md]]). **Passes out of `hpwl_gradient_CU` (10-29, #47 D):**
 compute pass only, bit-exact with M2's exchange around it; on the VCK5000 at 250 MHz (build I) 4/4 PASS incl. bigblue4,
-WNS 0.000, near-critical endpoints 556 → 247 ([[REPORT_47_pass_removal_20261029.md]]). **Then:** density path.
+WNS 0.000, near-critical endpoints 556 → 247 ([[REPORT_47_pass_removal_20261029.md]]). **Measured on the card (11-02, build J with counters):
+bigblue4 4.67 ms per axis: 81 % beats at 1/cycle, 19 % DDR waits, pipeline never blocks; floor 3.78 ms; one port sustains 13.1-13.6 GB/s read, 11.9 write** ([[REPORT_45_hpwl_gradient_cycles_20261102.md]]). **Then:** density path.
   → [[PLAN_45_integration_20261006.md]]
 - **Building blocks (#41/#42, closed 2026-10-06; history.md):** chunked gradient tier-1 exact, II=1,
   post-route 3.955 ns vs 3.33; one axis 256 of 463 URAM; FM 1 pass 0.38× externals.

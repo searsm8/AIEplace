@@ -766,6 +766,13 @@ wins outright and B is shelved. Not started.
 
 ## #45 — Integration: one parse, slot order everywhere, `hpwl_gradient_CU`, in `/AIEplace/pl` (opened 2026-10-06, Mark)
 
+**Cycle counters (2026-11-02):** build J (build I + `COUNTERS=1`, 250 MHz, WNS −0.001, bit-exact, GP-pass
+HPWL gradient only) on the card: bigblue4 **4.67 ms per axis**, stages sum to the total; 81 % beats at
+one per cycle, 139 K cycles starved on DDR in the beat loop, 0 blocked anywhere; floor 3.78 ms. One port
+sustains 13.1-13.6 GB/s read, 11.9 write. Ranked fixes await Mark; none built. **Open:** the card ran the
+pre-fix checker, so its table is a replay of the logs; rerun on vck replaces it (falsifier: any live
+assert failure). -> [[REPORT_45_hpwl_gradient_cycles_20261102.md]], logs `.claude/2_ARTIFACTS/hpwl_cycles_J250/`
+
 **Why:** #41 (chunked gradient), #42 (partitioning) and #43 (native parser) each verify on their own
 and none is connected to a placer. Two node orders (pl_algo's `Packer.cpp` vs beat_packer's
 `node_slot`), two data models from two reads, and netless nodes / fillers with no slot keep them

@@ -119,10 +119,10 @@ Measured 2026-10-02 (unpacked platform XSA in `.claude/2_ARTIFACTS/platform_xsa/
 - **Device NoC sites:** 28 `NOC_NMU512` + 26 `NOC_NMU128` masters, 28 `NOC_NSU512` + 22 `NOC_NSU128`
   slaves, 4 `DDRMC`, 16 `AIE_NOC` interface tiles, 2 `CPM`, 1 `PS9`. The platform allows at most 30
   kernel AXI-MM managers (`maxAXIMMManagers` in `xsa.json`).
-- **Not yet checked against the docs:** which NMU type serves PL kernels (expected NMU512), and the
-  per-NMU bandwidth (expected ~16 GB/s per direction, a 128-bit NoC channel at ~1 GHz). If that
-  holds, one 512-bit port at 300 MHz (19.2 GB/s) is NMU-limited, and the `records` stream alone needs
-  that rate.
+- **Per-port bandwidth (settled 2026-11-02):** one NoC lane is documented at 16.0 GB/s read, 12.8-15.06 GB/s
+  write (PG313). One port on the card sustained **13.1-13.6 GB/s read, 11.9 GB/s write** at 250 MHz. PG313
+  does not state NMU = one lane and AM011 was not reachable, so that mapping is inferred. A 512-bit port at
+  300 MHz (19.2 GB/s) would exceed the lane. -> [[REPORT_45_hpwl_gradient_cycles_20261102.md]]
 
 ## Open
 - Confirm the hardware cost of a non-burst stream with RTL co-simulation (A vs C), if the intuition
