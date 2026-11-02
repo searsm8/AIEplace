@@ -26,6 +26,7 @@
 
 #include "format/density_footprint.hpp"
 #include "format/pin_record.hpp"
+#include "format/slot_constants.hpp"
 
 #include <cstdint>
 
@@ -46,10 +47,8 @@ struct DeviceArrays {
     const densrec::SlowSlot*      slow_slots;
     const densrec::Footprint*     footprints;
     const densrec::FixedBeat*     fixed_base;     // the fixed nodes' capped deposit (#35)
-    const pinrec::SlotBeat*       num_pins;       // per slot, constant: the preconditioner's pin term (fillers 0)
-    const pinrec::SlotBeat*       area;           // per slot, constant: its area term, times lambda
-    const pinrec::SlotBeat*       die_lo[2];      // per slot, constant: the die clamp's range, per axis (die_range)
-    const pinrec::SlotBeat*       die_hi[2];
+    const pinrec::SlotWordBeat*   slot_words;     // per slot, constant: table row + pin count (fillers' pins 0)
+    const pinrec::SlotConstants*  slot_table;     // constant: area and the die ranges, per distinct (width, height)
     const uint16_t*               movable;        // per beat, constant: lanes that are OWNED or FILLER
     const pinrec::FusedOwnerDesc* owners;         // per chunk: the fused exchange's op lists (#47 B4)
     const uint64_t*               fused_ops;
@@ -77,7 +76,8 @@ struct Schedule {
 struct Report {
     int64_t  hpwl_fixed[2];             // compute_hpwl_partials, per axis (hpwl_to_fixed units)
     uint64_t overflow_excess;           // compute_electric_fields (overflow_from_excess on the host)
-    float    pos_norm_sq, grad_norm_sq; // UPDATE_COMBINE: |v_next - v|^2, |P^-1 (g_next - g)|^2 -> the BB step
+    float    pos_norm_sq;               // UPDATE_STEP: |v_next - v|^2 -> the next BB step
+    float    grad_norm_sq;              // UPDATE_COMBINE: |P^-1 (g_next - g)|^2 -> the BB step
     float    gwl_L1, gden_L1;           // UPDATE_COMBINE: lambda's and the preconditioner's norms
     float    precond_a1, precond_a2;    // UPDATE_STEP: |a1|_1, |a2|_1 -> precond_kappa, read by the next schedule
 };
@@ -97,7 +97,7 @@ void compute_electric_fields(DeviceArrays& dev, const Schedule& schedule, Report
 
 // Placer::iteration_update across the device and the host. Device, iteration_update_CU(UPDATE_COMBINE),
 // streaming each owner's owned beats then the fillers: add the borrowers' borrowed gradients into
-// probe_grad[next] (#47 B4), subtract density_force, and reduce report's four norms. Host: the BB step
+// probe_grad[next] (#47 B4), subtract density_force, and reduce report's three norms. Host: the BB step
 // length sqrt(pos) / sqrt(grad + 1e-8), metrics, schedule and stop test. Device, unless stopping, after
 // the host swaps [current, next]: iteration_update_CU(UPDATE_STEP), the new preconditioner, the Nesterov
 // step and die clamp into [next], and each shared slot's new probe position sent into its borrowers'

@@ -9,7 +9,7 @@
 //   [2] COMBINE every movable slot's combined gradient, both axes; the four norms equal the slot_reduce
 //               order over the golden's terms, and lie within 1e-5 of a double sum
 //   [3] STEP    every movable slot's node, probe and 1/precond; every borrowed slot equals M2's send of
-//               the new probe positions; the two precond norms as in [2]
+//               the new probe positions; the two precond norms and |v_next - v|^2 as in [2]
 //   [4] MUTANTS the device given wrong op lists must differ: borrower ranks reversed, one merge entry
 //               dropped, one borrower's merge ops skipped, one send BEAT dropped
 // Meow.
@@ -18,6 +18,7 @@
 #include "record_design.hpp"
 #include "modules/iteration_update_CU.hpp"
 #include "borrowed_fusion.hpp"
+#include "step_constants.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +58,7 @@ struct Fixture {
     std::vector<float> force[2], cur_node[2], cur_probe[2], cur_grad[2], next_probe[2], next_grad[2];
     std::vector<float> inv_precond, num_pins, area, width, height, die_lo[2], die_hi[2];
     float die[2], clamp[2];
+    sw_flat::StepConstants constants;
     UpdateScalars sc{};
 };
 
@@ -115,7 +117,8 @@ Fixture make_fixture(const packer::Netlist& nl, long capacity, int fm_passes, in
     for (long s : f.movable_slots) {
         f.inv_precond[s] = 1.0f / (1.0f + 50.0f * pos01(rng));
         f.num_pins[s] = f.component[s] ? (float)(1 + rng() % 8) : 0.0f;
-        f.width[s] = f.component[s] && rng() % 50 == 0 ? 6000.0f + 20000.0f * pos01(rng) : 20.0f + 200.0f * pos01(rng);   // a few wider than the die
+        // A library's handful of sizes, as the slot table needs; a few wider than the die. Meow.
+        f.width[s] = f.component[s] && rng() % 50 == 0 ? 6000.0f + 5000.0f * (float)(rng() % 5) : 20.0f + 12.5f * (float)(rng() % 16);
         f.height[s] = 120.0f;
         f.area[s] = f.width[s] * f.height[s];
     }
@@ -128,8 +131,9 @@ Fixture make_fixture(const packer::Netlist& nl, long capacity, int fm_passes, in
     for (int a = 0; a < 2; a++) {
         f.die_lo[a].assign(f.num_slots, 0.0f);
         f.die_hi[a].assign(f.num_slots, 0.0f);
-        for (long s : f.movable_slots) die_range(a ? f.height[s] : f.width[s], f.clamp[a], f.die[a], f.die_lo[a][s], f.die_hi[a][s]);
+        for (long s : f.movable_slots) pinrec::die_range(a ? f.height[s] : f.width[s], f.clamp[a], f.die[a], f.die_lo[a][s], f.die_hi[a][s]);
     }
+    f.constants = sw_flat::build_step_constants(f.num_slots, f.movable_slots, f.width, f.height, f.num_pins, f.clamp, f.die);
     f.sc.precond_enabled = 1;
     return f;
 }
@@ -147,13 +151,12 @@ DeviceOut run_device(const Fixture& f, int mode, const std::vector<pinrec::Fused
         cn[a] = to_beats(f.cur_node[a]);
         nn[a] = to_beats(std::vector<float>(f.num_slots, NAN));
     }
-    std::vector<SlotBeat> ipw = to_beats(f.inv_precond), pins = to_beats(f.num_pins), area = to_beats(f.area);
-    std::vector<SlotBeat> lo[2] = {to_beats(f.die_lo[0]), to_beats(f.die_lo[1])}, hi[2] = {to_beats(f.die_hi[0]), to_beats(f.die_hi[1])};
+    std::vector<SlotBeat> ipw = to_beats(f.inv_precond);
     DeviceOut out;
     iteration_update_CU(mode, f.ch.num_chunks, f.dev.desc.data(), owners.data(), ops.data(), (int)f.filler_beat_offset, (int)f.num_filler_beats,
                         f.movable_mask.data(), force[0].data(), force[1].data(), cn[0].data(), cn[1].data(), cp[0].data(), cp[1].data(),
                         cg[0].data(), cg[1].data(), nn[0].data(), nn[1].data(), np[0].data(), np[1].data(), ng[0].data(), ng[1].data(), ng[0].data(), ng[1].data(),
-                        ipw.data(), pins.data(), area.data(), lo[0].data(), hi[0].data(), lo[1].data(), hi[1].data(), f.sc, out.norms);
+                        ipw.data(), f.constants.words.data(), f.constants.table.data(), (int)f.constants.table.size(), f.sc, out.norms);
     for (int a = 0; a < 2; a++) { out.grad[a] = to_floats(ng[a]); out.node[a] = to_floats(nn[a]); out.probe[a] = to_floats(np[a]); }
     out.inv_precond = to_floats(ipw);
     return out;
@@ -229,7 +232,7 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
 
     // [2] COMBINE. Golden: M2's merge, then sw_flat's expressions. Meow.
     std::vector<float> golden_grad[2];
-    std::vector<float> pos_terms(f.num_slots, 0.0f), grad_terms(f.num_slots, 0.0f), gwl_terms(f.num_slots, 0.0f), gden_terms(f.num_slots, 0.0f);
+    std::vector<float> grad_terms(f.num_slots, 0.0f), gwl_terms(f.num_slots, 0.0f), gden_terms(f.num_slots, 0.0f);
     {
         for (int a = 0; a < 2; a++) {
             golden_grad[a] = f.next_grad[a];
@@ -241,8 +244,6 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
             gden_terms[s] = fabsf(ex) + fabsf(ey);
             golden_grad[0][s] = gx - ex;
             golden_grad[1][s] = gy - ey;
-            const float dx = f.next_probe[0][s] - f.cur_probe[0][s], dy = f.next_probe[1][s] - f.cur_probe[1][s];
-            pos_terms[s] = dx * dx + dy * dy;
             const float inv_pw = f.inv_precond[s];
             const float dgx = inv_pw * (golden_grad[0][s] - f.cur_grad[0][s]), dgy = inv_pw * (golden_grad[1][s] - f.cur_grad[1][s]);
             grad_terms[s] = dgx * dgx + dgy * dgy;
@@ -251,10 +252,9 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
         const long differ = count_differences(d.grad[0], golden_grad[0], f.movable_slots) + count_differences(d.grad[1], golden_grad[1], f.movable_slots);
         printf("%s [2] [%s] COMBINE: %ld of %zu movable gradients differ (both axes)\n", differ ? "FAIL" : "ok  ", label, differ, 2 * f.movable_slots.size());
         ok &= differ == 0;
-        ok &= check_norm(label, "pos_norm_sq", f, d.norms[0], pos_terms);
-        ok &= check_norm(label, "grad_norm_sq", f, d.norms[1], grad_terms);
-        ok &= check_norm(label, "gwl_L1", f, d.norms[2], gwl_terms);
-        ok &= check_norm(label, "gden_L1", f, d.norms[3], gden_terms);
+        ok &= check_norm(label, "grad_norm_sq", f, d.norms[0], grad_terms);
+        ok &= check_norm(label, "gwl_L1", f, d.norms[1], gwl_terms);
+        ok &= check_norm(label, "gden_L1", f, d.norms[2], gden_terms);
 
         // [4] COMBINE mutants. Meow.
         auto mutant = [&](const char* name, auto edit) {
@@ -310,7 +310,7 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
         Fixture g = f;
         for (int a = 0; a < 2; a++) { g.cur_grad[a] = golden_grad[a]; g.cur_node[a] = f.cur_node[a]; g.cur_probe[a] = f.next_probe[a]; }
         std::vector<float> node[2], probe[2], inv_precond = g.inv_precond;
-        std::vector<float> a1_terms(g.num_slots, 0.0f), a2_terms(g.num_slots, 0.0f);
+        std::vector<float> a1_terms(g.num_slots, 0.0f), a2_terms(g.num_slots, 0.0f), pos_terms(g.num_slots, 0.0f);
         for (int a = 0; a < 2; a++) { node[a] = g.cur_node[a]; probe[a] = g.cur_probe[a]; }
         for (long s : g.movable_slots) {
             const float pins = g.num_pins[s], a2 = g.sc.lambda_area_coef * g.area[s];
@@ -332,15 +332,19 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
                 node[a][s] = std::clamp(n[a], lo, hi);
                 probe[a][s] = std::clamp(p[a], lo, hi);
             }
+            const float dx = probe[0][s] - g.cur_probe[0][s], dy = probe[1][s] - g.cur_probe[1][s];
+            pos_terms[s] = dx * dx + dy * dy;
         }
         std::vector<float> sent[2] = {probe[0], probe[1]};
         for (int a = 0; a < 2; a++) {
             for (long s : g.borrowed_slots) sent[a][s] = NAN;
             for (int j = 0; j < g.ch.num_chunks; j++) sw_flat::fused_send(g.ch, j, g.parcels[j], sent[a]);
         }
-        // next_probe starts NaN: STEP must write every movable slot and every borrowed one. Meow.
+        // next_probe starts NaN: STEP must write every movable slot and every borrowed one. The old
+        // inv_precond is NaN too: STEP must not read it. Meow.
         Fixture step_in = g;
         for (int a = 0; a < 2; a++) step_in.next_probe[a].assign(g.num_slots, NAN);
+        step_in.inv_precond.assign(g.num_slots, NAN);
         const DeviceOut d = run_device(step_in, UPDATE_STEP, g.fused.owners, g.fused.ops);
         long node_differ = 0, probe_differ = 0, send_differ = 0;
         for (int a = 0; a < 2; a++) {
@@ -355,6 +359,7 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
         ok &= step_ok;
         ok &= check_norm(label, "a1_norm", g, d.norms[0], a1_terms);
         ok &= check_norm(label, "a2_norm", g, d.norms[1], a2_terms);
+        ok &= check_norm(label, "pos_norm_sq", g, d.norms[2], pos_terms);
 
         // [4] STEP mutants. A single dropped BEAT only delays the ring (the next BEAT writes the same
         // half-row), so the stream mutant drops ALL of one borrower's BEATs. Meow.

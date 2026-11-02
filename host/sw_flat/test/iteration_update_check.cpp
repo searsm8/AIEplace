@@ -8,11 +8,11 @@
 // gradient; then, per checked iteration, the device takes the placer's state and:
 //   [1] COMBINE  every movable slot's combined gradient equals merge_borrowed_gradients + combine_gradients'
 //                (borrowed gradients from the placer's own borrowed slots, through the fused merge), and the
-//                four norms equal lipschitz_estimate's and combine_gradients' bit for bit
+//                three norms equal lipschitz_estimate's and combine_gradients' bit for bit
 //   [2] STEP     after the placer's schedule, update_precond_weights and take_step, with the host's scalars,
 //                written into the OLD current buffers (the [current, next] swap): every movable node and
 //                probe position, every borrowed probe copy (the fused send), 1 / precond_weight, and the two
-//                precond norms
+//                precond norms. Its |v_next - v|^2 must equal the next iteration's lipschitz_estimate
 // Then the placer runs the next gradient and field and the loop repeats. Meow.
 
 #include "placer/placer.hpp"
@@ -20,6 +20,7 @@
 #include "../../../pl/test/tier1_stub.hpp"   // PL_TIER1_STUB + hls::stream stand-in, BEFORE the module
 #include "modules/iteration_update_CU.hpp"
 #include "borrowed_fusion.hpp"
+#include "step_constants.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -104,24 +105,17 @@ int main(int argc, char** argv)
            merge_ops + owned_beats - shared_beats + num_filler_beats, send_ops + owned_beats - shared_beats + num_filler_beats,
            owned_beats + num_filler_beats);
 
-    std::vector<float> pins(num_slots, 0.0f), area(num_slots, 0.0f), die_lo[2], die_hi[2];
-    for (int i = 0; i < (int)p.reduce_slots.size(); i++) {
-        const long s = p.reduce_slots[i];
-        pins[s] = i < p.filler_start ? p.num_pins[s] : 0.0f;   // update_precond_weights' rule
-        area[s] = p.area[s];
-    }
+    std::vector<float> pins(num_slots, 0.0f);
+    for (int i = 0; i < (int)p.reduce_slots.size(); i++) pins[p.reduce_slots[i]] = i < p.filler_start ? p.num_pins[p.reduce_slots[i]] : 0.0f;   // update_precond_weights' rule
     const float die_size[2] = {(float)p.die_w, (float)p.die_h};
     const float clamp_size[2] = {p.cfg.enable_density_clamp ? p.bin_w * (float)M_SQRT2 : 0.0f, p.cfg.enable_density_clamp ? p.bin_h * (float)M_SQRT2 : 0.0f};
-    for (int a = 0; a < 2; a++) {
-        die_lo[a].assign(num_slots, 0.0f);
-        die_hi[a].assign(num_slots, 0.0f);
-        for (long s : movable) plalgo::die_range(a ? L.height[s] : L.width[s], clamp_size[a], die_size[a], die_lo[a][s], die_hi[a][s]);
-    }
-    const std::vector<SlotBeat> pins_b = beats_of(pins), area_b = beats_of(area);
-    const std::vector<SlotBeat> lo_x_b = beats_of(die_lo[0]), hi_x_b = beats_of(die_hi[0]), lo_y_b = beats_of(die_lo[1]), hi_y_b = beats_of(die_hi[1]);
+    const sw_flat::StepConstants constants = sw_flat::build_step_constants(num_slots, movable, L.width, L.height, pins, clamp_size, die_size);
+    printf("[info] slot table %zu rows\n", constants.table.size());
 
     p.run_until(first);
     bool ok = true;
+    bool have_step_pos_norm = false;
+    float step_pos_norm = 0.0f;
     for (int c = 0; c < checks; c++) {
         if (p.stop_reason != sw_flat::StopReason::RUNNING) { printf("FAIL the placer stopped before iteration %d\n", p.iteration); return 1; }
         printf("--- iteration %d ---\n", p.iteration);
@@ -150,7 +144,7 @@ int main(int argc, char** argv)
                                     cur_node[0].data(), cur_node[1].data(), cur_probe[0].data(), cur_probe[1].data(),
                                     cur_grad[0].data(), cur_grad[1].data(), next_node[0].data(), next_node[1].data(),
                                     next_probe[0].data(), next_probe[1].data(), next_grad[0].data(), next_grad[1].data(), next_grad[0].data(), next_grad[1].data(),
-                                    inv_pw_b.data(), pins_b.data(), area_b.data(), lo_x_b.data(), hi_x_b.data(), lo_y_b.data(), hi_y_b.data(), sc, norms);
+                                    inv_pw_b.data(), constants.words.data(), constants.table.data(), (int)constants.table.size(), sc, norms);
 
         // The golden: iteration_update's first three calls. Meow.
         p.merge_borrowed_gradients();
@@ -159,10 +153,10 @@ int main(int argc, char** argv)
         Check grad;
         for (long s : movable) { grad.count(slot_value(next_grad[0], s), p.next.probe_grad[s].x); grad.count(slot_value(next_grad[1], s), p.next.probe_grad[s].y); }
         ok &= report("[1] COMBINE gradients", grad);
-        ok &= report_norm("[1] pos_norm_sq", norms[0], p.last_pos_norm_sq);
-        ok &= report_norm("[1] grad_norm_sq", norms[1], p.last_grad_norm_sq);
-        ok &= report_norm("[1] gwl_L1", norms[2], p.last_gwl_L1);
-        ok &= report_norm("[1] gden_L1", norms[3], p.last_gden_L1);
+        if (have_step_pos_norm) ok &= report_norm("[2] pos_norm_sq, previous STEP", step_pos_norm, p.last_pos_norm_sq);
+        ok &= report_norm("[1] grad_norm_sq", norms[0], p.last_grad_norm_sq);
+        ok &= report_norm("[1] gwl_L1", norms[1], p.last_gwl_L1);
+        ok &= report_norm("[1] gden_L1", norms[2], p.last_gden_L1);
 
         // The rest of iteration_update on the placer; the device's STEP takes its scalars. Meow.
         p.record_iteration_results();
@@ -175,9 +169,8 @@ int main(int argc, char** argv)
         sc.momentum_coeff = p.momentum_coeff;
         sc.lambda_area_coef = p.precond_coef * p.density_weight;
         sc.precond_enabled = p.cfg.enable_preconditioning;
-        // With the preconditioner on, STEP must not depend on the old inv_precond at all: the DDR port plan
-        // drops that read. Meow.
-        if (sc.precond_enabled) for (SlotBeat& beat : inv_pw_b) for (float& lane : beat.v) lane = NAN;
+        // STEP must not read the old inv_precond. Meow.
+        for (SlotBeat& beat : inv_pw_b) for (float& lane : beat.v) lane = NAN;
         // The swap: STEP reads COMBINE's next as current and writes into COMBINE's current, whose borrowed
         // rows still hold the previous iteration's copies. Meow.
         plalgo::iteration_update_CU(plalgo::UPDATE_STEP, p.chunked.num_chunks, desc.desc.data(), fused.owners.data(), fused.ops.data(),
@@ -185,7 +178,7 @@ int main(int argc, char** argv)
                                     next_node[0].data(), next_node[1].data(), next_probe[0].data(), next_probe[1].data(),
                                     next_grad[0].data(), next_grad[1].data(), cur_node[0].data(), cur_node[1].data(),
                                     cur_probe[0].data(), cur_probe[1].data(), cur_grad[0].data(), cur_grad[1].data(), cur_grad[0].data(), cur_grad[1].data(),
-                                    inv_pw_b.data(), pins_b.data(), area_b.data(), lo_x_b.data(), hi_x_b.data(), lo_y_b.data(), hi_y_b.data(), sc, norms);
+                                    inv_pw_b.data(), constants.words.data(), constants.table.data(), (int)constants.table.size(), sc, norms);
         Check node, probe, sent, ipw;
         for (long s : movable) {
             node.count(slot_value(cur_node[0], s), p.next.node_pos[s].x);   node.count(slot_value(cur_node[1], s), p.next.node_pos[s].y);
@@ -199,6 +192,8 @@ int main(int argc, char** argv)
         ok &= report("[2] STEP 1 / precond_weight", ipw);
         ok &= report_norm("[2] a1_norm", norms[0], p.precond_a1_norm);
         ok &= report_norm("[2] a2_norm", norms[1], p.precond_a2_norm);
+        step_pos_norm = norms[2];
+        have_step_pos_norm = true;
 
         p.compute_hpwl_partials();
         p.compute_electric_fields();

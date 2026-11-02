@@ -1,8 +1,8 @@
 # #45: three ways `iteration_update_CU` can move less DDR data (2026-11-02)
 
 **Answer.** All three reductions give the same bits, in software. Streams per iteration drop from 31 to 21:
-bigblue4 626.9 -> 424.7 MB (-32 %), slot arrays on owned + filler beats only. Nothing is built: the CU and the
-placer are unchanged, and DSP, BRAM and timing are not measured.
+bigblue4 626.9 -> 424.7 MB (-32 %), slot arrays on owned + filler beats only. **Built into `iteration_update_CU`
+the same day (see Update): bit-exact, and it shrank.** The placer is unchanged. DDR time is not measured.
 
 ## Results
 | reduction | streams saved | check | result |
@@ -34,6 +34,30 @@ Worst case is 7 index + 14 pin bits = 21, so 32 bits is ample.
   device does not run yet.
 - **Not measured:** the table's cost (5 floats per row, 16 lookups per beat at II=2) and whether the moved sum
   fits STEP's DSPs. The golden `iteration_update_check` compares the CU as it is, not a modified CU.
+
+## Update 2026-11-02 (later): built into the CU
+Mark: "build them". COMBINE no longer reads the 4 probe arrays and returns grad, gwl, gden. STEP returns a1, a2 and
+`|v_next - v|^2`, reads `slot_words` + `slot_table` (new `format/slot_constants.hpp`; host side
+`host/sw_flat/step_constants.hpp`), and never reads the old `inv_precond`.
+
+**Tier 1 5/5; `check-iteration-update` 5/5 bit-exact incl. bigblue4, with the old `inv_precond` NaN before every
+STEP; `check-update-traffic` 44/44; `check-placer` 2/2.** The tier-1 fixture's cell widths are now 16 values, since
+random widths overflowed the 128-row table (the host exits on that, correctly).
+
+| C-synth, 2.5 ns, II=2 | before | after |
+|---|---:|---:|
+| DSP | 408 | **400** |
+| LUT est. | 446 K | **420 K** |
+| FF | 549 K | **488 K** |
+| BRAM18 / URAM | 256 / 0 | 256 / 0 |
+| clock est. | 2.354 ns | 2.354 ns |
+| DSP: merge / COMBINE / STEP | 128 / 160 / 120 | 128 / 112 / 160 |
+| m_axi bundles | 27 | **23** |
+
+Three CUs: 1,915 of 1,968 DSP; 37 ports of 30, so the port plan is still required. STEP and COMBINE each read fewer
+streams: 12 reads + writes and 9, from 18 and 13. HLS put the table in fabric, not BRAM. Vivado has not run on it.
+**Still not exercised:** `precond_enabled = false` on the CU, and STEP during initialization, which the host's first
+BB step needs. The reduced figures here do not depend on them, but the integrated loop will.
 
 ## Reproduce
 ```bash
