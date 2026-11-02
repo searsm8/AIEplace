@@ -1,5 +1,7 @@
 # Tasks
 
+**AIE offload plan (2026-11-02):** DCT pre/post + spectral move first, gather and update stay on PL; ~450 DSP gap remains after that (gather ~500, hand count). Blocked: on the card the FFT is exact for the first frame after load, then drifts (cause open, sim clean); XRT 2.18 refuses graph control. Awaiting Mark on the "AIE does only the FFT" rule. -> [[PLAN_45_aie_offload_20261102.md]]
+
 **Active Task (2026-10-29): #48 — on-chip density path.** Bank address at a fixed pitch landed 2026-10-28
 (the 64 per-producer multiplies gone: banked deposit 1,168 -> 656 DSP, 69 % of the chip beside
 `hpwl_gradient_CU`; bit-exact, forwarding distance still 5) -> [[REPORT_48_bank_address_multiplies_20261028.md]].
@@ -766,7 +768,7 @@ wins outright and B is shelved. Not started.
 
 ## #45 — Integration: one parse, slot order everywhere, `hpwl_gradient_CU`, in `/AIEplace/pl` (opened 2026-10-06, Mark)
 
-**Update DDR traffic (2026-11-02):** three reductions BUILT into `iteration_update_CU`: 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, 27 -> 23 ports, 408 -> 400 DSP, 446 -> 420 K LUT; bit-exact 5/5 incl. bigblue4 (`check-iteration-update`), `check-update-traffic` 44/44. **Next:** the 7-port plan: ⚠️ the CU has NO 512-bit bursts today (every slot access single-beat), so reads and writes must become bursting processes; shared-port read prototype proven in RTL co-sim, 1 transfer per cycle, 3 CUs still 37 of 30 ports -> [[PLAN_45_update_ports_20261102.md]]. Also run `ddr_bandwidth` on vck. **Open:** `precond_enabled = false` on the CU untested; STEP during initialization not on the device. -> [[REPORT_45_update_traffic_20261102.md]]
+**Update DDR traffic (2026-11-02):** three reductions BUILT into `iteration_update_CU`: 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, 27 -> 23 ports, 408 -> 400 DSP, 446 -> 420 K LUT; bit-exact 5/5 incl. bigblue4 (`check-iteration-update`), `check-update-traffic` 44/44. **Next:** the 7-port plan: ⚠️ the CU has NO 512-bit bursts today (every slot access single-beat), so reads and writes must become bursting processes; 7-port prototype (`pl/synth/update_ports/`) passes RTL co-sim in both calls at 2.21 cycles per beat, but clock est. 4.66 ns misses 4 ns; 3 CUs still 37 of 30 ports -> [[PLAN_45_update_ports_20261102.md]]. Also run `ddr_bandwidth` on vck. **Open:** `precond_enabled = false` on the CU untested; STEP during initialization not on the device. -> [[REPORT_45_update_traffic_20261102.md]]
 
 **Cycle counters (2026-11-02):** build J (build I + `COUNTERS=1`, 250 MHz, WNS −0.001, bit-exact, GP-pass
 HPWL gradient only) on the card: bigblue4 **4.67 ms per axis**, stages sum to the total; 81 % beats at

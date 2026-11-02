@@ -40,9 +40,35 @@ Decision: 16-beat blocks unless `ddr_bandwidth` says otherwise. No BRAM, same ra
 | P5 | R `cur_grad` x/y | R `cur_grad` x/y, W `next_probe` x/y |
 | P6 | R `inv_precond` | R `slot_words`, W `inv_precond` |
 
+## Prototype: all 7 ports (`pl/synth/update_ports/`, 2026-11-02)
+The layout above with a stand-in for the math (XOR, no floats): burst readers and writers on every port, both calls,
+reads and writes at once, 3 segments that are not contiguous and not multiples of a block. **C and RTL co-sim PASS
+in both calls: every written beat, nothing written outside the segments, and the COMBINE call leaves STEP's outputs
+untouched.** Owned-beat order only; no op lists.
+
+| | 7 ports, blocks of 16 |
+|---|---|
+| bundles / burst channels | 7 / up to 4 per bundle |
+| RTL cycles, 654 beats, COMBINE / STEP | 1,950 / 2,069 |
+| RTL cycles, 326 beats, COMBINE / STEP | 1,224 / 1,343 |
+| **slope** | **2.21 cycles per beat, both calls** (target 2) |
+| startup | ~500 cycles per call |
+| loops | all readers and writers II=1, math II=2 |
+| LUT / FF est. / BRAM18 / DSP | 125.5 K / 135 K / 0 / 0, stand-in math included |
+| **clock est.** | **4.661 ns: misses 2.5 ns and 4 ns (250 MHz)** |
+
+Learned on the way:
+- **`movable` must burst too.** As a plain pointer HLS inferred no burst and that 16-bit stream held the whole
+  pipeline to 4.3 cycles per beat. It is now a `burst_maxi`, on its own bundle; norms moved to P0.
+- **The clock is not closed.** Registering the read data and a down-counter walker took the walker chain from 5.3
+  to 4.66 ns. What remains is the block-boundary path: `left` compare, select, compare, phi muxes.
+- **x and y in one buffer DEADLOCKS in RTL.** One `burst_maxi` per pair (one channel, y at an offset) removed the
+  channel mux, passed C, and stuck at transaction 0 of 2 for 15 minutes. Cause unknown. Not pursued: the two-channel
+  version is what is here. Its `data_y ? y.read() : x.read()` mux is a known slow state.
+
 ## Work left, in order
-1. **Write side prototype:** `write_pair` with `write_request` and `write_response` on one bundle. Not tested;
-   writes also carry the response path.
+1. **Close the clock** on the port logic, to at least 4 ns: a block planner process instead of the walker inside
+   the II=1 loop. Then Vivado, since HLS estimates are not routed timing.
 2. **Sequential reads:** every array read in owned-beat order (segments, then fillers) moves into reader
    processes. COMBINE's `combine_stage` and STEP's constants, node, probe and gradient reads.
 3. **The two out-of-order paths, the hard part:** `merge_stage` reads `next_grad` at op-chosen addresses (owned
