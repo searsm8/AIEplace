@@ -96,8 +96,9 @@ controllers and the requested QoS all sit behind that one number. See below.
 2 and 3-4 stack only partly. All together roughly 3.3-3.5 ms.
 
 ## Status
-hw_emu with the fixed checker: pending at the time of writing; result goes into tasks.md. Rerun the
-card when vck reopens, one command, to replace the replay with a live assert:
+**hw_emu with the fixed checker: PASS** (synthetic, 16 chunks; live asserts, 0 slots differ, HPWL equal;
+15,342 cycles, close to the card's 15,531). The stamp reads ~8 cycles per chunk above the probe sum, so the
+replay's beat loop is low by that (bigblue4: 24 cycles, negligible). Rerun the card when vck reopens, one command, to replace the replay with a live assert:
 `COUNTERS=1 XRT_DEVICE_BDF=0000:c1:00.1 TARGET=hw XCLBIN=... bash host/sw_flat/test/hpwl_gradient_xrt.sh`
 after rebuilding the host on vck. Build J: `/pub/scratch/msears/expJ/pl/build/run/`.
 
