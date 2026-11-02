@@ -1,16 +1,15 @@
 // update_ports_tb.cpp -- both calls through the 7 ports: every written beat and the sum, against a software
 // model of the stand-in math. Segments are not contiguous and not multiples of a block. Buffers match the
 // pragma's depth, or the co-sim wrapper segfaults (noteToSelf). Meow.
-#include <hls_burst_maxi.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 struct Beat { uint32_t w[16]; };
-extern "C" void update_ports_top(int step_call, const int* chunks, uint32_t* norms, hls::burst_maxi<uint16_t> movable,
-                                 hls::burst_maxi<Beat> p2, hls::burst_maxi<Beat> p3,
-                                 hls::burst_maxi<Beat> p4_rd_x, hls::burst_maxi<Beat> p4_rd_y, hls::burst_maxi<Beat> p4_wr_x, hls::burst_maxi<Beat> p4_wr_y,
-                                 hls::burst_maxi<Beat> p5_rd_x, hls::burst_maxi<Beat> p5_rd_y, hls::burst_maxi<Beat> p5_wr_x, hls::burst_maxi<Beat> p5_wr_y,
-                                 hls::burst_maxi<Beat> p6_rd, hls::burst_maxi<Beat> p6_wr);
+extern "C" void update_ports_top(int step_call, const int* chunks, uint32_t* norms, const uint16_t* movable,
+                                 const Beat* p2, const Beat* p3,
+                                 const Beat* p4_rd_x, const Beat* p4_rd_y, Beat* p4_wr_x, Beat* p4_wr_y,
+                                 const Beat* p5_rd_x, const Beat* p5_rd_y, Beat* p5_wr_x, Beat* p5_wr_y,
+                                 const Beat* p6_rd, Beat* p6_wr);
 constexpr int DEPTH = 1024;
 constexpr uint32_t UNWRITTEN = 0xabababab;
 static Beat rd[7][DEPTH], wr[5][DEPTH];

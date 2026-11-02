@@ -3,7 +3,7 @@
 # Meow.
 set block [expr {[info exists ::env(BLOCK)] ? $::env(BLOCK) : 16}]
 set divisor [expr {[info exists ::env(DIVISOR)] ? $::env(DIVISOR) : 1}]
-open_project pass_b${block}_d$divisor
+open_project infer_b${block}_d$divisor
 set_top update_ports_top
 add_files update_ports_top.cpp -cflags "-std=c++14 -DPORT_BLOCK_BEATS=$block"
 add_files -tb update_ports_tb.cpp -cflags "-std=c++14 -DPORT_BLOCK_BEATS=$block -DTB_DIVISOR=$divisor"
