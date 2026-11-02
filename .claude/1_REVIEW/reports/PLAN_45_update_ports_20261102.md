@@ -1,6 +1,6 @@
 # PLAN #45: `iteration_update_CU` DDR ports (2026-11-02)
 
-**State.** One finding changes the job, and one prototype settles the main risk. Nothing here is in the CU yet.
+**State.** One finding changes the job, and the 7-port prototype passes RTL at HLS timing. Nothing here is in the CU yet; Vivado has not run.
 
 ## Finding: the CU has no full-width bursts today
 `pl/synth/iteration_update_CU/run_ii2.log` reports only two inferred bursts, both 64-bit `fused_ops`
@@ -41,39 +41,46 @@ Decision: 16-beat blocks unless `ddr_bandwidth` says otherwise. No BRAM, same ra
 | P6 | R `inv_precond` | R `slot_words`, W `inv_precond` |
 
 ## Prototype: all 7 ports (`pl/synth/update_ports/`, 2026-11-02)
-The layout above with a stand-in for the math (XOR, no floats): burst readers and writers on every port, both calls,
-reads and writes at once, 3 segments that are not contiguous and not multiples of a block. **C and RTL co-sim PASS
-in both calls: every written beat, nothing written outside the segments, and the COMBINE call leaves STEP's outputs
-untouched.** Owned-beat order only; no op lists.
+The layout above with a stand-in for the math (XOR, no floats): one small reader or writer per array, on 7 bundles,
+both calls, reads and writes at once, 3 segments that are not contiguous and not multiples of a block. **C and RTL
+co-sim PASS in both calls: every written beat, nothing written outside the segments, and COMBINE leaves STEP's
+outputs untouched. HLS clock estimate 1.825 ns, target 2.5.** Owned-beat order only; no op lists.
 
-| | 7 ports, blocks of 16 |
-|---|---|
-| bundles / burst channels | 7 / up to 4 per bundle |
-| RTL cycles, 654 beats, COMBINE / STEP | 1,950 / 2,069 |
-| RTL cycles, 326 beats, COMBINE / STEP | 1,224 / 1,343 |
-| **slope** | **2.21 cycles per beat, both calls** (target 2) |
-| startup | ~500 cycles per call |
-| loops | all readers and writers II=1, math II=2 |
-| LUT / FF est. / BRAM18 / DSP | 125.5 K / 135 K / 0 / 0, stand-in math included |
-| **clock est.** | **4.661 ns: misses 2.5 ns and 4 ns (250 MHz)** |
+**The working form is the plain one:** a sequential loop per segment over a plain pointer, each array on its own
+`channel=`. HLS infers all 13 bursts (`read_segment_loop`, `write_segment_loop`), as in `hpwl_gradient_CU`.
 
-Learned on the way:
-- **`movable` must burst too.** As a plain pointer HLS inferred no burst and that 16-bit stream held the whole
-  pipeline to 4.3 cycles per beat. It is now a `burst_maxi`, on its own bundle; norms moved to P0.
-- **The clock is not closed.** Registering the read data and a down-counter walker took the walker chain from 5.3
-  to 4.66 ns. What remains is the block-boundary path: `left` compare, select, compare, phi muxes.
-- **x and y in one buffer DEADLOCKS in RTL.** One `burst_maxi` per pair (one channel, y at an offset) removed the
-  channel mux, passed C, and stuck at transaction 0 of 2 for 15 minutes. Cause unknown. Not pursued: the two-channel
-  version is what is here. Its `data_y ? y.read() : x.read()` mux is a known slow state.
+| | manual `burst_maxi` (best, `af2feaf`) | inferred bursts (`1da6807`) |
+|---|---:|---:|
+| RTL cycles, 654 beats, COMBINE / STEP | 1,950 / 2,069 | 2,258 / 2,377 |
+| RTL cycles, 326 beats, COMBINE / STEP | 1,224 / 1,343 | 1,532 / 1,651 |
+| slope, cycles per beat | 2.21 | **2.21** (target 2) |
+| startup per call | ~500 | ~810 (3 segments) |
+| clock est. | 4.661 ns | **1.825 ns** |
+| LUT / FF est. | 125.5 K / 135 K | 117.7 K / 61.5 K |
+| BRAM18 / DSP | 0 / 0 | 0 / 0 |
+
+On bigblue4 (316 K beats) 300 more startup cycles do not matter.
+
+**Vivado not run:** this box has no synthesis license for the VC1902 and the build server portal was closed. 1.825 ns
+is an HLS estimate, and csynth estimates have missed before (`bin_density_CU`: met in csynth, 4.06 ns in Vivado).
+
+What failed, so it is not retried:
+- **Manual `burst_maxi`, request and data in one loop:** 4.66 ns at best. A running in-flight count made it 6.39 ns
+  and hung in RTL at transaction 0 of 2 (900 s).
+- **x and y in one buffer on one channel:** passed C, hung in RTL the same way (900 s). Cause not found.
+- **One `burst_maxi` in two dataflow processes:** HLS rejects it (XFORM 203-711), so requests cannot be split off.
+- **`movable` in a nested loop over a plain pointer:** no burst inferred, 4.3 cycles per beat for the whole
+  pipeline. The per-segment function is what fixes it.
 
 ## Work left, in order
-1. **Close the clock** on the port logic, to at least 4 ns: a block planner process instead of the walker inside
-   the II=1 loop. Then Vivado, since HLS estimates are not routed timing.
+1. **Vivado on `pl/synth/update_ports/`:** copy `bin_density_CU/impl_check.tcl`, run on the build server from
+   `/pub/scratch/msears/`. Real timing and LUTs decide whether this form goes into the CU.
 2. **Sequential reads:** every array read in owned-beat order (segments, then fillers) moves into reader
    processes. COMBINE's `combine_stage` and STEP's constants, node, probe and gradient reads.
 3. **The two out-of-order paths, the hard part:** `merge_stage` reads `next_grad` at op-chosen addresses (owned
    beats and borrowed blocks), and STEP writes `next_probe` the same way. On K=1 designs these are sequential. With
-   chunks, a reader must walk the op list to issue requests. bigblue4: 16,714 of 315,960 beats are shared.
+   chunks, addresses jump, so inferred bursts break there and these beats may stay single-beat. bigblue4: 16,714 of
+   315,960 beats are shared. How much that costs is the open question.
 4. **Check:** tier 1, `check-iteration-update`, C-synth, then co-sim for deadlock: the STEP loop's op timing and FIFO
    depths can deadlock in RTL and not in C (noteToSelf).
 
