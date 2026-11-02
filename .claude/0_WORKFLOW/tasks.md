@@ -787,7 +787,10 @@ fresh in `/AIEplace/pl`, `/vck5000` deleted once moved; timing after integration
 
 **State:** steps 1–5b done (5 bit-identical to sw_only; 5b: sw_flat's `pl+Bprime` config computes the
 gradient + HPWL bit-exact to `hpwl_gradient_CU`, drift within noise). **Next: step 6**, density path
-in slot order, each module vs sw_flat `pl+Bprime`. **Step 6's update piece landed 2026-10-29:
+in slot order, each module vs sw_flat `pl+Bprime`. **DDR measured 2026-11-02: 47-55 GB/s sustained
+across 9-18 ports on both cards; at today's 425 MB the update's floor is ~8.6 ms on bigblue4, ~35% of an
+iteration without the field solve; DDR allows one beat per 3.0 (COMBINE) / 3.8 (STEP) cycles**
+([[REPORT_45_ddr_bandwidth_20261102.md]]). **Step 6's update piece landed 2026-10-29:
 `iteration_update_CU`**, two calls per iteration (COMBINE: merge + combine + BB/L1 norms; STEP: precond +
 Nesterov step + clamp + send), #47's exchange fused in. **Bit-exact vs `Placer::iteration_update`** on
 fft_a, pci_bridge32_b, mms/adaptec1, bigblue3, bigblue4 (3 iterations each, `make -C host/sw_flat

@@ -154,6 +154,10 @@ Estimated ~480 DSP (101%), worse than II=2 even if it closed.
 | update, cycles only | 5.7 | COMBINE 632 K, STEP 800 K cycles |
 | update, DDR floor | 8.2+ | ~630 MB per iteration (13 + 18 streams x 64 B x 316 K beats) at 76.8 GB/s, the peak of 3 channels; sustained not measured |
 
+**Superseded 2026-11-02: DDR measured at 47-55 GB/s; at today's 425 MB the update's floor is ~8.6 ms, ~35% of the
+iteration without the field solve; STEP asked for 144 GB/s, not only COMBINE's 104
+([[REPORT_45_ddr_bandwidth_20261102.md]]).** As written then: Meow.
+
 Update is 27-34% of the iteration without the field solve (5.7 or 8.2 of ~21-24 ms), up to ~47% if DDR sustains 60%
 of peak. **DDR, not II, is the likely limit:** 13 streams at II=2 ask for ~100 GB/s, past the peak, so II=1's
 extra speed could not be used. Reading fewer arrays (the die ranges added 2) would help more than a lower II.
