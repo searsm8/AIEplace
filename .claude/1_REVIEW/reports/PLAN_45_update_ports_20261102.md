@@ -1,6 +1,6 @@
 # PLAN #45: `iteration_update_CU` DDR ports (2026-11-02)
 
-**State.** One finding changes the job, and the 7-port prototype passes RTL and fits 250 MHz in Vivado synthesis, not yet routed. Nothing here is in the CU yet.
+**State.** One finding changes the job, and the 7-port prototype passes RTL and fits 250 MHz in Vivado synthesis, not yet routed. The CU now bursts all sequential reads and writes. **Open: two COMBINE norms are wrong in RTL (below).**
 
 ## Finding: the CU has no full-width bursts today
 `pl/synth/iteration_update_CU/run_ii2.log` reports only two inferred bursts, both 64-bit `fused_ops`
@@ -86,9 +86,49 @@ What failed, so it is not retried:
 - **`movable` in a nested loop over a plain pointer:** no burst inferred, 4.3 cycles per beat for the whole
   pipeline. The per-segment function is what fixes it.
 
+## In the CU: sequential reads and writes (2026-11-02)
+`iteration_update_CU.hpp` is now dataflow in both calls. `segment_source` reads chunks and owners and hands out the
+segments; one `read_owned_beats` per array; `merge_stage` -> `combine_stage` (COMBINE); `step_stage` -> `send_stage` (STEP).
+Bundles are unchanged (23 ports): the 7-port merge is still to do. All 11 read arrays burst at II=1, `combined`,
+`next_node` and `inv_precond` burst, and the loops hold II: merge and send 1, combine and step 2.
+
+| C-synth at 2.5 ns | before | now |
+|---|---:|---:|
+| DSP | 400 | 400 |
+| LUT est. | 420 K | 438.7 K |
+| FF est. | not recorded here | 456.1 K |
+| BRAM18 est. | not recorded here | 256 |
+| clock est. | | 2.354 ns |
+
+Tier 1 5/5, `check-iteration-update` 5/5, `check-placer` 2/2. `next_grad` reads and `next_probe` writes are still
+single-beat on chunked designs.
+
+**RTL co-sim is new: `pl/synth/iteration_update_CU/cosim/`, 4 chunks, 801 beats, one COMBINE then one STEP. It had
+never been run on this CU, and it found two real problems C cannot see.** No deadlock in any run.
+
+1. **Fixed: `next_probe` wrong in RTL.** The committed CU had 918 x and 871 y lanes wrong. A BEAT op read the ring
+   before the group ahead of it had written. Moving the send out of the math loop (120 lanes left) and removing
+   `DEPENDENCE ring_BRAM inter false` from `send_beats` gives 0, still II=1. All 7 output arrays now match bit for bit.
+   `merge_beats` keeps its pragma and passes here, but has the same form, on this one fixture.
+2. **Open: COMBINE `grad` and `gwl` norms wrong in RTL.** Device 9,818,382 and 536,968.75, want 9,762,298 and
+   573,736.688; `gden` and all three STEP norms are exact. `grad` is the BB step's denominator input, so the step length
+   would be wrong on the card. Whether the committed CU has this too was not measured: its TB did not print norms,
+   and it did fail.
+
+What is known about #2:
+- Debug build with the terms written to `combined`: every `gwl` and `grad` term matches C on every beat and lane.
+- Dumped partials: beat counters are 387 in all three reducers, every `gden` partial matches, every `gwl` and `grad`
+  partial differs (`gwl` mostly low, `grad` both ways).
+- **The device numbers stayed identical to the last digit through 3 structural changes, so none is the cause:** a
+  counted loop instead of a break (kept, it gives the write bursts), a non-in-place `lane_tree`, and the sums in their
+  own process. Offline search over dropped, doubled or swapped beats and partials finds no match.
+- That constancy says the sum is not racing; something fixed differs. Not tested: the float add itself on these
+  values (`gwl`, `grad` versus `gden`), running the debug dump on a beat-by-beat running sum, or a one-beat reducer
+  test on its own.
+
 ## Work left, in order
-1. **Sequential reads:** every array read in owned-beat order (segments, then fillers) moves into reader
-   processes. COMBINE's `combine_stage` and STEP's constants, node, probe and gradient reads.
+0. **Find the COMBINE norm mismatch.** Smallest next test: `SlotReducer` alone in RTL on the recorded terms, which
+   separates the reducer from everything else. Add a running-sum dump per beat if it passes alone.
 2. **The two out-of-order paths, the hard part:** `merge_stage` reads `next_grad` at op-chosen addresses (owned
    beats and borrowed blocks), and STEP writes `next_probe` the same way. On K=1 designs these are sequential. With
    chunks, addresses jump, so inferred bursts break there and these beats may stay single-beat. bigblue4: 16,714 of
