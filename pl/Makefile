@@ -28,6 +28,10 @@ HLS_FREQ_HZ    ?= 400000000
 # opt_design otherwise promotes a high-fanout pipeline enable to a BUFG, which the platform's
 # dynamic-region Pblock cannot place (DRC HDPR-18; synth/hpwl_gradient_CU/no_bufg.tcl). Meow.
 LINK_OPTS_hw    = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath synth/hpwl_gradient_CU/no_bufg.tcl)
+# Request the NoC bandwidth each port actually streams; v++ alone asks ~459 MB/s best-effort on records
+# (build K, bigblue4 -2.2 %, REPORT_45_hpwl_ddr_speed_20261104). The overlay names NoC slave ports
+# S02/S03/S05 as v++ mapped them for this kernel: if its m_axi bundles change, re-check .local/dr.bd.tcl. Meow.
+LINK_OPTS_hw   += --advanced.param compiler.userPostSysLinkOverlayTcl=$(abspath synth/hpwl_gradient_CU/noc_qos.tcl)
 
 KERNEL   = hpwl_gradient_CU_top
 KERNEL_SRC = synth/hpwl_gradient_CU/$(KERNEL).cpp
