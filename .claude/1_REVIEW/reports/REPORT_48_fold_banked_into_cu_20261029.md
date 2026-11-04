@@ -174,9 +174,31 @@ Possible fixes, not tried:
 
 Either fix then needs another Vivado run (~90 min).
 
+## Timing closed with `read_nb` (2026-11-04)
+
+`drain_banks` now takes each FIFO with `read_nb` instead of `empty()` + `read()`; the `std::deque` shims
+(`bin_density_CU.hpp`, `pl/test/tier1_stub.hpp`) gained `read_nb`. A non-blocking read has no wait-if-empty
+condition, so HLS emits no stall: in the new RTL `ap_block_pp0_stage0_11001` is the constant false and the
+drain loop has no `empty_n == 0` term (it was 512 of them). The drain loop is II = 1, depth 7 (was 6).
+
+| check | result |
+|---|---|
+| pl tier 1 | PASS (4/4) |
+| `check-bin-density` | 44/44 bit-equal |
+| RTL co-sim, forwarding depth 3 / 4 / 5 / 6 / 7 | FAIL / PASS / PASS / PASS / PASS: distance still 4, depth 6 kept |
+| Vivado synth, 3.33 ns | **met, 2.883 ns, WNS +0.447** (was 4.062 ns, −0.732) |
+| LUT / FF / DSP / URAM / BRAM | 295,849 / 212,703 / 687 / 128 / 86 (FF +18 K vs the failing run) |
+
+The worst path now starts at the CU's own FSM (`ap_CS_fsm_reg[86]`) into URAM `EN_B`: 4 levels, fanout 1,595,
+1.93 ns of 2.29 ns is net delay. That is the shared-port mux plus fanout; it fits. This is synthesis, not
+place-and-route: the high-fanout enable nets are what routing will stretch first.
+
+Run on the build server from `/pub/scratch/msears/readnb48` (two earlier launches died of `Disk quota exceeded`
+in `~`, not of the tunnel). Meow.
+
 ## Not done / follow-ups
 
-- **Vivado timing** of the folded CU fails at 3.33 ns (section above). The next step is to close it.
+- **Place-and-route timing** of the CU (in the full design): synthesis met with +0.447 ns, routing not yet run.
 - `deposit_slow` at II = 7 and its 64-way dynamic bank select (16 K LUT): superseded by the macro tiles,
   [[HANDOFF_48_macro_tiles_20261022.md]].
 - `host/sw_flat/model/{lane_model,bank_fifo_model}.cpp` call `footprint_window(..., bin_w, bin_h)` where the

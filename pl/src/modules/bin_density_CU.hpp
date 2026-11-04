@@ -74,6 +74,11 @@ public:
         queue.pop_front();
         return value;
     }
+    bool read_nb(T& value) {
+        if (queue.empty()) return false;
+        value = read();
+        return true;
+    }
     bool empty() const { return queue.empty(); }
 };
 } // namespace hls
@@ -294,14 +299,17 @@ drain:
 #pragma HLS UNROLL
             // (1) Fixed priority over this bank's 8 FIFOs as a one-hot `take`; only the taken read is
             //     nonzero, so the update is the OR of all 8: a balanced tree, not the 8-deep mux chain
-            //     that `if (pick == p) u = read()` became. Meow.
+            //     that `if (pick == p) u = read()` became. read_nb, not empty() + read(): a blocking
+            //     read stalls the pipeline on empty_n, and that never-true stall reached the URAM
+            //     enables (168 FIFO empty_n on EN_A, WNS -0.732). r holds FIFO data on a failed
+            //     read in RTL, so it counts only when taken. Meow.
             BankUpdate u{0, 0, false};
             bool got = false;
             for (int p = 0; p < PRODUCERS; p++) {
-                const bool take = !got && !from[p][b].empty();
+                BankUpdate r;
+                const bool take = !got && from[p][b].read_nb(r);
                 got |= take;
-                const BankUpdate r = take ? from[p][b].read() : BankUpdate{0, 0, false};
-                u.addr |= r.addr; u.inc |= r.inc; u.last |= r.last;
+                if (take) { u.addr |= r.addr; u.inc |= r.inc; u.last |= r.last; }
             }
             const bool add = got && !u.last;
             if (got && u.last) finished[b]++;

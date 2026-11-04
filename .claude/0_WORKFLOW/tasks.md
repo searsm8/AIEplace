@@ -14,7 +14,7 @@ distance 4 (depth 6 kept) -> [[REPORT_48_fold_banked_into_cu_20261029.md]]. **Vi
 NOT met, 4.062 ns, WNS −0.732, 504 endpoints, all one path:** `drain_banks`' stall logic → the CU's shared URAM
 port mux → URAM `EN_A` (294 K LUT / 687 DSP / 128 URAM). `style=frp` is impossible here (HLS 200-1964: the `empty()`
 checks). Cause (both checkpoints): the never-true FIFO stall on the URAM enable, which Vivado removed in `banked_top`
-(13 startpoints, +0.65) but left 168 `empty_n` of in the CU. **Now:** remove it in the C (`read_nb`; Mark to confirm), then macro tiles
+(13 startpoints, +0.65) but left 168 `empty_n` of in the CU. **Closed 11-04 with `read_nb`: Vivado synth met, 2.883 ns at 3.33 (WNS +0.447).** **Now:** macro tiles
 ([[HANDOFF_48_macro_tiles_20261022.md]]; `slow_rows` is II = 7).
 `hpwl_gradient_CU` passes on the VCK5000 at **250 MHz** (build H, 2026-10-29, [[REPORT_45_build_H_250mhz_20261028.md]]).
 
@@ -1326,7 +1326,8 @@ Phases: 1 URAM budget, 2 density CU (+ force gather), 2b dataflow, 3 Geert's AIE
       (7). **RTL co-sim of the CU, collisions across producers: depths 1-3 FAIL, 4-6 PASS** (distance 4; code keeps 6).
       **Vivado synth (10-30): NOT met, 4.062 ns at 3.33** (WNS −0.732, 504 endpoints, all `drain_banks` `done_reg`
       → stall logic → CU URAM port mux → URAM `EN_A`); 294 K LUT / 194 K FF / 687 DSP / 128 URAM.
-      - [ ] Close it: `read_nb` (no stall term in the C; the never-true stall is the measured cause), re-sweep depth.
+      - [x] Closed 11-04: `read_nb` in `drain_banks` (no stall term in the RTL) → **Vivado synth met, 2.883 ns at 3.33,
+        WNS +0.447** (296 K LUT / 213 K FF / 687 DSP / 128 URAM); co-sim depth 3 FAIL, 4-7 PASS; 44/44; tier 1 PASS.
         `style=frp` tried 10-30: HLS 200-1964 drops it because of the `empty()` checks; pragma removed.
       → [[REPORT_48_fold_banked_into_cu_20261029.md]]
       Real-design fixtures for the tests: branch `bin-density-real-fixtures`

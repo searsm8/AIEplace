@@ -561,3 +561,4 @@ narration it itself superseded is above under the 2026-08-17 entry.
   the A/B's n=2 spun off to **#32** rather than left open here.
   → [[_NEW_REPORT_24_best_solution_trackers_20260810.md]]. Superseded prior narration: [[journal.md]].
 
+**2026-11-04 (#48)** summary.md snapshot superseded: "Vivado synth 10-30: NOT met, 4.062 ns (504 endpoints, one path: `drain_banks` stall logic → shared URAM port mux → `EN_A`); next close it, then macro tiles". The mux reading was retracted 10-30; `read_nb` closed it 11-04 (2.883 ns).

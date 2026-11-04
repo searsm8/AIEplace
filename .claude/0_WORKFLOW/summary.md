@@ -137,8 +137,8 @@ bigblue4 4.67 ms per axis: 81 % beats at 1/cycle, 19 % DDR waits, pipeline never
   Vivado synth (2.93 ns at 3.33)**; → [[REPORT_48_drain_timing_20261028.md]]; **10-29: 64-bank RTL co-sim: forwarding distance 4, depth 6 kept, no
   deadlock** → [[REPORT_48_banked_cosim_20261029.md]]; **10-29: folded — `bin_density_CU` IS the 8-producer, 64-bank
   module** (44/44 bit-equal, csynth 2.571 ns / 689 DSP / 517 K LUT 57 % / 128 URAM, CU co-sim distance 4); **Vivado
-  synth 10-30: NOT met, 4.062 ns** (504 endpoints, one path: `drain_banks` stall logic → shared URAM port mux → `EN_A`);
-  next close it, then macro tiles → [[REPORT_48_fold_banked_into_cu_20261029.md]]
+  synth 11-04: met, 2.883 ns at 3.33** (WNS +0.447; `read_nb` took the never-true FIFO stall off the URAM enables);
+  next macro tiles → [[REPORT_48_fold_banked_into_cu_20261029.md]]
 - **#47 — the borrowed-copy exchange replaced the chunk mailbox (2026-10-09; "tail" renamed "borrowed"
   2026-10-26).** Rule C6: a macro pin is never borrowed (the macro is). Rule C7: a chunk's borrowed
   copies sit in its borrowed rows, one block per owner; owners write / read them through a 32 x 256 row

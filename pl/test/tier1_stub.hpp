@@ -28,6 +28,7 @@ class stream {
 public:
     void write(const T& v) { fifo_.push_back(v); }
     T    read()            { T v = fifo_.front(); fifo_.pop_front(); return v; }
+    bool read_nb(T& v)     { if (fifo_.empty()) return false; v = read(); return true; }
     bool empty() const     { return fifo_.empty(); }
     bool full()  const     { return false; }
     int  size()  const     { return (int)fifo_.size(); }
