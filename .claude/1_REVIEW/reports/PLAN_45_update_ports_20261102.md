@@ -141,6 +141,46 @@ What is known about #2:
 
 </details>
 
+## The CU in Vivado synthesis (2026-11-04)
+`pl/synth/iteration_update_CU/impl_check.tcl` on `68587dc` (23 ports, BEAT_II 2, HLS target 2.5 ns), run on the build
+server in `/pub/scratch/msears/iteration_update_impl_20261104`, 74 min. **Out-of-context synthesis, not placed or
+routed.**
+
+| | csynth estimate | Vivado post-synth |
+|---|---:|---:|
+| period | 2.354 ns | **2.774 ns** |
+| slack at 4 ns (250 MHz) | | **+1.226 ns** (from the period; synthesis was constrained at 2.5) |
+| slack at 2.5 ns | | -0.274 ns, 147 failing endpoints, TNS -19.9 ns |
+| LUT | 438.4 K | **174.5 K** (19.4%) |
+| FF | 455.3 K | **263.4 K** (14.6%) |
+| DSP | 400 | **400** (all DSPFP32, 20.3%) |
+| BRAM | 256 BRAM18 | **296 tiles** (161 RAMB36 + 270 RAMB18), 30.6% |
+| URAM | 0 | 0 |
+
+**It fits the 250 MHz kernel clock with 1.2 ns to spare before routing.** Routed `hpwl_gradient_CU` closed 250 MHz
+with 0.000 ns, so routing can eat a lot; 1.2 ns is a better start than the 7-port prototype's 0.40.
+
+Where the cost sits:
+- **BRAM:** 256 RAMB18 are the ring (`ring_BRAM_*`, the 256 csynth saw). The **23 m_axi adapters add 153 RAMB36 +
+  14 RAMB18 = 160 tiles** csynth did not count, about 7-8 RAMB36 per burst port (`load_unit`/`store_unit` buffers).
+  The stages hold 8 more. The 7-port merge should cut the adapter share roughly by 23/7.
+- **LUT/FF:** STEP (`step_pass`) 76.1 K LUT / 113 K FF / 160 DSP; COMBINE (`combine_pass`) 62.7 K / 108.5 K / 240.
+  The adapters 33.8 K / 38.4 K. Biggest stages: `step_stage` 51.3 K LUT, `merge_stage` 45.1 K.
+
+Worst paths (distinct start/end pairs, at 2.5 ns). **Unlike the prototype, the worst two are our datapath, not an
+adapter:**
+1. **-0.274 ns, 5 levels, 83% route:** `step_beats` pipeline enable (`ap_enable_reg_pp0_iter32`, already replicated
+   by Vivado) to the clock enables of the `fmadd` DSPs. A fanout problem: the II=2 pipeline stall fans out to every
+   DSP stage.
+2. **-0.170 ns, 9 levels:** `combine_pass/read_owned_beats_SlotBeat_10` counter (`add_ln118`) to the top's
+   `ap_sync_reg_grp_step_pass_ap_done/ready` resets. The dataflow handshake between the two calls.
+3. **-0.143 / -0.086 / -0.080 ns:** the same `step_beats` enable to other `fmadd` DSP clock enables.
+4. **-0.042 ns, 6 levels:** `step_pass/segment_source` FSM to the BRAM enables of `gmem0_m_axi` `load_unit/buff_rdata`.
+   Our control into a generated adapter's buffer.
+
+None of these matter at 4 ns. If routing does fail, (1) is the one to fix: a narrower or registered stall enable in
+`step_beats`.
+
 ## Work left, in order
 2. **The two out-of-order paths, the hard part:** `merge_stage` reads `next_grad` at op-chosen addresses (owned
    beats and borrowed blocks), and STEP writes `next_probe` the same way. On K=1 designs these are sequential. With
