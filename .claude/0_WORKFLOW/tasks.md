@@ -773,8 +773,15 @@ wins outright and B is shelved. Not started.
 **Cycle counters (2026-11-02):** build J (build I + `COUNTERS=1`, 250 MHz, WNS −0.001, bit-exact, GP-pass
 HPWL gradient only) on the card: bigblue4 **4.67 ms per axis**, stages sum to the total; 81 % beats at
 one per cycle, 137 K cycles starved on DDR in the beat loop, 0 blocked anywhere; floor 3.78 ms. One port
-sustains 13.1-13.6 GB/s read, 11.9 write. **Live asserts PASS 4/4 on the card.** Ranked fixes await Mark;
-none built. -> [[REPORT_45_hpwl_gradient_cycles_20261102.md]], logs `.claude/2_ARTIFACTS/hpwl_cycles_J250/`
+sustains 13.1-13.6 GB/s read, 11.9 write. **Live asserts PASS 4/4 on the card.**
+-> [[REPORT_45_hpwl_gradient_cycles_20261102.md]], logs `.claude/2_ARTIFACTS/hpwl_cycles_J250/`
+**DDR speed (2026-11-04):** one port is capped at 12.5-13.6 GB/s whatever the burst/outstanding setting, and the
+NoC refuses >16,000 MB/s per NMU. Build K (J + `pl/synth/hpwl_gradient_CU/noc_qos.tcl`, same NMU sites):
+bigblue4 **4.56 ms per axis (−2.2 %)**, beat-loop starved 137 K → 112 K, load/drain unchanged, PASS 4/4.
+Ranked: (1) take the QoS overlay into the normal link, free; (2) drain/load overlap, ~−9 % on multi-chunk
+designs, 0 port, 0 DSP; (3) records over 2 ports, ~−10 %, only on the same INI (19.7-21.2 vs ~16.4 GB/s on
+different INIs), +1 port. All await Mark; normal build untouched. -> [[REPORT_45_hpwl_ddr_speed_20261104.md]],
+logs `.claude/2_ARTIFACTS/hpwl_cycles_K250/`, `ddr_bandwidth_20261104/`
 
 **Why:** #41 (chunked gradient), #42 (partitioning) and #43 (native parser) each verify on their own
 and none is connected to a placer. Two node orders (pl_algo's `Packer.cpp` vs beat_packer's
