@@ -1,6 +1,6 @@
 # PLAN #45: `iteration_update_CU` DDR ports (2026-11-02)
 
-**State.** One finding changes the job, and the 7-port prototype passes RTL and fits 250 MHz in Vivado synthesis, not yet routed. The CU now bursts all sequential reads and writes. **Open: two COMBINE norms are wrong in RTL (below).**
+**State.** One finding changes the job, and the 7-port prototype passes RTL and fits 250 MHz in Vivado synthesis, not yet routed. The CU now bursts all sequential reads and writes, and **passes RTL co-sim bit for bit in both calls** (2026-11-04).
 
 ## Finding: the CU has no full-width bursts today
 `pl/synth/iteration_update_CU/run_ii2.log` reports only two inferred bursts, both 64-bit `fused_ops`
@@ -108,6 +108,19 @@ never been run on this CU, and it found two real problems C cannot see.** No dea
 
 1. **Fixed: `next_probe` wrong in RTL.** The committed CU had 918 x and 871 y lanes wrong. A BEAT op read the ring
    before the group ahead of it had written. Moving the send out of the math loop (120 lanes left) and removing
+   `DEPENDENCE ring_BRAM inter false` from `send_beats` gives 0, still II=1.
+2. **Fixed (2026-11-04): COMBINE's merged WL gradient wrong in RTL on 166 of 801 beats**, from the same pragma on
+   `merge_beats`. Removed: still II=1, 400 DSP, 438.4 K LUT, 2.354 ns est., all 6 norms and 7 arrays bit for bit.
+   It showed only as wrong `grad`/`gwl` norms because **the TB hid it**: co-sim copies every buffer back after each
+   call, so STEP's call wrote C's `combined` over the RTL's. The TB now checks `combined` right after COMBINE.
+   Everything earlier "verified" through `combined` (the term and partial dumps below) was this artifact.
+   `SlotReducer` alone passes RTL on the recorded terms, with stalls, 5 segments and a 139-deep pipeline
+   (`pl/synth/iteration_update_CU/reduce_cosim/`).
+
+<details><summary>Superseded 2026-11-04: the norm hunt that rested on the TB artifact</summary>
+
+1. (as written 2026-11-02) **Fixed: `next_probe` wrong in RTL.** The committed CU had 918 x and 871 y lanes wrong. A BEAT op read the ring
+   before the group ahead of it had written. Moving the send out of the math loop (120 lanes left) and removing
    `DEPENDENCE ring_BRAM inter false` from `send_beats` gives 0, still II=1. All 7 output arrays now match bit for bit.
    `merge_beats` keeps its pragma and passes here, but has the same form, on this one fixture.
 2. **Open: COMBINE `grad` and `gwl` norms wrong in RTL.** Device 9,818,382 and 536,968.75, want 9,762,298 and
@@ -126,9 +139,9 @@ What is known about #2:
   values (`gwl`, `grad` versus `gden`), running the debug dump on a beat-by-beat running sum, or a one-beat reducer
   test on its own.
 
+</details>
+
 ## Work left, in order
-0. **Find the COMBINE norm mismatch.** Smallest next test: `SlotReducer` alone in RTL on the recorded terms, which
-   separates the reducer from everything else. Add a running-sum dump per beat if it passes alone.
 2. **The two out-of-order paths, the hard part:** `merge_stage` reads `next_grad` at op-chosen addresses (owned
    beats and borrowed blocks), and STEP writes `next_probe` the same way. On K=1 designs these are sequential. With
    chunks, addresses jump, so inferred bursts break there and these beats may stay single-beat. bigblue4: 16,714 of

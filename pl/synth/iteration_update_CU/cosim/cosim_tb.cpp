@@ -109,9 +109,13 @@ int main() {
             printf("mode %d norm %d device %.9g want %.9g%s\n", mode, n, norms[n], want_norms[mode][n], differ ? " DIFFERS" : "");
             failed += differ;
         }
+        // Checked before STEP: co-sim copies every buffer back after each call, so STEP's call would write
+        // C's combined over the RTL's and hide a wrong COMBINE (it did, 2026-11-02..04). Meow.
+        if (mode == UPDATE_COMBINE) {
+            failed += check("combined_x", combined[0], want_grad[0]);
+            failed += check("combined_y", combined[1], want_grad[1]);
+        }
     }
-    failed += check("combined_x", combined[0], want_grad[0]);
-    failed += check("combined_y", combined[1], want_grad[1]);
     failed += check("next_node_x", next_node[0], want_node[0]);
     failed += check("next_node_y", next_node[1], want_node[1]);
     failed += check("next_probe_x", next_probe[0], want_probe[0]);

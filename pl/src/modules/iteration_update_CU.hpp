@@ -162,7 +162,7 @@ merge_segments:
         for (int i = 0; i < g.num_ops + g.owned_beats - g.shared_beats; i++) {
 #pragma HLS LOOP_TRIPCOUNT max=65536
 #pragma HLS PIPELINE II=1
-#pragma HLS DEPENDENCE variable=ring_BRAM inter false
+            // No DEPENDENCE on ring_BRAM: with it, 166 of 801 beats merged wrong in RTL (co-sim 2026-11-04). Meow.
             const FusedOp op = decode_fused_op(i < g.num_ops ? fused_ops_DDR[g.op_offset + i] : pinrec::FUSED_BOUNDARY);
             const int beat_addr = op.beat ? own.block_beat_offset[op.borrower] + beat_count_REG[op.borrower] : g.base + t;
             // One read site per array per cycle: a borrowed block's beat, or the owned beat's WL gradient. Meow.

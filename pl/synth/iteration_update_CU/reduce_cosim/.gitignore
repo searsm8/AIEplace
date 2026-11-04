@@ -1,0 +1,4 @@
+reduce_prj/
+cosim_top.cpp
+norm_terms.bin
+*.log
