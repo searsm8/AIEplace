@@ -38,7 +38,7 @@ None uses a DSP. Recommendation and costs: see "Ranked" below.
 
 - **Burst length and outstanding count do not raise the one-port rate.** Single-port rates split in two groups,
   12.5 and 13.4–13.6, by port, not by INI and not by shape (r0 and r3 are both on M00: 12.5 vs 13.6). The likely
-  cause is the NMU's place in the NoC (inferred: the kernel's NMU sites were not read).
+  cause is the NMU's place in the NoC (inferred: this kernel's NMU sites and hop counts were not read; see §2b).
 - **The NoC compiler caps a 512-bit NMU at 16,000 MB/s requested (read + write)** and books a 16,000 MB/s write as
   17,004 (`ERROR [VPL 75-886]`, `.claude/2_ARTIFACTS/ddr_bandwidth_20261104/K_link_16000_failed.log`). So the
   documented 16 GB/s lane is a hard ceiling per port, and the measured 78–85 % of it is what one port gets.
@@ -49,7 +49,7 @@ None uses a DSP. Recommendation and costs: see "Ranked" below.
 - **Rates move between builds.** The same cases on the 2026-11-02 build: 1R 13.6 (now 12.5 on the same port
   name), 4R 33.7 (now 27.9), 5W 24.0 (now 31.0). A new link can move a port's rate by ±15 %.
 - Records + pos + grad at 25.1 GB/s is irrelevant to today's CU, which runs load, beat loop and drain one after
-  another. It matters only once drain and load overlap (#3 below).
+  another. It matters only once drain and load overlap (#2 below).
 
 ## 2. Build K: the CU with honest NoC requests, bigblue4, per axis (median of 5)
 J's link asked for 459 MB/s read on `records` (S02, M02_INI, shared with `grad` on S05) and 599 MB/s on `pos`
@@ -75,6 +75,30 @@ best-effort request did cost records ~0.5 GB/s. The NoC route and its arbitratio
 which of the two matters was not separated. Load (pos, 15,000 requested) and drain (grad, 14,000) gained nothing,
 so a stream that already reaches its one-port rate gets nothing more from QoS.
 
+## 2b. Where one port's speed is lost (added 2026-11-05)
+Read from the platform XSA (`platform_top.hwh`) and K's routed NoC solution (`get_noc_logical_paths` /
+`get_noc_net_routes`; dump `K_noc_paths_routes.log`, both in `.claude/2_ARTIFACTS/ddr_bandwidth_20261104/`):
+- **DDR: 4 controllers, not 3.** DDR4-3200, 64 data bits + ECC each (25.6 GB/s peak each, **102.4 GB/s total**),
+  **interleaved every 4 KB**. So one sequential stream already rotates over all four, ~3.4 GB/s per controller at
+  13.6 GB/s. [[REPORT_45_ddr_bandwidth_20261102.md]]'s "76.8 GB/s of 3 channels" is wrong; its rates stand.
+- **NoC clock 1000 MHz** (`PMC_CRP_NOC_REF_CTRL_ACT_FREQMHZ`): a link is the full 16 GB/s. Not the cause.
+- **Kernel INI → controller port:** M00_INI → MC port 1, M01_INI → port 2, M02_INI → port 3, each the same port
+  on all 4 controllers; port 0 carries the host. The platform reserves 17,280 MB/s per kernel INI. So "same INI"
+  means the same controller port; "different INIs" means the controller arbitrates between its ports.
+- **pos has its full request and still gets 13.6 GB/s.** The compiler grants pos 3,750 MB/s to each controller
+  (= its 15,000), over 8-12 switch hops, and pos runs alone during load. Records is granted only **2,026 per
+  controller (8.1 GB/s)**, because its links also carry grad's 14,000 MB/s write request (granted ~10.8). On the card
+  records still gets 13.6 GB/s, because grad is idle during the beat loop. So the compiler's static grant does
+  not set the ceiling either.
+
+**What is left:** the ceiling sits between the port and the DDR, below the link rate, below the controllers'
+capacity, and below the compiler's grant, with nothing else running. Bursts and outstanding reads in the HLS
+adapter do not move it. The best remaining explanation is a limit on reads in flight inside the NoC entry point
+(NMU) or at the controller port, so that rate = bytes in flight / round-trip time. That would also explain why
+the rate differs by port: routes run 6 to 13 hops. **This is inferred, not measured.** Checking it means
+correlating each bandwidth-kernel port's rate with its hop count. Neither this nor the NMU's documented read
+limits has been done.
+
 ## 3. Ranked (bigblue4 one axis from K's 1,140 K cycles; estimates from the measured rates above, none built)
 | # | fix | saves | to | ports | DSP | other cost |
 |---|---|---:|---:|---:|---:|---|
@@ -95,8 +119,9 @@ How #2 and #3 were estimated:
   starved cycles go. On different INIs (16.4 at 20 MB) the gain is about zero.
 
 ## Not known
-- Whether K's gain is the QoS request or a different NMU site for `records` (see §2).
-- Why two ports on one INI beat two on different INIs.
+- Whether K's gain comes from the NoC route or from the arbitration weight (both follow the request).
+- Why one port stops at 12.5-13.6 GB/s (§2b: probably reads in flight vs route length, not shown).
+- Why two ports on one INI (one controller port) beat two on different INIs (controller port arbitration, not shown).
 - The 34.4 GB/s of r13 + r14 + w5 (long bursts, three different INIs) vs 25.1 for r0 + r1 + w0. r13 + r14 alone is
   16.75, so burst shape does not explain it. Not followed up: today's CU never runs these three streams together.
 
