@@ -11,7 +11,8 @@ extern "C" void hpwl_gradient_CU_top(
         const pinrec::ChunkDesc*        chunks,
         const int32_t*                  group_ends,
         int                             num_chunks,
-        const pinrec::RecordBeat*       records,
+        hls::burst_maxi<pinrec::RecordBeat> records,
+        hls::burst_maxi<pinrec::RecordBeat> records_b,   // the host passes the records buffer here too
         const pinrec::SlotBeat*         pos,             // borrowed rows already sent by iteration_update_CU
         const pinrec::MacroBeat*        macro_beats,
         const pinrec::SlotBeat*         macro_offsets,
@@ -31,6 +32,8 @@ extern "C" void hpwl_gradient_CU_top(
 #pragma HLS INTERFACE m_axi port=chunks         bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=group_ends     bundle=gmem9 offset=slave max_widen_bitwidth=32
 #pragma HLS INTERFACE m_axi port=records        bundle=gmem1 offset=slave
+// A second port on the same buffer: one port reads 12.5-13.6 GB/s, the beat loop takes 16 (record_fetch.hpp). Meow.
+#pragma HLS INTERFACE m_axi port=records_b      bundle=gmem6 offset=slave
 #pragma HLS INTERFACE m_axi port=pos            bundle=gmem2 offset=slave
 #pragma HLS INTERFACE m_axi port=macro_beats    bundle=gmem3 offset=slave
 // gmem2: refresh reads it while pos is idle, so the two never compete for the port. Meow.
@@ -47,11 +50,11 @@ extern "C" void hpwl_gradient_CU_top(
 #pragma HLS DATAFLOW // the recorder's cycle count must run while the CU does, so they are two processes. Meow.
     hls::stream<CounterMark> marks;
 #pragma HLS STREAM variable=marks depth=32
-    hpwl_gradient_CU(chunks, group_ends, num_chunks, records, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
+    hpwl_gradient_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
                      offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed, marks);
     cycle_recorder(marks, counters);
 #else
-    hpwl_gradient_CU(chunks, group_ends, num_chunks, records, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
+    hpwl_gradient_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
                      offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed);
 #endif
 }

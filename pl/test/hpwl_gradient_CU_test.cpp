@@ -20,6 +20,9 @@
 //                  real share of the total (a dropped merge would be visible); borrowers with many
 //                  owner blocks, and blocks of several rows. The device exchange's ring buffers are
 //                  iteration_update_CU_test's to cover, not this harness's. Meow.
+//   [6] FETCH      the two-port record fetch: 136 ranges (on/off 4 KB blocks, odd/even block counts,
+//                  empty, one block) come out in buffer order, each port carrying its parity's blocks;
+//                  and [1] ran chunks unaligned at both ends with an odd block count. Meow.
 //
 // `hpwl_gradient_CU_test --netlist FILE [CAPACITY]` runs [1]+[4] on a real design (FILE from
 // `make -C host/sw_flat netlists`); CAPACITY defaults to the on-chip SLOT_CAPACITY. Meow.
@@ -56,7 +59,7 @@ static DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axi
     DeviceAxis out;
 #ifdef PL_HPWL_COUNTERS
     hls::stream<CounterMark> marks;
-    hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(), dev.macro_beats.data(), dev.macro_offsets.data(),
+    hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(), dev.macro_beats.data(), dev.macro_offsets.data(),
                      dev.offset_table.data(), (int)dev.offset_table.size(), lut.table.data(), lut.size,
                      grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, out.hpwl_total_fixed, marks);
     std::vector<CounterEntry> counter_log(MAX_COUNTER_ENTRIES + 1);
@@ -65,7 +68,7 @@ static DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axi
     if (dev.desc.size() * 15 + 3 < (size_t)MAX_COUNTER_ENTRIES && counters::check_counter_log(counter_log.data(), dev.desc, false, summary))
         exit(1);
 #else
-    hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(), dev.macro_beats.data(), dev.macro_offsets.data(),
+    hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(), dev.macro_beats.data(), dev.macro_offsets.data(),
                      dev.offset_table.data(), (int)dev.offset_table.size(), lut.table.data(), lut.size,
                      grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, out.hpwl_total_fixed);
 #endif
@@ -131,6 +134,37 @@ static bool run_config(const char* label, const packer::Netlist& nl, long capaci
     return ok;
 }
 
+// [6] FETCH  the two-port record fetch alone (record_fetch.hpp): for ranges starting and ending on and off
+// 4 KB blocks, odd and even block counts, inside one block and empty, the merged beats are the buffer's range
+// in order, and each port carried exactly its parity's blocks. Meow.
+static bool check_record_fetch() {
+    std::vector<pinrec::RecordBeat> buffer(1200);
+    for (size_t beat = 0; beat < buffer.size(); beat++)
+        for (int lane = 0; lane < pinrec::LANES; lane++) buffer[beat].r[lane] = uint32_t(beat * pinrec::LANES + lane);
+    long cases = 0, failures = 0;
+    for (uint32_t first : {0u, 1u, 63u, 64u, 65u, 100u, 128u, 191u})
+        for (uint32_t num_beats : {0u, 1u, 2u, 62u, 63u, 64u, 65u, 127u, 128u, 129u, 191u, 192u, 193u, 255u, 320u, 333u, 1000u}) {
+            hls::stream<pinrec::RecordBeat> a_beats, b_beats, merged;
+            read_record_blocks(buffer.data(), first, num_beats, 0, a_beats);
+            read_record_blocks(buffer.data(), first, num_beats, 1, b_beats);
+            uint32_t expect_a = 0;
+            for (uint32_t beat = first; beat < first + num_beats; beat++)
+                expect_a += ((beat / RECORD_BLOCK_BEATS - first / RECORD_BLOCK_BEATS) & 1) == 0;
+            const bool split_ok = a_beats.size() == (int)expect_a && b_beats.size() == (int)(num_beats - expect_a);
+            merge_record_blocks(a_beats, b_beats, first, num_beats, merged);
+            bool order_ok = merged.size() == (int)num_beats;
+            for (uint32_t i = 0; order_ok && i < num_beats; i++)
+                order_ok = std::memcmp(merged.read().r, buffer[first + i].r, sizeof(pinrec::RecordBeat)) == 0;
+            cases++;
+            if (!split_ok || !order_ok) {
+                failures++;
+                printf("FAIL [6] fetch first=%u num_beats=%u: %s\n", first, num_beats, split_ok ? "out of order" : "wrong port split");
+            }
+        }
+    printf("%s [6] fetch: %ld ranges, %ld wrong\n", failures ? "FAIL" : "ok  ", cases, failures);
+    return failures == 0;
+}
+
 int main(int argc, char** argv) {
     packer::Netlist nl;
     const bool real = argc >= 3 && fixture::load_from_args(3, argv, nl);
@@ -191,6 +225,19 @@ int main(int argc, char** argv) {
     printf("%s [5] coverage: %d chunks, %ld borrowed cells, %ld borrowed macros, borrowed nodes carry %.1f%% of |grad|^2\n",
            covered ? "ok  " : "FAIL", ch.num_chunks, borrowed_cells, borrowed_macros, 100.0 * borrowed_share / total);
     ok &= covered;
+
+    ok &= check_record_fetch();
+    // [6] coverage: [1] ran chunks whose record range starts off a 4 KB block and spans an odd block count. Meow.
+    const packer::ChunkedDevice tight_dev = packer::chunked_device_arrays(tight, 0, node_pos[0]);
+    long unaligned_odd = 0;
+    for (const pinrec::ChunkDesc& d : tight_dev.desc) {
+        const uint32_t first = d.record_beat_offset, end = first + d.num_beats;
+        const uint32_t blocks = d.num_beats ? (end - 1) / RECORD_BLOCK_BEATS - first / RECORD_BLOCK_BEATS + 1 : 0;
+        unaligned_odd += first % RECORD_BLOCK_BEATS != 0 && end % RECORD_BLOCK_BEATS != 0 && blocks % 2 == 1;
+    }
+    printf("%s [6] coverage: capacity=2560 has %ld of %zu chunks unaligned at both ends with an odd block count\n",
+           unaligned_odd ? "ok  " : "FAIL", unaligned_odd, tight_dev.desc.size());
+    ok &= unaligned_odd > 0;
 
     printf(ok ? "PASS: hpwl_gradient_CU\n" : "FAIL: hpwl_gradient_CU\n");
     return ok ? 0 : 1;

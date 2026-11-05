@@ -23,7 +23,8 @@
 // writes every borrowed row's position before the call, and its COMBINE adds the borrowed rows'
 // gradients into their owners after it. Here an owned slot's gradient is only its own chunk's part. Meow.
 //
-// The beat loop is three stages in a DATAFLOW region, joined by streams (hpwl_gradient/):
+// The beat loop is three stages in a DATAFLOW region, joined by streams (hpwl_gradient/), fed by a
+// two-port DDR fetch (record_fetch: alternate 4 KB blocks on two ports, merged back in order):
 //   hpwl_CU     gather -> bbox trees -> each pin's net (max, min); HPWL total
 //   wa_sums      per-pin exp terms (Dhar Fig. 5) -> four sum trees (Fig. 6/7)
 //   wa_gradient  per-pin combiner (Fig. 8, eq. 4) -> merge -> scatter-add
@@ -38,6 +39,7 @@
 
 #include "modules/hpwl_gradient/slot_arrays.hpp"
 #include "modules/hpwl_gradient/record_gather.hpp"
+#include "modules/hpwl_gradient/record_fetch.hpp"
 #include "modules/hpwl_gradient/wa_gradient.hpp"   // includes wa_sums, hpwl_CU
 
 namespace plalgo {
@@ -60,9 +62,10 @@ namespace plalgo {
 constexpr int BEAT_FIFO_DEPTH = PL_BEAT_FIFO_DEPTH;
 
 #ifdef PL_HPWL_COUNTERS
-// gradient_beat_loop with a stream_probe on each of its three streams (the DDR read becomes a stage of
-// its own to give the first one a stream): same stages, deeper FIFOs, so the deadlock bound above holds. Meow.
-static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats,
+// gradient_beat_loop with a stream_probe on each of its three streams: same stages, deeper FIFOs, so the
+// deadlock bound above holds. The records probe's starved count is the two-port fetch falling behind. Meow.
+static void gradient_beat_loop(hls::burst_maxi<pinrec::RecordBeat> records_a_DDR,
+                               hls::burst_maxi<pinrec::RecordBeat> records_b_DDR, int first_beat, int num_beats,
                                const int group_end_REG[pinrec::NUM_GROUP_ENDS],
                                const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
                                const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
@@ -71,6 +74,11 @@ static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_be
                                float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot,
                                int offset_bits, int64_t& chunk_hpwl_fixed, hls::stream<CounterMark>& marks) {
 #pragma HLS DATAFLOW
+    hls::stream<pinrec::RecordBeat> a_beats, b_beats;
+#pragma HLS STREAM variable=a_beats depth=RECORD_PORT_FIFO_BEATS
+#pragma HLS STREAM variable=b_beats depth=RECORD_PORT_FIFO_BEATS
+#pragma HLS BIND_STORAGE variable=a_beats type=fifo impl=bram
+#pragma HLS BIND_STORAGE variable=b_beats type=fifo impl=bram
     hls::stream<pinrec::RecordBeat> ddr_beats, record_beats;
     hls::stream<PinBeat> stage_a_beats, pin_beats;
     hls::stream<SumBeat> stage_b_beats, sum_beats;
@@ -86,7 +94,9 @@ static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_be
 #pragma HLS STREAM variable=net_bboxes depth=16
 #pragma HLS STREAM variable=net_sums depth=16
 
-    fetch_records(records_DDR, num_beats, ddr_beats);
+    read_record_blocks(records_a_DDR, first_beat, num_beats, 0, a_beats);   // record_fetch.hpp
+    read_record_blocks(records_b_DDR, first_beat, num_beats, 1, b_beats);
+    merge_record_blocks(a_beats, b_beats, first_beat, num_beats, ddr_beats);
     stream_probe(ddr_beats, record_beats, num_beats, records_counts);
     hpwl_CU(record_beats, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,
             stage_a_beats, net_bboxes, chunk_hpwl_fixed);
@@ -97,7 +107,8 @@ static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_be
     report_probes(records_counts, pins_counts, sums_counts, marks);
 }
 #else
-static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats,
+static void gradient_beat_loop(hls::burst_maxi<pinrec::RecordBeat> records_a_DDR,
+                               hls::burst_maxi<pinrec::RecordBeat> records_b_DDR, int first_beat, int num_beats,
                                const int group_end_REG[pinrec::NUM_GROUP_ENDS],
                                const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
                                const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
@@ -105,7 +116,14 @@ static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_be
                                float inv_lut_step, float inv_gamma,
                                float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot,
                                int offset_bits, int64_t& chunk_hpwl_fixed) {
-#pragma HLS DATAFLOW // three stages working simultaneously, joined by streams
+#pragma HLS DATAFLOW // the two-port fetch and three stages working simultaneously, joined by streams
+    hls::stream<pinrec::RecordBeat> a_beats, b_beats;   // each port's blocks, to the merge
+#pragma HLS STREAM variable=a_beats depth=RECORD_PORT_FIFO_BEATS
+#pragma HLS STREAM variable=b_beats depth=RECORD_PORT_FIFO_BEATS
+#pragma HLS BIND_STORAGE variable=a_beats type=fifo impl=bram
+#pragma HLS BIND_STORAGE variable=b_beats type=fifo impl=bram
+    hls::stream<pinrec::RecordBeat> record_beats;   // the merged beats, in buffer order, to Stage A
+#pragma HLS STREAM variable=record_beats depth=4
     hls::stream<PinBeat> pin_beats;  // stream between Stage A (hpwl_CU) and Stage B (wa_sums)
     hls::stream<SumBeat> sum_beats;  // stream between Stage B (wa_sums) and Stage C (wa_gradient)
     hls::stream<NetBbox> net_bboxes; // A -> B, one per large net
@@ -115,8 +133,13 @@ static void gradient_beat_loop(const pinrec::RecordBeat* records_DDR, int num_be
 #pragma HLS STREAM variable=net_bboxes depth=16
 #pragma HLS STREAM variable=net_sums depth=16
 
-    // Stage A: read record beats from DDR, gather positions from pos_URAM, compute each pin's bbox, sum the nets' HPWL
-    hpwl_CU(records_DDR, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,   // hpwl_CU.hpp
+    // Records from DDR: ports A and B read alternate 4 KB blocks, the merge puts them back in order
+    read_record_blocks(records_a_DDR, first_beat, num_beats, 0, a_beats);   // record_fetch.hpp
+    read_record_blocks(records_b_DDR, first_beat, num_beats, 1, b_beats);
+    merge_record_blocks(a_beats, b_beats, first_beat, num_beats, record_beats);
+
+    // Stage A: read record beats, gather positions from pos_URAM, compute each pin's bbox, sum the nets' HPWL
+    hpwl_CU(record_beats, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,   // hpwl_CU.hpp
             pin_beats, net_bboxes, chunk_hpwl_fixed);
 
     // Stage B: read each pin's bbox, compute its exp terms, write four sum trees to sum_beats
@@ -131,7 +154,8 @@ static void hpwl_gradient_CU(
         const pinrec::ChunkDesc*        chunks_DDR,        // [num_chunks]
         const int32_t*                  group_ends_DDR,  // [num_chunks * NUM_GROUP_ENDS]
         int                             num_chunks,
-        const pinrec::RecordBeat*       records_DDR,       // every chunk's stream, concatenated, this axis
+        hls::burst_maxi<pinrec::RecordBeat> records_a_DDR, // every chunk's stream, concatenated, this axis
+        hls::burst_maxi<pinrec::RecordBeat> records_b_DDR, // the SAME buffer, on a second port (record_fetch.hpp)
         const pinrec::SlotBeat*         pos_DDR,           // every chunk's slot-major positions, this axis, borrowed rows already sent
         const pinrec::MacroBeat*        macro_beats_DDR,   // every chunk's refresh / fold beats, this axis
         const pinrec::SlotBeat*         macro_offsets_DDR, // beat for beat: the lanes' pin offsets, this axis
@@ -180,7 +204,7 @@ compute_pass:
                            pos_URAM, grad_URAM PL_MARKS_ARG);
         refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM PL_MARKS_ARG);   // slot_arrays.hpp; borrowed macros arrived with the borrowed rows (C6)
         load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG PL_MARKS_ARG);   // record_gather.hpp
-        gradient_beat_loop(records_DDR + desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM,   // this file
+        gradient_beat_loop(records_a_DDR, records_b_DDR, desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM,   // this file
                            offset_BRAM, lut_BRAM, lut_size, inv_lut_step, inv_gamma, grad_URAM,
                            desc.first_fixed_slot, offset_bits, chunk_hpwl_fixed PL_MARKS_ARG);
         hpwl_sum += chunk_hpwl_fixed;

@@ -47,11 +47,7 @@ struct PinBeat {
 
 struct NetBbox { float hi, lo; };
 
-#ifdef PL_HPWL_COUNTERS
 static void hpwl_CU(hls::stream<pinrec::RecordBeat>& record_beats, int num_beats,
-#else
-static void hpwl_CU(const pinrec::RecordBeat* records_DDR, int num_beats,
-#endif
                     const int group_end_REG[pinrec::NUM_GROUP_ENDS],
                     const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
                     const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
@@ -71,11 +67,7 @@ hpwl_CU_loop:
         const int  span       = large ? group - pinrec::NET_DEGREES_PROCESSED + 2 : 1;
         const int  degree_idx = degree - pinrec::MIN_NET_DEGREE;
         const int  nets_per_beat = pinrec::LANES / degree;
-#ifdef PL_HPWL_COUNTERS
         const DecodedLanes d = decode_lanes(record_beats.read(), offset_bits);
-#else
-        const DecodedLanes d = decode_lanes(records_DDR[beat], offset_bits);
-#endif
         const bool pad        = large && d.empty[0];
         const bool first_beat = large && !pad && beat_in_net == 0;
         const bool last_beat  = large && !pad && beat_in_net == span - 1;

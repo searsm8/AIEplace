@@ -41,7 +41,7 @@
 
 namespace {
 
-constexpr int COUNTERS_ARG = 16;   // the kernel's last argument, when it has one
+constexpr int COUNTERS_ARG = 17;   // the kernel's last argument, when it has one
 constexpr int COUNTER_RUNS = 5;
 
 // Everything one kernel call reads, in the form both the g++ CU and the device take. Meow.
@@ -101,7 +101,7 @@ AxisResult run_gpp(const AxisInputs& in)
 {
     AxisResult out;
     out.grad = nan_image(in.pos.size());
-    plalgo::hpwl_gradient_CU(in.dev.desc.data(), in.dev.group_ends.data(), (int)in.dev.desc.size(), in.records.data(),
+    plalgo::hpwl_gradient_CU(in.dev.desc.data(), in.dev.group_ends.data(), (int)in.dev.desc.size(), in.records.data(), in.records.data(),
                              in.pos.data(), in.dev.macro_beats.data(), in.dev.macro_offsets.data(),
                              in.dev.offset_table.data(), (int)in.dev.offset_table.size(), in.exp_lut.data(),
                              (int)in.exp_lut.size(), out.grad.data(), in.dev.offset_bits, in.inv_gamma, in.inv_lut_step,
@@ -128,19 +128,20 @@ AxisResult run_xrt(const xrt::device& device, xrt::kernel& kernel, const AxisInp
     xrt::bo chunks       = to_device(device, kernel, 0, in.dev.desc);
     xrt::bo group_ends   = to_device(device, kernel, 1, in.dev.group_ends);
     xrt::bo records      = to_device(device, kernel, 3, in.records);
-    xrt::bo pos          = to_device(device, kernel, 4, in.pos);
-    xrt::bo macro_beats  = to_device(device, kernel, 5, in.dev.macro_beats);
-    xrt::bo macro_offsets = to_device(device, kernel, 6, in.dev.macro_offsets);
-    xrt::bo offset_table = to_device(device, kernel, 7, in.dev.offset_table);
-    xrt::bo exp_lut      = to_device(device, kernel, 9, in.exp_lut);
-    xrt::bo grad         = to_device(device, kernel, 11, out.grad);
-    xrt::bo hpwl_total   = to_device(device, kernel, 15, std::vector<int64_t>{-1});
+    xrt::bo pos          = to_device(device, kernel, 5, in.pos);
+    xrt::bo macro_beats  = to_device(device, kernel, 6, in.dev.macro_beats);
+    xrt::bo macro_offsets = to_device(device, kernel, 7, in.dev.macro_offsets);
+    xrt::bo offset_table = to_device(device, kernel, 8, in.dev.offset_table);
+    xrt::bo exp_lut      = to_device(device, kernel, 10, in.exp_lut);
+    xrt::bo grad         = to_device(device, kernel, 12, out.grad);
+    xrt::bo hpwl_total   = to_device(device, kernel, 16, std::vector<int64_t>{-1});
     xrt::bo counters;
     xrt::run run(kernel);
     int arg = 0;
     for (const xrt::bo* bo : {&chunks, &group_ends}) run.set_arg(arg++, *bo);
     run.set_arg(arg++, (int)in.dev.desc.size());
-    for (const xrt::bo* bo : {&records, &pos, &macro_beats, &macro_offsets, &offset_table}) run.set_arg(arg++, *bo);
+    // records twice: the kernel reads alternate 4 KB blocks of it on two ports (record_fetch.hpp). Meow.
+    for (const xrt::bo* bo : {&records, &records, &pos, &macro_beats, &macro_offsets, &offset_table}) run.set_arg(arg++, *bo);
     run.set_arg(arg++, (int)in.dev.offset_table.size());
     run.set_arg(arg++, exp_lut);
     run.set_arg(arg++, (int)in.exp_lut.size());

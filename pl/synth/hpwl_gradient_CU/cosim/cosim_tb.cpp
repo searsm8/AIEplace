@@ -19,7 +19,7 @@
 #include <cstring>
 
 extern "C" void hpwl_gradient_CU_top(
-        const pinrec::ChunkDesc*, const int32_t*, int, const pinrec::RecordBeat*, const pinrec::SlotBeat*, const pinrec::MacroBeat*, const pinrec::SlotBeat*,
+        const pinrec::ChunkDesc*, const int32_t*, int, hls::burst_maxi<pinrec::RecordBeat>, hls::burst_maxi<pinrec::RecordBeat>, const pinrec::SlotBeat*, const pinrec::MacroBeat*, const pinrec::SlotBeat*,
         const float*, int, const float*, int,
         pinrec::SlotBeat*, int, float, float, int64_t*);
 
@@ -72,7 +72,10 @@ int main(int argc, char** argv) {
         const std::vector<float> offsets = padded(dev.offset_table, 1024);
         std::vector<pinrec::SlotBeat> grad(4096);
         int64_t hpwl_total_fixed = -1;
-        hpwl_gradient_CU_top(desc.data(), group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(), macro_beats.data(), macro_offsets.data(),
+        // Port B gets a copy: Vitis's hls::burst_maxi model keys its request queue by pointer, so one buffer on
+        // both ports would mix their requests (the card takes the same buffer twice). Meow.
+        std::vector<pinrec::RecordBeat> records_b = records;
+        hpwl_gradient_CU_top(desc.data(), group_ends.data(), (int)dev.desc.size(), records.data(), records_b.data(), pos.data(), macro_beats.data(), macro_offsets.data(),
                              offsets.data(), (int)dev.offset_table.size(), lut_table.data(),
                              lut.size, grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, &hpwl_total_fixed);
 

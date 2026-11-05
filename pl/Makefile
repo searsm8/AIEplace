@@ -5,7 +5,8 @@
 #                 TARGET = sw_emu (default, minutes) | hw_emu | hw. Needs Vitis + XRT in the
 #                 environment:  source ../setup_env.sh  (PATH is stripped of /mnt/ below).
 #                 COUNTERS=1 builds the cycle counters in (modules/hpwl_gradient/cycle_counters.hpp),
-#                 into build/$(TARGET)_counters/.
+#                 into build/$(TARGET)_counters/. SAVE_TEMPS=1 keeps v++'s intermediates (the link's
+#                 .local/dr.bd.tcl names the NoC ports).
 #                 The host that drives it is host/sw_flat's `make hpwl-gradient-xrt`.
 
 .PHONY: test clean xclbin clean-xclbin
@@ -29,8 +30,8 @@ HLS_FREQ_HZ    ?= 400000000
 # dynamic-region Pblock cannot place (DRC HDPR-18; synth/hpwl_gradient_CU/no_bufg.tcl). Meow.
 LINK_OPTS_hw    = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath synth/hpwl_gradient_CU/no_bufg.tcl)
 # Request the NoC bandwidth each port actually streams; v++ alone asks ~459 MB/s best-effort on records
-# (build K, bigblue4 -2.2 %, REPORT_45_hpwl_ddr_speed_20261104). The overlay names NoC slave ports
-# S02/S03/S05 as v++ mapped them for this kernel: if its m_axi bundles change, re-check .local/dr.bd.tcl. Meow.
+# (build K, bigblue4 -2.2 %, REPORT_45_hpwl_ddr_speed_20261104). The overlay finds each NoC slave from the
+# m_axi bundle wired to it, so it survives renumbering; a renamed bundle needs the overlay edited. Meow.
 LINK_OPTS_hw   += --advanced.param compiler.userPostSysLinkOverlayTcl=$(abspath synth/hpwl_gradient_CU/noc_qos.tcl)
 
 KERNEL   = hpwl_gradient_CU_top
@@ -43,7 +44,7 @@ XCLBIN   = $(HW_DIR)/$(KERNEL).xclbin
 # v++ -p dies under WSL when the Windows PATH (spaces) leaks into its scripts (noteToSelf). Meow.
 VPP_ENV  = PATH="$$(echo "$$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd:)"
 VPP      = $(VPP_ENV) v++ -t $(TARGET) --platform $(PLATFORM) --temp_dir $(HW_DIR)/_x --log_dir $(HW_DIR)/logs \
-           --report_dir $(HW_DIR)/reports
+           --report_dir $(HW_DIR)/reports $(if $(SAVE_TEMPS),--save-temps)
 
 xclbin: $(XCLBIN) $(HW_DIR)/emconfig.json
 

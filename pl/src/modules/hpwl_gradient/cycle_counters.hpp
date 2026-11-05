@@ -60,15 +60,6 @@ probe_beats:
     counts.write(ProbeCounts{starved, blocked, (uint32_t)forwarded});
 }
 
-// The DDR read split from stage A, so the probe can sit between them. Meow.
-static void fetch_records(const pinrec::RecordBeat* records_DDR, int num_beats, hls::stream<pinrec::RecordBeat>& record_beats) {
-fetch_records:
-    for (int beat = 0; beat < num_beats; beat++) {
-#pragma HLS PIPELINE II=1
-        record_beats.write(records_DDR[beat]);
-    }
-}
-
 // Runs after the probes. MARK_BEAT_LOOP only opens the group: its write carries a constant, so HLS
 // schedules it at this process's start. PROBE_RECORDS_STARVED's stamp is the beat loop's end, the last
 // beat entering stage C (stage C's remaining ~60 pipeline cycles fall into the next span). Meow.
