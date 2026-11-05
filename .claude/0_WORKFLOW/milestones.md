@@ -7,6 +7,7 @@ you show someone. Add an entry the day it lands. Never rewrite one; annotate it.
 
 | date | milestone | verified by | evidence |
 |---|---|---|---|
+| 2026-11-05 | **`hpwl_gradient_CU` streams records at one beat per cycle on the VCK5000**: two 512-bit ports on alternate 4 KB blocks, merged in order (build L, COUNTERS=1, 250 MHz). Beat loop 1.178 → 1.002 cycles/beat, DDR starved 112 K → 819 cycles; bigblue4 4.654 → 4.260 ms per axis; **bit for bit** on synthetic, mgc_fft_a, mms/adaptec1, bigblue4 | device grad image + int64 HPWL vs the g++ CU; owned slots vs sw_flat; tier 1 fetch check over 136 ranges | `ace2232`, `870c933`, [[REPORT_45_two_port_records_cu_20261105.md]] |
 | 2026-11-01 | **`iteration_update_CU`: the placer's update in slot order on the PL, with the chunk exchange fused in**, **bit-exact** against sw_flat's `Placer::iteration_update` over whole iterations on 5 designs incl. bigblue4 (K=3); every loop II=1 in C-synth, 2.354 ns at 2.5 | `make -C host/sw_flat check-iteration-update`, tier 1 with mutants, C-synth (no Vivado or co-sim yet) | `643bb74` + the COMBINE closure, [[REPORT_45_iteration_update_CU_20261029.md]] |
 | 2026-10-30 | **`hpwl_gradient_CU` without its borrowed passes on the VCK5000 at 250 MHz** (build I), routed WNS 0.000 ns, 4/4 on the card | device vs golden, card run | `674d729`, `f3831c2`, [[REPORT_47_pass_removal_20261029.md]] |
 | 2026-10-29 | **`bin_density_CU` deposits 8 cells per cycle into 64 banks**, with the fixed base, the B' overflow barrier, fillers, slow path and a beat-per-cycle drain, **bit-exact on 44/44 designs** and in RTL (forwarding distance 4, depth 6 kept). csynth 2.571 ns at 3.33, 689 DSP / 128 URAM | `check-bin-density` (rho, excess, overflow, shuffled order); RTL co-sim vs a plain uint64 deposit | [[REPORT_48_fold_banked_into_cu_20261029.md]] |
@@ -30,6 +31,7 @@ what the CU computes, say so in the change column, because then it is not a pure
 ### `hpwl_gradient_CU`
 | date | build | clock | change | cycles | ms | evidence |
 |---|---|---:|---|---:|---:|---|
+| 2026-11-05 | L | 250 MHz | records over two ports, alternate 4 KB blocks (beat loop 1.178 → 1.002 c/beat; load +16 K, unexplained) | 1,044,136 | 4.260 | `ace2232`, [[REPORT_45_two_port_records_cu_20261105.md]] |
 | 2026-11-04 | K | 250 MHz | NoC QoS overlay asks each stream's real rate (beat loop 1.218 → 1.178 c/beat) | 1,140,380 | 4.654 | `f28f15e`, [[REPORT_45_hpwl_ddr_speed_20261104.md]] |
 | 2026-11-02 | J | 250 MHz | cycle counters only, same datapath as I (first cycle count) | 1,165,812 | 4.748 | `65ecc20`, [[REPORT_45_hpwl_gradient_cycles_20261102.md]] |
 | 2026-10-30 | I | 250 MHz | **scope change:** borrowed exchange passes moved out to `iteration_update_CU` (#47) | – | 4.9 | `674d729`, [[REPORT_47_pass_removal_20261029.md]] |
