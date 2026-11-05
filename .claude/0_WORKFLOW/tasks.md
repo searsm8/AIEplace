@@ -782,6 +782,7 @@ Ranked: (1) take the QoS overlay into the normal link, free; (2) drain/load over
 designs, 0 port, 0 DSP; (3) records over 2 ports, ~−10 %, only on the same INI (19.7-21.2 vs ~16.4 GB/s on
 different INIs), +1 port. All await Mark; normal build untouched. -> [[REPORT_45_hpwl_ddr_speed_20261104.md]],
 logs `.claude/2_ARTIFACTS/hpwl_cycles_K250/`, `ddr_bandwidth_20261104/`
+**Two-port records (2026-11-05):** test kernel `pl/synth/two_port_records/` on card c1: two 512-bit ports on alternate 4 KB blocks + in-order merge = **1.0000 cycles per beat, 0 starved**, 40 and 256 MB, on the default link (different INIs) and both overlays; one port 1.25-1.27. Go on (3) with the default link (no INI rule needed); the port budget decides. -> [[REPORT_45_two_port_records_20261105.md]]
 
 **Why:** #41 (chunked gradient), #42 (partitioning) and #43 (native parser) each verify on their own
 and none is connected to a placer. Two node orders (pl_algo's `Packer.cpp` vs beat_packer's
