@@ -13,7 +13,9 @@ proc request_noc_bw {bundle read_bw write_bw} {
     set nmu [get_bd_intf_pins -of_objects $net -filter {MODE == Slave}]
     if {[llength $nmu] != 1} { error "QOS_OVERLAY: m_axi_$bundle reaches no single NoC slave: '$nmu'" }
     set ini [lindex [get_property CONFIG.CONNECTIONS $nmu] 0]
-    set_property CONFIG.CONNECTIONS [list $ini [list read_bw $read_bw write_bw $write_bw read_avg_burst 4 write_avg_burst 4]] $nmu
+    # Every value in braces, as the NoC IP writes them: bare values (read_bw 8000) leave the NMU "not connected"
+    # (BD 41-2275 at generate_target, 2026-11-05). Meow.
+    set_property CONFIG.CONNECTIONS "$ini {read_bw {$read_bw} write_bw {$write_bw} read_avg_burst {4} write_avg_burst {4}}" $nmu
     puts "QOS_OVERLAY: m_axi_$bundle -> $nmu [get_property CONFIG.CONNECTIONS $nmu]"
 }
 # records (gmem1) and records_b (gmem6) read alternate 4 KB blocks: half the beat loop's 16000 MB/s each. Meow.
