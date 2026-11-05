@@ -766,7 +766,14 @@ launch + wait round trip per iteration; arm A pays the PL area and latency of th
 **Falsifier:** if step 1's round trip is ≥10% of `t_datapath` on the smallest design, arm A
 wins outright and B is shelved. Not started.
 
+**2026-11-05, plan, not approved:** in sw_flat only the BB step length reads COMBINE's output; the γ/λ schedule and
+the stop test need only HPWL, overflow and κ, which are ready earlier. So: STEP computes the step itself (two sqrt and a
+divide, no `pow`), and the host's schedule runs while the field solve and COMBINE run. That keeps arm B with the wait
+hidden. [[PLAN_44_device_step_length_20261105.md]]
+
 ## #45 — Integration: one parse, slot order everywhere, `hpwl_gradient_CU`, in `/AIEplace/pl` (opened 2026-10-06, Mark)
+
+**System-overview deck brief (2026-11-04):** 12 slides for Claude Design, covering host / PL / AIE, the per-iteration call sequence, slot order, CU status, the AIE FFT, the verification chain and the DSP/DDR budget. Its numbers are as of 11-04, so re-check slides 9-12 before presenting. -> [[EXPLAINER_45_system_overview_deck_20261104.md]]
 
 **Update DDR traffic (2026-11-02):** three reductions BUILT into `iteration_update_CU`: 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, 27 -> 23 ports, 408 -> 400 DSP, 446 -> 420 K LUT; bit-exact 5/5 incl. bigblue4 (`check-iteration-update`), `check-update-traffic` 44/44. **Next:** the 7-port plan: ⚠️ the CU has NO 512-bit bursts today (every slot access single-beat), so reads and writes must become bursting processes; 7-port prototype (`pl/synth/update_ports/`) passes RTL co-sim in both calls at 2.21 cycles per beat, HLS clock 1.825 ns with inferred bursts, stand-in math; Vivado synth 3.596 ns (fits 250 MHz, unrouted), 31.4 K LUT, 95 BRAM tiles the HLS estimate missed; CU now bursts all sequential reads and writes and passes RTL co-sim bit for bit (both `DEPENDENCE ring_BRAM inter false` pragmas were wrong in RTL; a TB copy-back artifact had hidden COMBINE's); 3 CUs still 37 of 30 ports -> [[PLAN_45_update_ports_20261102.md]]. Also run `ddr_bandwidth` on vck. **Open:** `precond_enabled = false` on the CU untested; STEP during initialization not on the device. -> [[REPORT_45_update_traffic_20261102.md]]
 
@@ -780,7 +787,8 @@ NoC refuses >16,000 MB/s per NMU. Build K (J + `pl/synth/hpwl_gradient_CU/noc_qo
 bigblue4 **4.56 ms per axis (−2.2 %)**, beat-loop starved 137 K → 112 K, load/drain unchanged, PASS 4/4.
 Ranked: (1) take the QoS overlay into the normal link, free; (2) drain/load overlap, ~−9 % on multi-chunk
 designs, 0 port, 0 DSP; (3) records over 2 ports, ~−10 %, only on the same INI (19.7-21.2 vs ~16.4 GB/s on
-different INIs), +1 port. All await Mark; normal build untouched. -> [[REPORT_45_hpwl_ddr_speed_20261104.md]],
+different INIs), +1 port. **(1) DONE 2026-11-04 (Mark):** overlay in `pl/Makefile` `LINK_OPTS_hw` (hw only); no
+Makefile build linked with it yet. **2026-11-05 (Mark):** K stands as the Rec (1) measurement (no separate normal build). (3) in progress, counters build only, measured alone vs K. **(2) POSTPONED** until gradient + update run together and show whether drain/load time matters; est. ~−105 K cycles (~9 %), bigblue4/multi-chunk only, 0 port, 0 DSP. -> [[REPORT_45_hpwl_ddr_speed_20261104.md]],
 logs `.claude/2_ARTIFACTS/hpwl_cycles_K250/`, `ddr_bandwidth_20261104/`
 **Two-port records (2026-11-05):** test kernel `pl/synth/two_port_records/` on card c1: two 512-bit ports on alternate 4 KB blocks + in-order merge = **1.0000 cycles per beat, 0 starved**, 40 and 256 MB, on the default link (different INIs) and both overlays; one port 1.25-1.27. Go on (3) with the default link (no INI rule needed); the port budget decides. -> [[REPORT_45_two_port_records_20261105.md]]
 
