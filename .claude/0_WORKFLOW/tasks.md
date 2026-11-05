@@ -766,7 +766,12 @@ launch + wait round trip per iteration; arm A pays the PL area and latency of th
 **Falsifier:** if step 1's round trip is ≥10% of `t_datapath` on the smallest design, arm A
 wins outright and B is shelved. Not started.
 
-**2026-11-05, plan, not approved:** in sw_flat only the BB step length reads COMBINE's output; the γ/λ schedule and
+**Built 2026-11-05 (Mark approved):** STEP forms its own BB step from the norms buffer (`step_from_norms`, shared
+`bb_step.hpp`): tier 1 5/5, `check-iteration-update` 5/5, RTL co-sim bit for bit, +1 DSP. sw_flat runs schedule + stop
+before COMBINE: `check-placer` 2/2 bit-identical. **Next:** the host launch sequence (plan step 2), when a device run
+loop exists; then time one `mgc_fft_a` device iteration.
+
+**2026-11-05, the plan:** in sw_flat only the BB step length reads COMBINE's output; the γ/λ schedule and
 the stop test need only HPWL, overflow and κ, which are ready earlier. So: STEP computes the step itself (two sqrt and a
 divide, no `pow`), and the host's schedule runs while the field solve and COMBINE run. That keeps arm B with the wait
 hidden. [[PLAN_44_device_step_length_20261105.md]]

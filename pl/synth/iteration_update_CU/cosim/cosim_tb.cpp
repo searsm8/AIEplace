@@ -85,8 +85,10 @@ int main() {
     for (auto* arrays : {want_grad, want_node, want_probe})
         for (int a = 0; a < 2; a++) arrays[a] = take_beats(file);
     std::vector<SlotBeat> want_ipw = take_beats(file);
-    float want_norms[2][4], norms[COSIM_DEPTH];
-    if (fread(want_norms, sizeof(float), 8, file) != 8) return 1;
+    // One norms buffer through both calls, as in DDR: STEP forms its step from what COMBINE wrote and the
+    // seeded previous STEP's pos norm (#44). want_norms: the whole buffer after each call. Meow.
+    float norms[COSIM_DEPTH], want_norms[2][NUM_NORMS];
+    if (fread(norms, sizeof(float), NUM_NORMS, file) != NUM_NORMS || fread(want_norms, sizeof(float), 2 * NUM_NORMS, file) != 2 * NUM_NORMS) return 1;
     fclose(file);
 
     // next_grad and combined are one buffer on the device, but co-sim copies each argument apart. Meow.
@@ -104,7 +106,7 @@ int main() {
                                 grad[0].data(), grad[1].data(), next_node[0].data(), next_node[1].data(), next_probe[0].data(), next_probe[1].data(),
                                 next_grad[0].data(), next_grad[1].data(), combined[0].data(), combined[1].data(), inv_precond.data(),
                                 words.data(), table.data(), (int)num_table_rows, sc, norms);
-        for (int n = 0; n < 3; n++) {
+        for (int n = 0; n < NUM_NORMS; n++) {
             const bool differ = std::memcmp(&norms[n], &want_norms[mode][n], sizeof(float)) != 0;
             printf("mode %d norm %d device %.9g want %.9g%s\n", mode, n, norms[n], want_norms[mode][n], differ ? " DIFFERS" : "");
             failed += differ;

@@ -12,7 +12,9 @@
 //   [2] STEP     after the placer's schedule, update_precond_weights and take_step, with the host's scalars,
 //                written into the OLD current buffers (the [current, next] swap): every movable node and
 //                probe position, every borrowed probe copy (the fused send), 1 / precond_weight, and the two
-//                precond norms. Its |v_next - v|^2 must equal the next iteration's lipschitz_estimate
+//                precond norms. The step length is STEP's own, from COMBINE's norm and the previous STEP's
+//                (step_from_norms, #44; the host's is NaN), and must equal lipschitz_estimate's. Its
+//                |v_next - v|^2 must equal the next iteration's lipschitz_estimate
 // Then the placer runs the next gradient and field and the loop repeats. Meow.
 
 #include "placer/placer.hpp"
@@ -114,8 +116,7 @@ int main(int argc, char** argv)
 
     p.run_until(first);
     bool ok = true;
-    bool have_step_pos_norm = false;
-    float step_pos_norm = 0.0f;
+    float norms[plalgo::NUM_NORMS];   // one buffer across calls, as in DDR: STEP reads COMBINE's and its own last
     for (int c = 0; c < checks; c++) {
         if (p.stop_reason != sw_flat::StopReason::RUNNING) { printf("FAIL the placer stopped before iteration %d\n", p.iteration); return 1; }
         printf("--- iteration %d ---\n", p.iteration);
@@ -137,7 +138,6 @@ int main(int argc, char** argv)
             next_probe[a] = beats_of(axis_of(p.next.probe_pos, a, num_slots));
             next_grad[a] = beats_of(axis_of(p.next.probe_grad, a, num_slots));
         }
-        float norms[4];
         plalgo::UpdateScalars sc{};
         plalgo::iteration_update_CU(plalgo::UPDATE_COMBINE, p.chunked.num_chunks, desc.desc.data(), fused.owners.data(), fused.ops.data(),
                                     filler_beat_offset, num_filler_beats, movable_mask.data(), force[0].data(), force[1].data(),
@@ -153,8 +153,10 @@ int main(int argc, char** argv)
         Check grad;
         for (long s : movable) { grad.count(slot_value(next_grad[0], s), p.next.probe_grad[s].x); grad.count(slot_value(next_grad[1], s), p.next.probe_grad[s].y); }
         ok &= report("[1] COMBINE gradients", grad);
-        if (have_step_pos_norm) ok &= report_norm("[2] pos_norm_sq, previous STEP", step_pos_norm, p.last_pos_norm_sq);
-        ok &= report_norm("[1] grad_norm_sq", norms[0], p.last_grad_norm_sq);
+        // The window's first STEP input comes from the placer, which ran the STEP before it. Meow.
+        if (c == 0) norms[plalgo::NORM_POS] = p.last_pos_norm_sq;
+        else ok &= report_norm("[2] pos_norm_sq, previous STEP", norms[plalgo::NORM_POS], p.last_pos_norm_sq);
+        ok &= report_norm("[1] grad_norm_sq", norms[plalgo::NORM_GRAD], p.last_grad_norm_sq);
         ok &= report_norm("[1] gwl_L1", norms[1], p.last_gwl_L1);
         ok &= report_norm("[1] gden_L1", norms[2], p.last_gden_L1);
 
@@ -165,7 +167,8 @@ int main(int argc, char** argv)
         ++p.iteration;
         p.update_precond_weights();
         p.take_step();
-        sc.step_length = p.step_length;
+        sc.step_length = NAN;   // STEP forms its own from the norms; a NaN here would show in every position. Meow.
+        sc.step_from_norms = 1;
         sc.momentum_coeff = p.momentum_coeff;
         sc.lambda_area_coef = p.precond_coef * p.density_weight;
         sc.precond_enabled = p.cfg.enable_preconditioning;
@@ -190,10 +193,9 @@ int main(int argc, char** argv)
         ok &= report("[2] STEP probe positions", probe);
         ok &= report("[2] STEP borrowed copies (send)", sent);
         ok &= report("[2] STEP 1 / precond_weight", ipw);
-        ok &= report_norm("[2] a1_norm", norms[0], p.precond_a1_norm);
-        ok &= report_norm("[2] a2_norm", norms[1], p.precond_a2_norm);
-        step_pos_norm = norms[2];
-        have_step_pos_norm = true;
+        ok &= report_norm("[2] a1_norm", norms[plalgo::STEP_NORMS + 0], p.precond_a1_norm);
+        ok &= report_norm("[2] a2_norm", norms[plalgo::STEP_NORMS + 1], p.precond_a2_norm);
+        ok &= report_norm("[2] step_length, from the norms", norms[plalgo::NORM_STEP_LENGTH], p.step_length);
 
         p.compute_hpwl_partials();
         p.compute_electric_fields();

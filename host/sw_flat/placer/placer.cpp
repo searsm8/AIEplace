@@ -42,17 +42,23 @@ void Placer::initialization()
     take_step();
 }
 
-// Close iteration k (its combined gradient, BB step length, metrics, schedule and stop test), then
-// take step k+1. Meow.
+// Close iteration k (metrics, schedule, stop test, its combined gradient and BB step length), then take
+// step k+1. The schedule and the stop test read HPWL, overflow and kappa but no combined gradient, so
+// they run first: the device's host runs them while COMBINE runs, and only STEP waits (#44,
+// PLAN_44_device_step_length_20261105.md). check-placer holds this order bit-identical to sw_only's. The
+// combine takes the lambda its force was formed with, before update_schedule moved it. Meow.
 void Placer::iteration_update()
 {
-    merge_borrowed_gradients();
-    combine_gradients();
-    step_length = lipschitz_estimate();
+    const float force_lambda = density_weight;
+    const StopReason row_stop_reason = stop_reason;   // the trace row is sw_only's: written before its stop test
     record_iteration_results();
     update_schedule();
-    dump_schedule_trace();
-    if (check_convergence()) return;
+    const bool stop = check_convergence();
+    merge_borrowed_gradients();
+    combine_gradients(force_lambda);
+    step_length = lipschitz_estimate();
+    dump_schedule_trace(row_stop_reason);
+    if (stop) return;
     if (nan_detected) { stop_reason = StopReason::NAN_PARTIALS; return; }
     ++iteration;
     update_precond_weights();
@@ -74,7 +80,7 @@ void Placer::run_until(int last)
 
 // dumpScheduleTrace: after updateSchedule, so each row pairs the schedule's inputs with the values
 // the next iteration consumes. Phase is always 1, backtrack_steps always 0. Meow.
-void Placer::dump_schedule_trace() const
+void Placer::dump_schedule_trace(StopReason row_stop_reason) const
 {
     if (!cfg.dump_schedule_trace) return;
     std::ofstream f(fs::path(cfg.output_dir) / "schedule_trace.csv", std::ios_base::app);
@@ -94,7 +100,7 @@ void Placer::dump_schedule_trace() const
       << precond_coef           << ',' << precond_a1_norm       << ','
       << precond_a2_norm        << ','
       << precond_kappa          << ',' << 1                     << ','
-      << iteration              << ',' << (int)stop_reason      << ','
+      << iteration              << ',' << (int)row_stop_reason  << ','
       << 0                      << '\n';
 }
 

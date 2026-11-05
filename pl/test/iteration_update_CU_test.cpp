@@ -9,7 +9,9 @@
 //   [2] COMBINE every movable slot's combined gradient, both axes; the four norms equal the slot_reduce
 //               order over the golden's terms, and lie within 1e-5 of a double sum
 //   [3] STEP    every movable slot's node, probe and 1/precond; every borrowed slot equals M2's send of
-//               the new probe positions; the two precond norms and |v_next - v|^2 as in [2]
+//               the new probe positions; the two precond norms and |v_next - v|^2 as in [2]. The step comes
+//               from seeded norms (step_from_norms, #44), is recorded, and leaves COMBINE's norms alone;
+//               the host's step (initialization) gives the same positions
 //   [4] MUTANTS the device given wrong op lists must differ: borrower ranks reversed, one merge entry
 //               dropped, one borrower's merge ops skipped, one send BEAT dropped
 // Meow.
@@ -138,9 +140,11 @@ Fixture make_fixture(const packer::Netlist& nl, long capacity, int fm_passes, in
     return f;
 }
 
-struct DeviceOut { std::vector<float> grad[2], node[2], probe[2], inv_precond; float norms[4]; };
+struct DeviceOut { std::vector<float> grad[2], node[2], probe[2], inv_precond; float norms[NUM_NORMS]; };
 
-DeviceOut run_device(const Fixture& f, int mode, const std::vector<pinrec::FusedOwnerDesc>& owners, const std::vector<uint64_t>& ops) {
+// norms_in: the buffer as the call finds it (NaN when absent), since STEP reads COMBINE's and its own last. Meow.
+DeviceOut run_device(const Fixture& f, int mode, const std::vector<pinrec::FusedOwnerDesc>& owners, const std::vector<uint64_t>& ops,
+                     const float* norms_in = nullptr) {
     std::vector<SlotBeat> force[2], cn[2], cp[2], cg[2], nn[2], np[2], ng[2];
     for (int a = 0; a < 2; a++) {
         force[a] = to_beats(f.force[a]);
@@ -153,6 +157,7 @@ DeviceOut run_device(const Fixture& f, int mode, const std::vector<pinrec::Fused
     }
     std::vector<SlotBeat> ipw = to_beats(f.inv_precond);
     DeviceOut out;
+    for (int i = 0; i < NUM_NORMS; i++) out.norms[i] = norms_in ? norms_in[i] : NAN;
     iteration_update_CU(mode, f.ch.num_chunks, f.dev.desc.data(), owners.data(), ops.data(), (int)f.filler_beat_offset, (int)f.num_filler_beats,
                         f.movable_mask.data(), force[0].data(), force[1].data(), cn[0].data(), cn[1].data(), cp[0].data(), cp[1].data(),
                         cg[0].data(), cg[1].data(), nn[0].data(), nn[1].data(), np[0].data(), np[1].data(), ng[0].data(), ng[1].data(), ng[0].data(), ng[1].data(),
@@ -309,6 +314,12 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
     {
         Fixture g = f;
         for (int a = 0; a < 2; a++) { g.cur_grad[a] = golden_grad[a]; g.cur_node[a] = f.cur_node[a]; g.cur_probe[a] = f.next_probe[a]; }
+        // STEP forms its step from COMBINE's grad norm and the previous STEP's pos norm (#44). Meow.
+        float norms_in[NUM_NORMS];
+        std::fill_n(norms_in, NUM_NORMS, NAN);
+        norms_in[NORM_GRAD] = 3.7e5f;
+        norms_in[NORM_POS] = 2.9e4f;
+        g.sc.step_length = bb_step_length(norms_in[NORM_POS], norms_in[NORM_GRAD]);
         std::vector<float> node[2], probe[2], inv_precond = g.inv_precond;
         std::vector<float> a1_terms(g.num_slots, 0.0f), a2_terms(g.num_slots, 0.0f), pos_terms(g.num_slots, 0.0f);
         for (int a = 0; a < 2; a++) { node[a] = g.cur_node[a]; probe[a] = g.cur_probe[a]; }
@@ -345,7 +356,9 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
         Fixture step_in = g;
         for (int a = 0; a < 2; a++) step_in.next_probe[a].assign(g.num_slots, NAN);
         step_in.inv_precond.assign(g.num_slots, NAN);
-        const DeviceOut d = run_device(step_in, UPDATE_STEP, g.fused.owners, g.fused.ops);
+        step_in.sc.step_from_norms = 1;
+        step_in.sc.step_length = NAN;   // must not be read
+        const DeviceOut d = run_device(step_in, UPDATE_STEP, g.fused.owners, g.fused.ops, norms_in);
         long node_differ = 0, probe_differ = 0, send_differ = 0;
         for (int a = 0; a < 2; a++) {
             node_differ += count_differences(d.node[a], node[a], g.movable_slots);
@@ -357,9 +370,30 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
         printf("%s [3] [%s] STEP: node %ld, probe %ld, 1/precond %ld of %zu differ; borrowed %ld of %zu differ\n", step_ok ? "ok  " : "FAIL",
                label, node_differ, probe_differ, ipw_differ, g.movable_slots.size(), send_differ, 2 * g.borrowed_slots.size());
         ok &= step_ok;
-        ok &= check_norm(label, "a1_norm", g, d.norms[0], a1_terms);
-        ok &= check_norm(label, "a2_norm", g, d.norms[1], a2_terms);
-        ok &= check_norm(label, "pos_norm_sq", g, d.norms[2], pos_terms);
+        ok &= check_norm(label, "a1_norm", g, d.norms[STEP_NORMS + 0], a1_terms);
+        ok &= check_norm(label, "a2_norm", g, d.norms[STEP_NORMS + 1], a2_terms);
+        ok &= check_norm(label, "pos_norm_sq", g, d.norms[NORM_POS], pos_terms);
+        {
+            // The step STEP took is recorded, and COMBINE's four are left alone. Meow.
+            const bool step_ok = same_bits(d.norms[NORM_STEP_LENGTH], g.sc.step_length);
+            bool combine_kept = true;
+            for (int i = COMBINE_NORMS; i < COMBINE_NORMS + 4; i++) combine_kept &= same_bits(d.norms[i], norms_in[i]);
+            printf("%s [3] [%s] STEP from the norms: step %.9e (want %.9e), COMBINE's norms %s\n", step_ok && combine_kept ? "ok  " : "FAIL",
+                   label, d.norms[NORM_STEP_LENGTH], g.sc.step_length, combine_kept ? "kept" : "OVERWRITTEN");
+            ok &= step_ok && combine_kept;
+        }
+        {
+            // Initialization's path: the host's step, no norms. Same outputs. Meow.
+            Fixture host_in = step_in;
+            host_in.sc.step_from_norms = 0;
+            host_in.sc.step_length = g.sc.step_length;
+            const DeviceOut h = run_device(host_in, UPDATE_STEP, g.fused.owners, g.fused.ops);
+            long differ = 0;
+            for (int a = 0; a < 2; a++) differ += count_differences(h.node[a], d.node[a], g.movable_slots) + count_differences(h.probe[a], d.probe[a], g.movable_slots);
+            const bool host_ok = differ == 0 && same_bits(h.norms[NORM_STEP_LENGTH], g.sc.step_length);
+            printf("%s [3] [%s] STEP with the host's step: %ld positions differ from the norms' path\n", host_ok ? "ok  " : "FAIL", label, differ);
+            ok &= host_ok;
+        }
 
         // [4] STEP mutants. A single dropped BEAT only delays the ring (the next BEAT writes the same
         // half-row), so the stream mutant drops ALL of one borrower's BEATs. Meow.
@@ -368,7 +402,7 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
             bool edited = false;
             for (const auto& o : g.fused.owners)
                 if (!edited && o.num_borrowers > 0) { edited = edit(&ops[o.send_op_offset], o.num_send_ops); }
-            const DeviceOut m = run_device(step_in, UPDATE_STEP, g.fused.owners, ops);
+            const DeviceOut m = run_device(step_in, UPDATE_STEP, g.fused.owners, ops, norms_in);
             long n = 0;
             for (int a = 0; a < 2; a++) n += count_differences(m.probe[a], sent[a], g.borrowed_slots);
             printf("%s [4] [%s] mutant %-28s %ld borrowed positions differ\n", edited && n ? "ok  " : "FAIL", label, name, n);

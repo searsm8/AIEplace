@@ -219,13 +219,15 @@ struct Placer {
     void field_solve(std::vector<std::vector<float>>& density);           // rho -> efield
     float overflow_from_excess(uint64_t excess) const;                    // deposit = "fixed": excess -> B' overflow
     void compute_electric_fields();
-    Gradient electrostatic_force(long slot) const;
+    Gradient electrostatic_force(long slot, float lambda) const;
+    Gradient electrostatic_force(long slot) const { return electrostatic_force(slot, density_weight); }
     float compute_overflow(bool smooth) const;
     // step.cpp
     void take_step();
     void estimate_initial_step();
     float lipschitz_estimate();
-    void combine_gradients();
+    void combine_gradients(float lambda);
+    void combine_gradients() { combine_gradients(density_weight); }
     void step_all_nodes();
     void enforce_die_boundaries(long slot);
     void cache_state();     // current = next, every movable slot
@@ -244,7 +246,7 @@ struct Placer {
     void initialization();
     void iteration_update();
     void run_until(int last);
-    void dump_schedule_trace() const;
+    void dump_schedule_trace(StopReason row_stop_reason) const;
 };
 
 // NetPin::getProbePos / getPos: the node's position plus the pin's offset. A fixed node or IO pad

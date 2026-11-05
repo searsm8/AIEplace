@@ -69,17 +69,21 @@ struct Schedule {
     float inv_gamma, inv_lut_step;      // compute_hpwl_partials
     float density_weight;               // lambda: iteration_update's combine and preconditioner
     float precond_coef;
-    float step_length, momentum_coeff;  // iteration_update's step
+    float momentum_coeff;               // iteration_update's step
+    float step_length;                  // initialization only: STEP forms it from the norms after that (#44)
 };
 
 // Device -> host: what the schedule, the BB step and the stop test need. Meow.
 struct Report {
     int64_t  hpwl_fixed[2];             // compute_hpwl_partials, per axis (hpwl_to_fixed units)
     uint64_t overflow_excess;           // compute_electric_fields (overflow_from_excess on the host)
-    float    pos_norm_sq;               // UPDATE_STEP: |v_next - v|^2 -> the next BB step
-    float    grad_norm_sq;              // UPDATE_COMBINE: |P^-1 (g_next - g)|^2 -> the BB step
-    float    gwl_L1, gden_L1;           // UPDATE_COMBINE: lambda's and the preconditioner's norms
+    // iteration_update_CU's norms buffer (plalgo::NUM_NORMS), one DDR buffer for both calls. STEP reads its
+    // own BB inputs from it, so these come back only for the trace and kappa, never on the critical path. Meow.
+    float    pos_norm_sq;               // UPDATE_STEP: |v_next - v|^2 -> the next STEP's step
+    float    grad_norm_sq;              // UPDATE_COMBINE: |P^-1 (g_next - g)|^2 -> this STEP's step
+    float    gwl_L1, gden_L1;           // UPDATE_COMBINE: the trace's density_force_fraction
     float    precond_a1, precond_a2;    // UPDATE_STEP: |a1|_1, |a2|_1 -> precond_kappa, read by the next schedule
+    float    step_length;               // UPDATE_STEP: the step it took, for the trace
 };
 
 // Upload the arrays; iteration zero's two gradients (lambda_0 and the BB estimate's trial step, as
@@ -95,14 +99,16 @@ void compute_hpwl_partials(DeviceArrays& dev, const Schedule& schedule, Report& 
 // footprints and fixed_base; writes rho, field and report.overflow_excess. Meow.
 void compute_electric_fields(DeviceArrays& dev, const Schedule& schedule, Report& report);
 
-// Placer::iteration_update across the device and the host. Device, iteration_update_CU(UPDATE_COMBINE),
-// streaming each owner's owned beats then the fillers: add the borrowers' borrowed gradients into
-// probe_grad[next] (#47 B4), subtract density_force, and reduce report's three norms. Host: the BB step
-// length sqrt(pos) / sqrt(grad + 1e-8), metrics, schedule and stop test. Device, unless stopping, after
-// the host swaps [current, next]: iteration_update_CU(UPDATE_STEP), the new preconditioner, the Nesterov
-// step and die clamp into [next], and each shared slot's new probe position sent into its borrowers'
-// borrowed rows. Two launches, because the step needs a sum over every slot first. Returns false once
-// the host's stop test fires. Meow.
+// Placer::iteration_update across the device and the host, in its order (#44,
+// PLAN_44_device_step_length_20261105.md). Host, from report.hpwl_fixed and overflow_excess alone: metrics,
+// schedule and stop test, while the device runs the field solve and iteration_update_CU(UPDATE_COMBINE):
+// add the borrowers' borrowed gradients into probe_grad[next] (#47 B4), subtract density_force, and reduce
+// three norms. Device, unless stopping, after the host swaps [current, next]: iteration_update_CU(UPDATE_STEP),
+// which forms the BB step from COMBINE's norm and its own last (step_from_norms), then the new
+// preconditioner, the Nesterov step and die clamp into [next], and each shared slot's new probe position
+// sent into its borrowers' borrowed rows. Two launches, because the step needs a sum over every slot first;
+// the host waits on neither. A best-solution snapshot is a device-side copy of probe_pos[next] before the
+// next STEP overwrites it. Returns false once the host's stop test fires. Meow.
 bool iteration_update(DeviceArrays& dev, Schedule& schedule, Report& report);
 
 inline void run(DeviceArrays& dev)

@@ -19,13 +19,21 @@ int main(int argc, char** argv) {
     packer::Netlist nl = fixture::build_synthetic(20260922u, spec);
     fixture::add_large_net_cases(nl);
     const Fixture f = make_fixture(nl, 3600, 1, 200, 77u);
-    const DeviceOut combined = run_device(f, UPDATE_COMBINE, f.fused.owners, f.fused.ops);
-    const DeviceOut stepped = run_device(f, UPDATE_STEP, f.fused.owners, f.fused.ops);
+    // One norms buffer through both calls, as in DDR: STEP forms its step from COMBINE's grad norm and the
+    // previous STEP's pos norm, seeded here (#44). The host's step is NaN, so a read of it shows. Meow.
+    float norms_in[NUM_NORMS];
+    std::fill_n(norms_in, NUM_NORMS, NAN);
+    norms_in[NORM_POS] = 2.9e4f;
+    Fixture step_in = f;
+    step_in.sc.step_from_norms = 1;
+    step_in.sc.step_length = NAN;
+    const DeviceOut combined = run_device(step_in, UPDATE_COMBINE, f.fused.owners, f.fused.ops, norms_in);
+    const DeviceOut stepped = run_device(step_in, UPDATE_STEP, f.fused.owners, f.fused.ops, combined.norms);
 
     FILE* file = fopen(argv[1], "wb");
     const int scalars[3] = {f.ch.num_chunks, (int)f.filler_beat_offset, (int)f.num_filler_beats};
     fwrite(scalars, sizeof(int), 3, file);
-    fwrite(&f.sc, sizeof f.sc, 1, file);
+    fwrite(&step_in.sc, sizeof step_in.sc, 1, file);
     put(file, f.dev.desc);
     put(file, f.fused.owners);
     put(file, f.fused.ops);
@@ -39,9 +47,11 @@ int main(int argc, char** argv) {
     const std::vector<float>* expected[] = {&combined.grad[0], &combined.grad[1], &stepped.node[0], &stepped.node[1],
                                             &stepped.probe[0], &stepped.probe[1], &stepped.inv_precond};
     for (const std::vector<float>* output : expected) put(file, *output);
-    fwrite(combined.norms, sizeof(float), 4, file);
-    fwrite(stepped.norms, sizeof(float), 4, file);
+    fwrite(norms_in, sizeof(float), NUM_NORMS, file);
+    fwrite(combined.norms, sizeof(float), NUM_NORMS, file);
+    fwrite(stepped.norms, sizeof(float), NUM_NORMS, file);
     fclose(file);
-    printf("%d chunks, %zu beats, %zu ops, %zu table rows\n", f.ch.num_chunks, f.force[0].size() / LANES, f.fused.ops.size(), f.constants.table.size());
+    printf("%d chunks, %zu beats, %zu ops, %zu table rows; STEP's step %.9e from the norms\n", f.ch.num_chunks, f.force[0].size() / LANES,
+           f.fused.ops.size(), f.constants.table.size(), stepped.norms[NORM_STEP_LENGTH]);
     return 0;
 }

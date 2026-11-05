@@ -240,11 +240,11 @@ void Placer::field_solve(std::vector<std::vector<float>>& density)
 // overlap as a double holding a float, so its coeff is one rounding of the exact product, which is
 // what the float multiply gives. The footprint is recomputed: the probe has not moved since the
 // deposit. Meow.
-Gradient Placer::electrostatic_force(long slot) const
+Gradient Placer::electrostatic_force(long slot, float lambda) const
 {
     Gradient electro_force;
     for_each_overlap(*this, slot_footprint(*this, slot, cfg.enable_density_clamp), [&](size_t bin, float overlap) {
-        float coeff = density_weight * 1.0f * overlap;   // 1.0f: Bin::local_density_weight
+        float coeff = lambda * 1.0f * overlap;   // 1.0f: Bin::local_density_weight
         electro_force += coeff * efield[bin];
     });
     return electro_force;

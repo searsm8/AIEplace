@@ -3,6 +3,7 @@
 
 #include "placer.hpp"
 
+#include "modules/iteration_update/bb_step.hpp"       // the step length, as iteration_update_CU's STEP forms it
 #include "modules/iteration_update/slot_reduce.hpp"   // reductions = "lanes": the device's summation order
 
 #include <algorithm>
@@ -72,11 +73,12 @@ float Placer::lipschitz_estimate()
     grad_norm_sq = reduce_sum(grad_terms);
 
     last_pos_norm_sq = pos_norm_sq; last_grad_norm_sq = grad_norm_sq;
-    return sqrtf(pos_norm_sq) / sqrtf(grad_norm_sq + 1e-8f);
+    return plalgo::bb_step_length(pos_norm_sq, grad_norm_sq);
 }
 
-// combineGradients: probe_grad -= lambda * density force, and the two L1 norms in reduce_slots order. Meow.
-void Placer::combine_gradients()
+// combineGradients: probe_grad -= lambda * density force, and the two L1 norms in reduce_slots order. The
+// iteration loop passes the lambda the force was formed with, from before the schedule moved it (#44). Meow.
+void Placer::combine_gradients(float lambda)
 {
     PhaseTimer timer{time_combine};
     std::vector<float> gwl_terms(reduce_slots.size()), gden_terms(reduce_slots.size());
@@ -85,7 +87,7 @@ void Placer::combine_gradients()
         const long slot = reduce_slots[i];
         Gradient& g = next.probe_grad[slot];
         gwl_terms[i] = (i < filler_start) ? fabsf(g.x) + fabsf(g.y) : 0.0f;
-        Gradient electro = electrostatic_force(slot);
+        Gradient electro = electrostatic_force(slot, lambda);
         gden_terms[i] = fabsf(electro.x) + fabsf(electro.y);
         g -= electro;
     }

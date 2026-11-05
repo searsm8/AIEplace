@@ -1,6 +1,8 @@
 # PLAN #44: take the host off the critical path, not out of the loop (2026-11-05)
 
-**State.** Plan only, nothing built, not yet approved by Mark. It keeps #45 D6 (control on the CPU, #44 arm B) and
+**State.** Approved and started 2026-11-05 (Mark). **Steps 1 and 3 are built and verified** (below): STEP forms its
+own BB step (tier 1, `check-iteration-update` 5/5, RTL co-sim bit for bit), and sw_flat runs the schedule before
+COMBINE, bit-identical to sw_only. Step 2 (the host's launch sequence) waits for a device run loop. It keeps #45 D6 (control on the CPU, #44 arm B) and
 changes one item of its ABI: the BB step length is computed on the device instead of being written in.
 **#44 step 1 is measured (below):** a host wait costs ~30 µs over a queued launch, but every launch costs ~25 µs
 that does not overlap, so on small designs the launch count, not the wait, is the cost.
@@ -75,6 +77,38 @@ Log: `.claude/2_ARTIFACTS/xrt_round_trip_20261105/card_c1.log`. The checksums ca
 count, not the wait, is the small-design cost**. Only a sequencer that runs many calls per launch removes it: the
 unified top, which is arm A's structure, whether or not the schedule moves onto the device. So the next measurement
 is one full device iteration on `mgc_fft_a`, from the first launch to STEP's end.
+
+## Built: plan steps 1 and 3 (2026-11-05)
+**Step 3, sw_flat in the device's order.** `Placer::iteration_update` (`host/sw_flat/placer/placer.cpp`) now runs
+record → schedule → stop test, then merge → combine → BB step → trace. Two details keep it exact:
+- `combine_gradients(force_lambda)` takes the λ from before `update_schedule`, the λ the device's force gather
+  already used. A plain reorder would have handed combine the new λ: `electrostatic_force` read the live
+  `density_weight`.
+- The trace row keeps sw_only's `stop_reason`, the one from before the stop test.
+
+**`check-placer` 2/2 bit-identical to sw_only** (`mgc_fft_a` 628 iterations, `mgc_pci_bridge32_b` 715, both
+through the stop). That is the falsifier from step 3: the schedule and the stop test do not read COMBINE.
+
+**Step 1, STEP forms its own step.** `iteration_update_CU`:
+- `norms` is one 8-word DDR buffer: COMBINE writes [0, 4), STEP writes [4, 8). The last word is the step STEP
+  took, for the host's trace.
+- With `UpdateScalars.step_from_norms`, STEP reads `NORM_GRAD` and `NORM_POS` before overwriting them, and forms
+  `plalgo::bb_step_length` (`pl/src/modules/iteration_update/bb_step.hpp`). sw_flat's `lipschitz_estimate` calls the
+  same function, so the two round the same three operations.
+- With the flag at 0, STEP uses the host's step: initialization, which estimates its own.
+
+| check | result |
+|---|---|
+| `check-iteration-update` (host step NaN) | **5/5**, `mgc_fft_a` to bigblue4 (K=3). STEP's step equals `lipschitz_estimate`'s bit for bit, 3 iterations each, and from the second on it uses the device's own previous norm |
+| tier 1 (`pl`, `make test`) | **5/5**. New: step from seeded norms; COMBINE's 4 words untouched by STEP; the host-step path gives the same positions. The STEP mutants now get the norms too, or a NaN step would have made them pass trivially |
+| RTL co-sim (`pl/synth/iteration_update_CU/cosim/`) | **PASS**. All 8 norm words after each call bit for bit, step 0.0545033254 from HLS's `fsqrt` ×2 + `fdiv`; every output array 0 beats differ |
+| csynth at 2.5 ns | **401 DSP** (+1), 438.9 K LUT (+0.5 K), 455.8 K FF (+0.5 K), 256 BRAM18; clock est. 2.354 ns and every II unchanged |
+
+`host/sw_flat/device_loop.hpp` now states the contract: the host waits on neither call.
+
+**Not built:** step 2's host launch sequence, since no device run loop exists yet (`device_loop.hpp` is a skeleton),
+and the device-side best-solution copy. Whether the overlap hides the 57 µs wait is measurable only once a full
+device iteration runs.
 
 ## Why not the full on-device loop (arm A) now
 - **`pow`.** γ, λ's μ and `0.9999^k` use `std::pow`. HLS `pow` is not guaranteed to match glibc's to the bit, and a

@@ -12,8 +12,13 @@
 //   UPDATE_STEP     update_precond_weights + take_step after the host swapped the [current, next]
 //                   buffers (that swap IS cache_state). inv_precond, next node / probe positions, and the
 //                   new probe positions sent into every borrower's block; norms_out = |a1|_1, |a2|_1,
-//                   |v_next - v|^2. That last sum is the next COMBINE's BB numerator: STEP has both
+//                   |v_next - v|^2, step length. The third is the next STEP's BB numerator: STEP has both
 //                   positions, so COMBINE reads no probe array (REPORT_45_update_traffic_20261102.md).
+//
+// norms is one buffer for both calls, COMBINE's four then STEP's four. With step_from_norms, STEP forms
+// lipschitz_estimate's step from COMBINE's |P^-1 (g_next - g)|^2 and the previous STEP's |v_next - v|^2
+// before it overwrites them, so the host's schedule need not wait for COMBINE (#44,
+// PLAN_44_device_step_length_20261105.md).
 //
 // Both stream each chunk's OWNED beats [slot_beat_offset, + first_borrowed_slot / 16), then the filler
 // tail, as segments of one loop; a lane is updated only if `movable` says it is OWNED or FILLER (row
@@ -24,6 +29,7 @@
 // held so by host/sw_flat/test/iteration_update_check.cpp. Meow.
 
 #include "format/slot_constants.hpp"
+#include "modules/iteration_update/bb_step.hpp"
 #include "modules/iteration_update/borrowed_exchange.hpp"
 #include "modules/iteration_update/slot_reduce.hpp"
 #include "modules/hpwl_gradient/slot_arrays.hpp"   // ONCHIP_ARRAY
@@ -43,11 +49,19 @@ namespace plalgo {
 
 enum UpdateMode { UPDATE_COMBINE = 0, UPDATE_STEP = 1 };
 
-// Host -> device, UPDATE_STEP only. lambda_area_coef = precond_coef * density_weight, as sw_flat forms it. Meow.
+// Host -> device, UPDATE_STEP only. lambda_area_coef = precond_coef * density_weight, as sw_flat forms it.
+// step_length is read only when step_from_norms is 0: initialization's steps, whose length the host estimates. Meow.
 struct UpdateScalars {
     float step_length, momentum_coeff, lambda_area_coef;
     int   precond_enabled;
+    int   step_from_norms;
 };
+
+// The norms buffer: COMBINE writes [0, 4), STEP writes [4, 8). Meow.
+constexpr int COMBINE_NORMS = 0, STEP_NORMS = 4, NUM_NORMS = 8;
+constexpr int NORM_GRAD = COMBINE_NORMS + 0;         // |P^-1 (g_next - g)|^2
+constexpr int NORM_POS = STEP_NORMS + 2;             // |v_next - v|^2
+constexpr int NORM_STEP_LENGTH = STEP_NORMS + 3;     // the step STEP took
 
 // std::max(a, b) and std::clamp(v, lo, hi) as libstdc++ writes them, so a NaN goes where sw_flat's goes. Meow.
 static float std_max(float a, float b) { return a < b ? b : a; }
@@ -378,7 +392,7 @@ step_segments:
     norms_out[0] = a1_sum.total();
     norms_out[1] = a2_sum.total();
     norms_out[2] = pos_sum.total();
-    norms_out[3] = 0.0f;
+    norms_out[3] = sc.step_length;
 }
 
 // Stage 2: the owned probe positions, and each shared slot's new position into its borrowers' blocks. Apart from
@@ -503,7 +517,7 @@ static void iteration_update_CU(
         const pinrec::SlotWordBeat* slot_words_DDR,                                         // STEP: constant, table row + pin count (fillers' pins 0)
         const pinrec::SlotConstants* slot_table_DDR, int num_table_rows,                    // STEP: constant, area and die ranges
         UpdateScalars                    scalars,
-        float                            norms_out[4]) {
+        float                            norms_out[NUM_NORMS]) {
     // One ring per (borrower, axis, bank): each bank is addressed by at most one entry per cycle. Shared by
     // the two modes, which never run together. Meow.
     ONCHIP_ARRAY float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS];
@@ -517,11 +531,15 @@ static void iteration_update_CU(
                      force_x_DDR, force_y_DDR, cur_grad_x_DDR, cur_grad_y_DDR,
                      next_grad_x_DDR, next_grad_y_DDR, combined_x_DDR, combined_y_DDR,
                      inv_precond_DDR, ring_BRAM, norms_out);
-    else
+    else {
+        // Read before step_pass overwrites STEP's four. Meow.
+        UpdateScalars sc = scalars;
+        if (scalars.step_from_norms) sc.step_length = bb_step_length(norms_out[NORM_POS], norms_out[NORM_GRAD]);
         step_pass(num_chunks, chunks_DDR, owners_DDR, fused_ops_DDR, filler_beat_offset, num_filler_beats, movable_DDR,
                   cur_node_x_DDR, cur_node_y_DDR, cur_probe_x_DDR, cur_probe_y_DDR, cur_grad_x_DDR, cur_grad_y_DDR,
                   next_node_x_DDR, next_node_y_DDR, next_probe_x_DDR, next_probe_y_DDR, inv_precond_DDR,
-                  slot_words_DDR, slot_table_DDR, num_table_rows, scalars, ring_BRAM, norms_out);
+                  slot_words_DDR, slot_table_DDR, num_table_rows, sc, ring_BRAM, norms_out + STEP_NORMS);
+    }
 }
 
 } // namespace plalgo
