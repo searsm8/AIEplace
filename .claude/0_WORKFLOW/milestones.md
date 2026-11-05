@@ -21,4 +21,21 @@ you show someone. Add an entry the day it lands. Never rewrite one; annotate it.
 | 2026-10-06 | Native LEF/DEF/Bookshelf parser; Limbo out of the host; all 44 designs parse **5.3× faster**, bit-identical | `make test-parser` | `dbf1390` (#43, history.md) |
 | 2026-08-25 | **sw_only at parity with XPlace**, legal-vs-legal over all 28 ISPD designs: median 1.0096, mean 1.0115 (MMS mean 1.0110). Frozen as the golden | dse.py suite vs XPlace references | `271d024` (#35), `GOLDEN_sw_only_frozen_20260825/` (superseded by `_20261019`, journal.md) |
 
+## Speed ledger, per CU
+One row per build that changes a CU's speed and passes **bit-exact on the card**. Every row uses the same
+reference, so the column reads as a history: **bigblue4, axis 0, one call**. `ms` is the host timer around the
+call; `cycles` is the kernel's own count from the `COUNTERS=1` build (none before build J). If a row changes
+what the CU computes, say so in the change column, because then it is not a pure speedup. Meow.
+
+### `hpwl_gradient_CU`
+| date | build | clock | change | cycles | ms | evidence |
+|---|---|---:|---|---:|---:|---|
+| 2026-11-04 | K | 250 MHz | NoC QoS overlay asks each stream's real rate (beat loop 1.218 → 1.178 c/beat) | 1,140,380 | 4.654 | `f28f15e`, [[REPORT_45_hpwl_ddr_speed_20261104.md]] |
+| 2026-11-02 | J | 250 MHz | cycle counters only, same datapath as I (first cycle count) | 1,165,812 | 4.748 | `65ecc20`, [[REPORT_45_hpwl_gradient_cycles_20261102.md]] |
+| 2026-10-30 | I | 250 MHz | **scope change:** borrowed exchange passes moved out to `iteration_update_CU` (#47) | – | 4.9 | `674d729`, [[REPORT_47_pass_removal_20261029.md]] |
+| 2026-10-29 | H | 250 MHz | clock 230 → 250 MHz | – | 7.6 | `4b2461a`, [[REPORT_45_build_H_250mhz_20261028.md]] |
+| 2026-10-28 | G | 230 MHz | macro pins 16 per cycle (helps MMS; bigblue4 has no movable macros) | – | 7.8 | `6d3961c`, [[REPORT_45_macro_beats_20261027.md]] |
+| 2026-10-27 | – | 230 MHz | clock 200 → 230 MHz | – | 7.9 | `b0e2290`, [[REPORT_45_hpwl_gradient_timing_20261027.md]] |
+| 2026-10-20 | – | 200 MHz | first card run | – | 8.4 | `4972a61`, [[REPORT_45_hpwl_gradient_hw_flow_20261019.md]] |
+
 Meow.
