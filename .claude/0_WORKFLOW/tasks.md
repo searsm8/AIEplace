@@ -771,6 +771,11 @@ the stop test need only HPWL, overflow and κ, which are ready earlier. So: STEP
 divide, no `pow`), and the host's schedule runs while the field solve and COMBINE run. That keeps arm B with the wait
 hidden. [[PLAN_44_device_step_length_20261105.md]]
 
+**Step 1 DONE 2026-11-05 (card c1, `host/sw_flat/test/xrt_round_trip.cpp`, empty `ddr_bandwidth` call):** launch+wait
+41 µs, +scalar readback 57 µs, queued 27.6 µs per call. With real work, a queued launch still adds ~25 µs serially. So
+~7 launches per iteration cost ~190 µs in either arm: ~1% on bigblue4, likely 20-40% on `mgc_fft_a`. Falsifier
+undecided until one `mgc_fft_a` device iteration is timed. Log `.claude/2_ARTIFACTS/xrt_round_trip_20261105/`.
+
 ## #45 — Integration: one parse, slot order everywhere, `hpwl_gradient_CU`, in `/AIEplace/pl` (opened 2026-10-06, Mark)
 
 **System-overview deck brief (2026-11-04):** 12 slides for Claude Design, covering host / PL / AIE, the per-iteration call sequence, slot order, CU status, the AIE FFT, the verification chain and the DSP/DDR budget. Its numbers are as of 11-04, so re-check slides 9-12 before presenting. -> [[EXPLAINER_45_system_overview_deck_20261104.md]]

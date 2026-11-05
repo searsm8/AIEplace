@@ -2,6 +2,8 @@
 
 **State.** Plan only, nothing built, not yet approved by Mark. It keeps #45 D6 (control on the CPU, #44 arm B) and
 changes one item of its ABI: the BB step length is computed on the device instead of being written in.
+**#44 step 1 is measured (below):** a host wait costs ~30 µs over a queued launch, but every launch costs ~25 µs
+that does not overlap, so on small designs the launch count, not the wait, is the cost.
 
 ## Finding: only the step length waits for COMBINE
 `Placer::iteration_update` (`host/sw_flat/placer/placer.cpp:47`) runs combine → BB step → record → schedule →
@@ -40,6 +42,39 @@ length does, and it is `sqrtf(pos) / sqrtf(grad + 1e-8f)`: two square roots and 
    still exposed per iteration = max(0, t_host − (t_field + t_gather + t_COMBINE)). One existing bound:
    `mgc_fft_a`'s `hpwl_gradient_CU` call is 0.1–0.2 ms wall-clock including launch
    ([[REPORT_45_hpwl_gradient_timing_20261027.md]]).
+
+## Result: #44 step 1, the bare XRT round trip (2026-11-05, card c1)
+`host/sw_flat/test/xrt_round_trip.cpp` on `vck`, card `0000:c1:00.1`, XRT 2.18, the `ddr_bandwidth` xclbin from
+`/pub/scratch/msears/ddr_bw2` (md5 `7e86b9b6…`). With `beats = 0` a call is only the launch, the control handshake
+and a 16-word scalar write. 2,000 calls after 50 warm-up calls; µs per call:
+
+| case | median | p10 | p90 | p99 |
+|---|---:|---:|---:|---:|
+| launch + wait | **41.0** | 37.1 | 41.6 | 45.4 |
+| + read 64 B of scalars (arm B's stall) | **57.4** | 56.7 | 58.5 | 61.1 |
+| set a scalar arg, launch, wait, read | 56.9 | 56.4 | 58.5 | 61.2 |
+| 8 launches queued, per call | **27.6** | 27.3 | 27.9 | 28.5 |
+| one port reading 1.6 MB: launch + wait | 169.8 | 167.8 | 172.6 | 176.4 |
+| the same, 8 queued, per call | 154.3 | 153.9 | 154.7 | 155.2 |
+
+Log: `.claude/2_ARTIFACTS/xrt_round_trip_20261105/card_c1.log`. The checksums came back right, so every call ran.
+
+**What it says:**
+- **Waiting is cheap; launching is not.** The host's wait plus readback adds ~30 µs over a queued launch
+  (57.4 − 27.6). Steps 1–2 of this plan hide that under the field solve and COMBINE.
+- **A queued launch does not hide under the call ahead of it.** With ~129 µs of real work (169.8 − 41.0), queued calls
+  still take 154.3 µs each: **~25 µs per launch is serial** even with no host waiting. (Measured on one compute unit
+  calling itself; launches to different compute units were not measured.)
+- **Per iteration that is ~7 dependent launches** (`hpwl_gradient_CU` ×2, `bin_density_CU`, field solve, gather,
+  COMBINE, STEP), so **~190 µs fixed** whichever arm runs the schedule. On bigblue4 (`hpwl_gradient_CU` alone is
+  4.56 ms per axis) that is ~1%. On `mgc_fft_a` (0.1–0.2 ms per call including launch) it is likely 20–40% of an
+  iteration, but no per-iteration time exists there yet to divide by.
+
+**#44's falsifier** (round trip ≥10% of `t_datapath` on the smallest design) is **not decided**: 57 µs is ~10% of a
+~0.6 ms iteration, and `mgc_fft_a`'s iteration has not been timed. The finding that matters more is that **the launch
+count, not the wait, is the small-design cost**. Only a sequencer that runs many calls per launch removes it: the
+unified top, which is arm A's structure, whether or not the schedule moves onto the device. So the next measurement
+is one full device iteration on `mgc_fft_a`, from the first launch to STEP's end.
 
 ## Why not the full on-device loop (arm A) now
 - **`pow`.** γ, λ's μ and `0.9999^k` use `std::pow`. HLS `pow` is not guaranteed to match glibc's to the bit, and a
