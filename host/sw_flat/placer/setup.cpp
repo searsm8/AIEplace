@@ -110,6 +110,7 @@ PlacerConfig read_placer_config(const std::string& path)
     c.deposit_fixed = pick("deposit", "float", "fixed");
     c.bin_index_multiply = pick("bin_index", "divide", "multiply");
     c.reductions_lanes = pick("reductions", "serial", "lanes");
+    c.field_off = pick("field", "solve", "off");
     // The stream carries nets of 2..96 pins (the packer's IGNORE_NET_DEGREE): another mask would
     // compare two net sets, not two arithmetics. Meow.
     if (c.uses_record_stream() && c.ignore_net_degree != packer::IGNORE_NET_DEGREE)
@@ -306,6 +307,9 @@ void Placer::initialize_density_weight()
     }
     const float HPWL_L1_norm = reduce_sum(hpwl_terms), density_L1_norm = reduce_sum(density_terms);
     density_weight = (HPWL_L1_norm / (density_L1_norm + 1e-8f)) * cfg.density_weight_init_multiplier;
+    // field = "off": the L1 ratio over a zero force is ~1e14, which buries every step in the preconditioner
+    // (the initial BB estimate comes out 0). No force, so no weight: the run is wirelength only. Meow.
+    if (cfg.field_off) density_weight = 0.0f;
     last_gwl_L1 = HPWL_L1_norm;
     last_gden_L1 = density_L1_norm;
 }

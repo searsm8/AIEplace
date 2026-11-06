@@ -150,20 +150,25 @@ static void gradient_beat_loop(hls::burst_maxi<pinrec::RecordBeat> records_a_DDR
 }
 #endif // PL_HPWL_COUNTERS
 
+// The axis picks pos_y / grad_y over pos_x / grad_x: in the unified top (pl/src/top.cpp) they are
+// iteration_update_CU's own per-axis ports, so one instance serves both axes without aliasing a buffer. Meow.
 static void hpwl_gradient_CU(
+        int                             axis,
         const pinrec::ChunkDesc*        chunks_DDR,        // [num_chunks]
         const int32_t*                  group_ends_DDR,  // [num_chunks * NUM_GROUP_ENDS]
         int                             num_chunks,
         hls::burst_maxi<pinrec::RecordBeat> records_a_DDR, // every chunk's stream, concatenated, this axis
         hls::burst_maxi<pinrec::RecordBeat> records_b_DDR, // the SAME buffer, on a second port (record_fetch.hpp)
-        const pinrec::SlotBeat*         pos_DDR,           // every chunk's slot-major positions, this axis, borrowed rows already sent
+        const pinrec::SlotBeat*         pos_x_DDR,         // every chunk's slot-major positions, borrowed rows already sent
+        const pinrec::SlotBeat*         pos_y_DDR,
         const pinrec::MacroBeat*        macro_beats_DDR,   // every chunk's refresh / fold beats, this axis
         const pinrec::SlotBeat*         macro_offsets_DDR, // beat for beat: the lanes' pin offsets, this axis
         const float*                    offset_table_DDR,  // [offset_table_size] shared by all chunks
         int                             offset_table_size,
         const float*                    exp_lut_DDR,       // [lut_size] exp(-t) table
         int                             lut_size,
-        pinrec::SlotBeat*               grad_DDR,          // same layout as pos_DDR; movable slots written
+        pinrec::SlotBeat*               grad_x_DDR,        // same layout as pos_x_DDR; movable slots written
+        pinrec::SlotBeat*               grad_y_DDR,
         int                             offset_bits,
         float                           inv_gamma,
         float                           inv_lut_step,
@@ -200,8 +205,10 @@ compute_pass:
         const pinrec::ChunkDesc desc = chunks_DDR[k];
         const int movable_slot_beats = desc.first_fixed_slot / pinrec::LANES;
         int64_t chunk_hpwl_fixed;
-        load_pos_zero_grad(pos_DDR + desc.slot_beat_offset, desc.num_slot_beats, movable_slot_beats,   // slot_arrays.hpp
-                           pos_URAM, grad_URAM PL_MARKS_ARG);
+        if (axis) load_pos_zero_grad(pos_y_DDR + desc.slot_beat_offset, desc.num_slot_beats, movable_slot_beats,   // slot_arrays.hpp
+                                     pos_URAM, grad_URAM PL_MARKS_ARG);
+        else      load_pos_zero_grad(pos_x_DDR + desc.slot_beat_offset, desc.num_slot_beats, movable_slot_beats,
+                                     pos_URAM, grad_URAM PL_MARKS_ARG);
         refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM PL_MARKS_ARG);   // slot_arrays.hpp; borrowed macros arrived with the borrowed rows (C6)
         load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG PL_MARKS_ARG);   // record_gather.hpp
         gradient_beat_loop(records_a_DDR, records_b_DDR, desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM,   // this file
@@ -210,12 +217,27 @@ compute_pass:
         hpwl_sum += chunk_hpwl_fixed;
         // pos_URAM is passed as the fold's scratch accumulator: positions are dead once the beat loop is done. Meow.
         fold_macro_pins(macro_beats_DDR + desc.macro_beat_offset, desc.num_macro_beats, grad_URAM, pos_URAM PL_MARKS_ARG);   // slot_arrays.hpp
-        drain_slot_array(grad_URAM, movable_slot_beats, grad_DDR + desc.slot_beat_offset PL_MARKS_ARG);   // slot_arrays.hpp
+        if (axis) drain_slot_array(grad_URAM, movable_slot_beats, grad_y_DDR + desc.slot_beat_offset PL_MARKS_ARG);   // slot_arrays.hpp
+        else      drain_slot_array(grad_URAM, movable_slot_beats, grad_x_DDR + desc.slot_beat_offset PL_MARKS_ARG);
     }
     hpwl_total_fixed = hpwl_sum;
 #ifdef PL_HPWL_COUNTERS
     marks.write(CounterMark{MARK_DONE, 0});
 #endif
+}
+
+// One axis's buffers: the standalone top and the checks, which run the axes as separate calls. Meow.
+static void hpwl_gradient_CU(
+        const pinrec::ChunkDesc* chunks_DDR, const int32_t* group_ends_DDR, int num_chunks,
+        hls::burst_maxi<pinrec::RecordBeat> records_a_DDR, hls::burst_maxi<pinrec::RecordBeat> records_b_DDR,
+        const pinrec::SlotBeat* pos_DDR, const pinrec::MacroBeat* macro_beats_DDR, const pinrec::SlotBeat* macro_offsets_DDR,
+        const float* offset_table_DDR, int offset_table_size, const float* exp_lut_DDR, int lut_size,
+        pinrec::SlotBeat* grad_DDR, int offset_bits, float inv_gamma, float inv_lut_step, int64_t& hpwl_total_fixed
+        PL_MARKS_PARAM) {
+#pragma HLS INLINE
+    hpwl_gradient_CU(0, chunks_DDR, group_ends_DDR, num_chunks, records_a_DDR, records_b_DDR, pos_DDR, pos_DDR, macro_beats_DDR,
+                     macro_offsets_DDR, offset_table_DDR, offset_table_size, exp_lut_DDR, lut_size, grad_DDR, grad_DDR,
+                     offset_bits, inv_gamma, inv_lut_step, hpwl_total_fixed PL_MARKS_ARG);
 }
 
 } // namespace plalgo

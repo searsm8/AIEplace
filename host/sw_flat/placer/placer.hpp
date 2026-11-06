@@ -81,6 +81,8 @@ struct PlacerConfig {
     bool bin_index_multiply = false;      // bin_index = "multiply": (int)(edge * inv_bin_w), not (int)(edge / bin_w)
     // #45 step 6: iteration_update_CU sums 16 lanes a beat into rotating partials (slot_reduce.hpp). Meow.
     bool reductions_lanes = false;        // reductions = "lanes": the BB, L1, precond and lambda_0 sums in that order
+    // #45 partial top (Mark, 2026-11-05): the device has no field solve yet, so its golden runs without one. Meow.
+    bool field_off = false;               // field = "off": deposit (overflow) as usual, but the field stays 0, so no density force
     bool uses_record_stream() const { return wa_sums_tree || grad_merge_stream || hpwl_fixed; }
 };
 // Exits with a message on a missing required key or a config outside sw_flat's scope (D6). Meow.

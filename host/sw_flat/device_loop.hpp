@@ -11,7 +11,8 @@
 // It fixes, per call, which compute unit runs it, which device-resident arrays it reads and writes,
 // and which scalars cross to the host. Positions, gradients and density maps stay in DDR between
 // calls (#45 D6); the gamma / lambda schedule and the stop test stay on the host. Becomes #45 step 7's
-// `--backend device`; the kernel top is pl/src/top.cpp (not written). Status, 2026-10-27:
+// `--backend device`; the kernel top is pl/src/top.cpp (2026-11-05: hpwl + iteration_update only, one launch per
+// iteration as STEP, HPWL, COMBINE; make check-top). Status, 2026-10-27:
 //
 //   compute_hpwl_partials    hpwl_gradient_CU: built, bit-exact on the card at 230 MHz. Until #47 B4
 //                            it still runs its own borrowed send / merge passes (B3).

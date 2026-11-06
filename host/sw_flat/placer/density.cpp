@@ -158,7 +158,7 @@ void Placer::compute_electric_fields()
     std::vector<std::vector<float>> density(bins, std::vector<float>(bins));
     if (cfg.deposit_fixed) deposit_fixed_point(density);
     else deposit_float(density);
-    field_solve(density);
+    if (!cfg.field_off) field_solve(density);
 }
 
 // computeOverlaps + computeElectricFields_DCT: the fixed base, then one serial pass over deposit_slots

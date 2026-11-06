@@ -783,6 +783,11 @@ undecided until one `mgc_fft_a` device iteration is timed. Log `.claude/2_ARTIFA
 
 ## #45 — Integration: one parse, slot order everywhere, `hpwl_gradient_CU`, in `/AIEplace/pl` (opened 2026-10-06, Mark)
 
+**Partial top (2026-11-05, Mark):** `pl/src/top.cpp` = `hpwl_gradient_CU` + `iteration_update_CU`, one launch per iteration
+(STEP, HPWL x, y, COMBINE; host swaps buffers between launches), no density path. Bit-exact vs sw_flat `field = "off"` in g++,
+5/5 designs over 4 launches (`make check-top`); csynth 24 ports, 1,238 DSP, est. 347.7 MHz. **Next:** RTL co-sim (disk-tight),
+then Vivado, then the card -> [[HANDOFF_45_partial_top_20261105.md]].
+
 **System-overview deck brief (2026-11-04):** 12 slides for Claude Design, covering host / PL / AIE, the per-iteration call sequence, slot order, CU status, the AIE FFT, the verification chain and the DSP/DDR budget. Its numbers are as of 11-04, so re-check slides 9-12 before presenting. -> [[EXPLAINER_45_system_overview_deck_20261104.md]]
 
 **Update DDR traffic (2026-11-02):** three reductions BUILT into `iteration_update_CU`: 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, 27 -> 23 ports, 408 -> 400 DSP, 446 -> 420 K LUT; bit-exact 5/5 incl. bigblue4 (`check-iteration-update`), `check-update-traffic` 44/44. **Next:** the 7-port plan: ⚠️ the CU has NO 512-bit bursts today (every slot access single-beat), so reads and writes must become bursting processes; 7-port prototype (`pl/synth/update_ports/`) passes RTL co-sim in both calls at 2.21 cycles per beat, HLS clock 1.825 ns with inferred bursts, stand-in math; Vivado synth 3.596 ns (fits 250 MHz, unrouted), 31.4 K LUT, 95 BRAM tiles the HLS estimate missed; CU now bursts all sequential reads and writes and passes RTL co-sim bit for bit (both `DEPENDENCE ring_BRAM inter false` pragmas were wrong in RTL; a TB copy-back artifact had hidden COMBINE's); 3 CUs still 37 of 30 ports -> [[PLAN_45_update_ports_20261102.md]]. Also run `ddr_bandwidth` on vck. **Open:** `precond_enabled = false` on the CU untested; STEP during initialization not on the device. -> [[REPORT_45_update_traffic_20261102.md]]
