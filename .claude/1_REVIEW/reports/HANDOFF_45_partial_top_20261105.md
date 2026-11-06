@@ -2,7 +2,7 @@
 
 **State:** `pl/src/top.cpp` is written, **bit-exact against sw_flat in g++** on 5 designs over 4 launches, and passes
 **C-synthesis**: 24 m_axi bundles, one instance of each CU, 1,238 DSP, and **passes RTL co-sim bit for bit** over two
-launches. **Not yet Vivado-synthesized, not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
+launches. **Vivado OOC synth 2026-11-06: 3.203 ns post-synth, 344 K LUT, 1,236 DSP, 256 URAM. Not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
 the placements are not meant to be correct, and sw_flat with the field solve turned off is the golden.
 
 ## The design
@@ -64,9 +64,25 @@ there is nothing for lambda to weigh, so the run is wirelength only. Off by defa
   positions; gamma 600, so the 0..20000 positions reach the exp table). Its next-node image must hold real positions:
   after the swap it is STEP's u_k, where the update fixture's convention leaves NaN.
 
+- **Vivado OOC synthesis** (2026-11-06, build server, `/pub/scratch/msears/top_ooc_ccf97e0`, commit `ccf97e0`, 2 h):
+  0 errors, 0 critical warnings. **Post-synth CP 3.203 ns (312 MHz)** against HLS's 2.5 ns target; the card kernel clock
+  is 250 MHz (4.0 ns), so ~0.8 ns of margin before routing. Worst path is inside `hpwl_gradient_CU` (`wa_gradient` loop
+  compare → a `grad_URAM` enable, 5 LUT levels, 84 % route, unplaced), not the update CU or the shared ports; 2,933 of
+  1.4 M endpoints miss 2.5 ns. For reference the standalone update CU reached 2.774 ns (2026-11-04).
+
+| | hpwl_gradient_CU | step_pass | combine_pass | top | % of VC1902 |
+|---|---:|---:|---:|---:|---:|
+| LUT | 154 K | 81 K | 62 K | **344 K** | 38 % |
+| FF | 210 K | 114 K | 110 K | **490 K** | 27 % |
+| DSP | 825 | 160 | 240 | **1,236** | 63 % |
+| RAMB36 / RAMB18 | 160 / 3 | 4 / 0 | 4 / 0 | **352 / 276** | |
+| URAM | 256 | 0 | 0 | **256** | 55 % |
+
+  Vivado's LUT is about half csynth's 661 K estimate. URAM is 256, not csynth's 64: the gradient slot array maps
+  to 4× the URAM HLS counted. Most of the RAMB18 sits in the 24 m_axi adapters.
+
 ## Work left, in order
-1. Vivado OOC synthesis on the build server (`IMPL=1 vitis_hls -f pl/synth/top/synth_check.tcl`), as `impl_check.tcl` did
-   for the update CU. The tunnel was closed on 2026-11-05.
+1. ~~Vivado OOC synthesis~~ done 2026-11-06, above. A routed check (WNS at 250 MHz) comes with the first `v++ -l`.
 2. An XRT host loop (`device_loop.hpp`'s skeleton) and a card run against `check-top`'s trajectory.
 3. **Disk:** WSL has ~2.3 GB free. Many stale `*_prj` folders under `pl/synth/` (untracked, earlier sweeps) hold the room;
    they are not this task's to delete.

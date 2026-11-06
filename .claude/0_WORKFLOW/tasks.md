@@ -786,7 +786,8 @@ undecided until one `mgc_fft_a` device iteration is timed. Log `.claude/2_ARTIFA
 **Partial top (2026-11-05, Mark):** `pl/src/top.cpp` = `hpwl_gradient_CU` + `iteration_update_CU`, one launch per iteration
 (STEP, HPWL x, y, COMBINE; host swaps buffers between launches), no density path. Bit-exact vs sw_flat `field = "off"` in g++,
 5/5 designs over 4 launches (`make check-top`); csynth 24 ports, 1,238 DSP, est. 347.7 MHz; **RTL co-sim PASS** bit for bit over
-two launches (`pl/synth/top/cosim/`). **Next:** Vivado on the build server, then an XRT host loop and the card -> [[HANDOFF_45_partial_top_20261105.md]].
+two launches (`pl/synth/top/cosim/`); **Vivado OOC synth (11-06, `ccf97e0`): 3.203 ns post-synth (250 MHz card clock = 4 ns),
+344 K LUT (38 %), 1,236 DSP, 256 URAM**, worst path inside hpwl (`wa_gradient` -> `grad_URAM` enable). **Next:** an XRT host loop and the card -> [[HANDOFF_45_partial_top_20261105.md]].
 
 **System-overview deck brief (2026-11-04):** 12 slides for Claude Design, covering host / PL / AIE, the per-iteration call sequence, slot order, CU status, the AIE FFT, the verification chain and the DSP/DDR budget. Its numbers are as of 11-04, so re-check slides 9-12 before presenting. -> [[EXPLAINER_45_system_overview_deck_20261104.md]]
 
