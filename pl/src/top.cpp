@@ -4,12 +4,13 @@
 //   PHASE_STEP     iteration_update_CU STEP: k -> k+1 into the next buffers, borrowed copies sent
 //   PHASE_HPWL_X   hpwl_gradient_CU, x: next probe positions -> next gradient (WL only), HPWL
 //   PHASE_HPWL_Y   the same, y
-//   PHASE_COMBINE  iteration_update_CU COMBINE: borrowed gradients merged, + density force, norms
+//   PHASE_COMBINE_X  iteration_update_CU COMBINE, x: borrowed gradients merged, + density force, norms
+//   PHASE_COMBINE_Y  the same, y (COMBINE runs one axis per call, #48: each axis's force gather streams in)
 //
 // [first_phase, end_phase) runs, so the first launch can be COMBINE alone. Between launches the host reads the
 // HPWL and norms, runs the schedule and swaps the current / next buffers. COMBINE then STEP would need that swap
 // inside a launch; STEP first does not. The field solve and force gather go between PHASE_HPWL_Y and
-// PHASE_COMBINE once they exist; until then density_force is a host input (zeros for sw_flat field = "off").
+// PHASE_COMBINE_X once they exist; until then density_force is a host input (zeros for sw_flat field = "off").
 //
 // Ports: hpwl_gradient_CU and iteration_update_CU never run at once, so hpwl's streams ride iteration_update's
 // bundles, 24 in all. Its positions and gradient are iteration_update's own next_probe / next_grad ports
@@ -21,7 +22,7 @@
 
 using namespace plalgo;
 
-enum TopPhase { PHASE_STEP = 0, PHASE_HPWL_X = 1, PHASE_HPWL_Y = 2, PHASE_COMBINE = 3, NUM_PHASES = 4 };
+enum TopPhase { PHASE_STEP = 0, PHASE_HPWL_X = 1, PHASE_HPWL_Y = 2, PHASE_COMBINE_X = 3, PHASE_COMBINE_Y = 4, NUM_PHASES = 5 };
 
 extern "C" void top(
         int first_phase, int end_phase, int num_chunks,
@@ -85,7 +86,7 @@ extern "C" void top(
     // One call site per CU, so each is one instance in hardware, reused across the phases. Meow.
 phases:
     for (int phase = first_phase; phase < end_phase; phase++) {
-#pragma HLS LOOP_TRIPCOUNT max=4
+#pragma HLS LOOP_TRIPCOUNT max=5
         if (phase == PHASE_HPWL_X || phase == PHASE_HPWL_Y) {
             const int axis = phase - PHASE_HPWL_X;
             int64_t hpwl_fixed;
@@ -96,7 +97,7 @@ phases:
             hpwl_totals[axis] = hpwl_fixed;
         } else {
             const bool step = phase == PHASE_STEP;
-            iteration_update_CU(step ? UPDATE_STEP : UPDATE_COMBINE, num_chunks, chunks, owners, fused_ops,
+            iteration_update_CU(step ? UPDATE_STEP : UPDATE_COMBINE, phase == PHASE_COMBINE_Y, num_chunks, chunks, owners, fused_ops,
                                 filler_beat_offset, num_filler_beats, movable, force_x, force_y,
                                 cur_node_x, cur_node_y, cur_probe_x, cur_probe_y, cur_grad_x, cur_grad_y,
                                 next_node_x, next_node_y, next_probe_x, next_probe_y, next_grad_x, next_grad_y,

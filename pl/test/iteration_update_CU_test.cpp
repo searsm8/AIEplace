@@ -158,7 +158,9 @@ DeviceOut run_device(const Fixture& f, int mode, const std::vector<pinrec::Fused
     std::vector<SlotBeat> ipw = to_beats(f.inv_precond);
     DeviceOut out;
     for (int i = 0; i < NUM_NORMS; i++) out.norms[i] = norms_in ? norms_in[i] : NAN;
-    iteration_update_CU(mode, f.ch.num_chunks, f.dev.desc.data(), owners.data(), ops.data(), (int)f.filler_beat_offset, (int)f.num_filler_beats,
+    // COMBINE runs one axis per call, x then y, into the one norms buffer (#48). Meow.
+    for (int axis = 0; axis < (mode == UPDATE_COMBINE ? 2 : 1); axis++)
+    iteration_update_CU(mode, axis, f.ch.num_chunks, f.dev.desc.data(), owners.data(), ops.data(), (int)f.filler_beat_offset, (int)f.num_filler_beats,
                         f.movable_mask.data(), force[0].data(), force[1].data(), cn[0].data(), cn[1].data(), cp[0].data(), cp[1].data(),
                         cg[0].data(), cg[1].data(), nn[0].data(), nn[1].data(), np[0].data(), np[1].data(), ng[0].data(), ng[1].data(), ng[0].data(), ng[1].data(),
                         ipw.data(), f.constants.words.data(), f.constants.table.data(), (int)f.constants.table.size(), f.sc, out.norms);
@@ -237,7 +239,8 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
 
     // [2] COMBINE. Golden: M2's merge, then sw_flat's expressions. Meow.
     std::vector<float> golden_grad[2];
-    std::vector<float> grad_terms(f.num_slots, 0.0f), gwl_terms(f.num_slots, 0.0f), gden_terms(f.num_slots, 0.0f);
+    std::vector<float> grad_terms[2], gwl_terms[2], gden_terms[2];   // per axis: COMBINE sums each axis alone
+    for (int a = 0; a < 2; a++) { grad_terms[a].assign(f.num_slots, 0.0f); gwl_terms[a].assign(f.num_slots, 0.0f); gden_terms[a].assign(f.num_slots, 0.0f); }
     {
         for (int a = 0; a < 2; a++) {
             golden_grad[a] = f.next_grad[a];
@@ -245,21 +248,27 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
         }
         for (long s : f.movable_slots) {
             const float gx = golden_grad[0][s], gy = golden_grad[1][s], ex = f.force[0][s], ey = f.force[1][s];
-            gwl_terms[s] = f.component[s] ? fabsf(gx) + fabsf(gy) : 0.0f;
-            gden_terms[s] = fabsf(ex) + fabsf(ey);
+            gwl_terms[0][s] = f.component[s] ? fabsf(gx) : 0.0f;
+            gwl_terms[1][s] = f.component[s] ? fabsf(gy) : 0.0f;
+            gden_terms[0][s] = fabsf(ex);
+            gden_terms[1][s] = fabsf(ey);
             golden_grad[0][s] = gx - ex;
             golden_grad[1][s] = gy - ey;
             const float inv_pw = f.inv_precond[s];
             const float dgx = inv_pw * (golden_grad[0][s] - f.cur_grad[0][s]), dgy = inv_pw * (golden_grad[1][s] - f.cur_grad[1][s]);
-            grad_terms[s] = dgx * dgx + dgy * dgy;
+            grad_terms[0][s] = dgx * dgx;
+            grad_terms[1][s] = dgy * dgy;
         }
         const DeviceOut d = run_device(f, UPDATE_COMBINE, f.fused.owners, f.fused.ops);
         const long differ = count_differences(d.grad[0], golden_grad[0], f.movable_slots) + count_differences(d.grad[1], golden_grad[1], f.movable_slots);
         printf("%s [2] [%s] COMBINE: %ld of %zu movable gradients differ (both axes)\n", differ ? "FAIL" : "ok  ", label, differ, 2 * f.movable_slots.size());
         ok &= differ == 0;
-        ok &= check_norm(label, "grad_norm_sq", f, d.norms[0], grad_terms);
-        ok &= check_norm(label, "gwl_L1", f, d.norms[1], gwl_terms);
-        ok &= check_norm(label, "gden_L1", f, d.norms[2], gden_terms);
+        for (int a = 0; a < 2; a++) {
+            const float* axis_norms = d.norms + COMBINE_NORMS + COMBINE_AXIS_NORMS * a;
+            ok &= check_norm(label, a ? "grad_norm_sq y" : "grad_norm_sq x", f, axis_norms[NORM_GRAD], grad_terms[a]);
+            ok &= check_norm(label, a ? "gwl_L1 y" : "gwl_L1 x", f, axis_norms[NORM_GWL], gwl_terms[a]);
+            ok &= check_norm(label, a ? "gden_L1 y" : "gden_L1 x", f, axis_norms[NORM_GDEN], gden_terms[a]);
+        }
 
         // [4] COMBINE mutants. Meow.
         auto mutant = [&](const char* name, auto edit) {
@@ -317,9 +326,10 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
         // STEP forms its step from COMBINE's grad norm and the previous STEP's pos norm (#44). Meow.
         float norms_in[NUM_NORMS];
         std::fill_n(norms_in, NUM_NORMS, NAN);
-        norms_in[NORM_GRAD] = 3.7e5f;
+        norms_in[COMBINE_NORMS + NORM_GRAD] = 3.7e5f;                        // the x call's
+        norms_in[COMBINE_NORMS + COMBINE_AXIS_NORMS + NORM_GRAD] = 1.3e5f;   // the y call's
         norms_in[NORM_POS] = 2.9e4f;
-        g.sc.step_length = bb_step_length(norms_in[NORM_POS], norms_in[NORM_GRAD]);
+        g.sc.step_length = bb_step_length(norms_in[NORM_POS], combine_norm(norms_in, NORM_GRAD));
         std::vector<float> node[2], probe[2], inv_precond = g.inv_precond;
         std::vector<float> a1_terms(g.num_slots, 0.0f), a2_terms(g.num_slots, 0.0f), pos_terms(g.num_slots, 0.0f);
         for (int a = 0; a < 2; a++) { node[a] = g.cur_node[a]; probe[a] = g.cur_probe[a]; }
@@ -377,7 +387,7 @@ bool run_config(const char* label, const packer::Netlist& nl, long capacity, int
             // The step STEP took is recorded, and COMBINE's four are left alone. Meow.
             const bool step_ok = same_bits(d.norms[NORM_STEP_LENGTH], g.sc.step_length);
             bool combine_kept = true;
-            for (int i = COMBINE_NORMS; i < COMBINE_NORMS + 4; i++) combine_kept &= same_bits(d.norms[i], norms_in[i]);
+            for (int i = COMBINE_NORMS; i < COMBINE_NORMS + 2 * COMBINE_AXIS_NORMS; i++) combine_kept &= same_bits(d.norms[i], norms_in[i]);
             printf("%s [3] [%s] STEP from the norms: step %.9e (want %.9e), COMBINE's norms %s\n", step_ok && combine_kept ? "ok  " : "FAIL",
                    label, d.norms[NORM_STEP_LENGTH], g.sc.step_length, combine_kept ? "kept" : "OVERWRITTEN");
             ok &= step_ok && combine_kept;

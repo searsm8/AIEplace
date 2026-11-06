@@ -73,8 +73,9 @@ int main(int argc, char** argv)
     const int checks = argc > 3 ? std::atoi(argv[3]) : 3;
     sw_flat::Placer p;
     p.setup(sw_flat::read_placer_config(argv[1]));
-    if (!p.cfg.grad_merge_stream || !p.cfg.wa_sums_tree || !p.cfg.reductions_lanes) {
-        fprintf(stderr, "iteration_update_check: needs wa_sums = \"tree\", grad_merge = \"stream\", reductions = \"lanes\"\n");
+    if (!p.cfg.grad_merge_stream || !p.cfg.wa_sums_tree || !p.cfg.reductions_lanes || !p.cfg.combine_per_axis) {
+        fprintf(stderr, "iteration_update_check: needs wa_sums = \"tree\", grad_merge = \"stream\", reductions = \"lanes\", "
+                        "combine = \"per_axis\"\n");
         return 2;
     }
 
@@ -139,7 +140,8 @@ int main(int argc, char** argv)
             next_grad[a] = beats_of(axis_of(p.next.probe_grad, a, num_slots));
         }
         plalgo::UpdateScalars sc{};
-        plalgo::iteration_update_CU(plalgo::UPDATE_COMBINE, p.chunked.num_chunks, desc.desc.data(), fused.owners.data(), fused.ops.data(),
+        for (int axis = 0; axis < 2; axis++)   // COMBINE runs one axis per call (#48)
+        plalgo::iteration_update_CU(plalgo::UPDATE_COMBINE, axis, p.chunked.num_chunks, desc.desc.data(), fused.owners.data(), fused.ops.data(),
                                     filler_beat_offset, num_filler_beats, movable_mask.data(), force[0].data(), force[1].data(),
                                     cur_node[0].data(), cur_node[1].data(), cur_probe[0].data(), cur_probe[1].data(),
                                     cur_grad[0].data(), cur_grad[1].data(), next_node[0].data(), next_node[1].data(),
@@ -156,9 +158,9 @@ int main(int argc, char** argv)
         // The window's first STEP input comes from the placer, which ran the STEP before it. Meow.
         if (c == 0) norms[plalgo::NORM_POS] = p.last_pos_norm_sq;
         else ok &= report_norm("[2] pos_norm_sq, previous STEP", norms[plalgo::NORM_POS], p.last_pos_norm_sq);
-        ok &= report_norm("[1] grad_norm_sq", norms[plalgo::NORM_GRAD], p.last_grad_norm_sq);
-        ok &= report_norm("[1] gwl_L1", norms[1], p.last_gwl_L1);
-        ok &= report_norm("[1] gden_L1", norms[2], p.last_gden_L1);
+        ok &= report_norm("[1] grad_norm_sq", plalgo::combine_norm(norms, plalgo::NORM_GRAD), p.last_grad_norm_sq);
+        ok &= report_norm("[1] gwl_L1", plalgo::combine_norm(norms, plalgo::NORM_GWL), p.last_gwl_L1);
+        ok &= report_norm("[1] gden_L1", plalgo::combine_norm(norms, plalgo::NORM_GDEN), p.last_gden_L1);
 
         // The rest of iteration_update on the placer; the device's STEP takes its scalars. Meow.
         p.record_iteration_results();
@@ -176,7 +178,7 @@ int main(int argc, char** argv)
         for (SlotBeat& beat : inv_pw_b) for (float& lane : beat.v) lane = NAN;
         // The swap: STEP reads COMBINE's next as current and writes into COMBINE's current, whose borrowed
         // rows still hold the previous iteration's copies. Meow.
-        plalgo::iteration_update_CU(plalgo::UPDATE_STEP, p.chunked.num_chunks, desc.desc.data(), fused.owners.data(), fused.ops.data(),
+        plalgo::iteration_update_CU(plalgo::UPDATE_STEP, 0, p.chunked.num_chunks, desc.desc.data(), fused.owners.data(), fused.ops.data(),
                                     filler_beat_offset, num_filler_beats, movable_mask.data(), force[0].data(), force[1].data(),
                                     next_node[0].data(), next_node[1].data(), next_probe[0].data(), next_probe[1].data(),
                                     next_grad[0].data(), next_grad[1].data(), cur_node[0].data(), cur_node[1].data(),

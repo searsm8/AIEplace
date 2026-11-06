@@ -18,7 +18,7 @@ int main(int argc, char** argv) {
     term_log = fopen(argv[1], "wb");
     const DeviceOut combined = run_device(f, UPDATE_COMBINE, f.fused.owners, f.fused.ops);
     fwrite(combined.norms, sizeof(float), 3, term_log);
-    printf("terms written, %ld bytes; C norms %.9g %.9g %.9g\n", ftell(term_log), combined.norms[0], combined.norms[1], combined.norms[2]);
+    printf("terms written, %ld bytes; C norms (x) %.9g %.9g %.9g\n", ftell(term_log), combined.norms[0], combined.norms[1], combined.norms[2]);
     fclose(term_log);
     return 0;
 }

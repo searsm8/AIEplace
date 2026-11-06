@@ -57,7 +57,7 @@ void Placer::estimate_initial_step()
 float Placer::lipschitz_estimate()
 {
     float pos_norm_sq = 0.0f, grad_norm_sq = 0.0f;
-    std::vector<float> pos_terms(reduce_slots.size()), grad_terms(reduce_slots.size());
+    std::vector<float> pos_terms(reduce_slots.size()), grad_terms(reduce_slots.size()), grad_y_terms(reduce_slots.size());
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < (int)reduce_slots.size(); i++) {
         const long slot = reduce_slots[i];
@@ -67,10 +67,12 @@ float Placer::lipschitz_estimate()
         float inv_pw = 1.0f / precond_weight[slot];
         float dgx = inv_pw * (next.probe_grad[slot].x - current.probe_grad[slot].x);
         float dgy = inv_pw * (next.probe_grad[slot].y - current.probe_grad[slot].y);
-        grad_terms[i] = dgx*dgx + dgy*dgy;
+        grad_terms[i] = cfg.combine_per_axis ? dgx*dgx : dgx*dgx + dgy*dgy;
+        grad_y_terms[i] = dgy*dgy;
     }
     pos_norm_sq = reduce_sum(pos_terms);
     grad_norm_sq = reduce_sum(grad_terms);
+    if (cfg.combine_per_axis) grad_norm_sq += reduce_sum(grad_y_terms);   // the x call's sum, then the y call's
 
     last_pos_norm_sq = pos_norm_sq; last_grad_norm_sq = grad_norm_sq;
     return plalgo::bb_step_length(pos_norm_sq, grad_norm_sq);
@@ -81,18 +83,24 @@ float Placer::lipschitz_estimate()
 void Placer::combine_gradients(float lambda)
 {
     PhaseTimer timer{time_combine};
-    std::vector<float> gwl_terms(reduce_slots.size()), gden_terms(reduce_slots.size());
+    const size_t n = reduce_slots.size();
+    std::vector<float> gwl_terms(n), gden_terms(n), gwl_y_terms(n), gden_y_terms(n);
+    const bool per_axis = cfg.combine_per_axis;
     #pragma omp parallel for schedule(static)
-    for (int i = 0; i < (int)reduce_slots.size(); i++) {
+    for (int i = 0; i < (int)n; i++) {
         const long slot = reduce_slots[i];
         Gradient& g = next.probe_grad[slot];
-        gwl_terms[i] = (i < filler_start) ? fabsf(g.x) + fabsf(g.y) : 0.0f;
+        const bool cell = i < filler_start;
+        gwl_terms[i] = cell ? (per_axis ? fabsf(g.x) : fabsf(g.x) + fabsf(g.y)) : 0.0f;
+        gwl_y_terms[i] = cell ? fabsf(g.y) : 0.0f;
         Gradient electro = electrostatic_force(slot, lambda);
-        gden_terms[i] = fabsf(electro.x) + fabsf(electro.y);
+        gden_terms[i] = per_axis ? fabsf(electro.x) : fabsf(electro.x) + fabsf(electro.y);
+        gden_y_terms[i] = fabsf(electro.y);
         g -= electro;
     }
     last_gwl_L1 = reduce_sum(gwl_terms);
     last_gden_L1 = reduce_sum(gden_terms);
+    if (per_axis) { last_gwl_L1 += reduce_sum(gwl_y_terms); last_gden_L1 += reduce_sum(gden_y_terms); }
 }
 
 float Placer::reduce_sum(const std::vector<float>& terms) const

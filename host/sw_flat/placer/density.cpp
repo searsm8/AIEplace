@@ -242,12 +242,56 @@ void Placer::field_solve(std::vector<std::vector<float>>& density)
 // deposit. Meow.
 Gradient Placer::electrostatic_force(long slot, float lambda) const
 {
+    if (cfg.force_separable) return separable_force(slot, lambda);
     Gradient electro_force;
     for_each_overlap(*this, slot_footprint(*this, slot, cfg.enable_density_clamp), [&](size_t bin, float overlap) {
         float coeff = lambda * 1.0f * overlap;   // 1.0f: Bin::local_density_weight
         electro_force += coeff * efield[bin];
     });
     return electro_force;
+}
+
+// force_sum = "separable" (#48, Mark 2026-11-06): the overlap is ow[col] * oh[row], so the sum factors
+// as (lambda * weight) * sum_col ow * (sum_row oh * E), ~37 float ops per cell per axis instead of ~79.
+// A bin outside the footprint has ow or oh = 0 and adds exactly nothing, which is what lets
+// density_force_CU pad every window to 4 x 4. A footprint too wide for that window (the slow slots,
+// densrec::fits_window) is summed per bank-aligned 4 x 4 tile, each from zero, tiles column block
+// then row block. PLAN_48_density_force_20261106.md. Meow.
+Gradient Placer::separable_force(long slot, float lambda) const
+{
+    const Footprint fp = slot_footprint(*this, slot, cfg.enable_density_clamp);
+    const int col_lo = std::max(0, bin_index(*this, fp.xl, bin_w, inv_bin_w));
+    const int col_hi = std::min(bins - 1, bin_index(*this, fp.xh, bin_w, inv_bin_w));
+    const int row_lo = std::max(0, bin_index(*this, fp.yl, bin_h, inv_bin_h));
+    const int row_hi = std::min(bins - 1, bin_index(*this, fp.yh, bin_h, inv_bin_h));
+    auto window_sum = [&](int c0, int c1, int r0, int r1) {
+        Gradient sum;
+        for (int col = c0; col <= c1; col++) {
+            const float bin_xl = col * bin_w;
+            const float ow = std::min(fp.xh, bin_xl + bin_w) - std::max(fp.xl, bin_xl);
+            Gradient column;
+            for (int row = r0; row <= r1; row++) {
+                const float bin_yl = row * bin_h;
+                const float oh = std::min(fp.yh, bin_yl + bin_h) - std::max(fp.yl, bin_yl);
+                column += (oh > 0.0f ? oh : 0.0f) * efield[(size_t)col * bins + row];
+            }
+            sum += (ow > 0.0f ? ow : 0.0f) * column;
+        }
+        return sum;
+    };
+    const densrec::Footprint table_entry = densrec::make_footprint(layout.width[slot], layout.height[slot],
+        is_movable_macro[slot], bin_w, bin_h, cfg.target_density, cfg.enable_density_clamp);
+    Gradient electro_force;
+    if (densrec::fits_window(table_entry, bin_w, bin_h)) {
+        electro_force = window_sum(col_lo, col_hi, row_lo, row_hi);
+    } else {
+        const int T = densrec::WINDOW_BINS;
+        for (int tile_col = col_lo / T; tile_col <= col_hi / T; tile_col++)
+            for (int tile_row = row_lo / T; tile_row <= row_hi / T; tile_row++)
+                electro_force += window_sum(std::max(col_lo, tile_col * T), std::min(col_hi, tile_col * T + T - 1),
+                                            std::max(row_lo, tile_row * T), std::min(row_hi, tile_row * T + T - 1));
+    }
+    return (lambda * fp.weight) * electro_force;   // lambda * 1.0f (Bin::local_density_weight) is lambda
 }
 
 // computeOverflow(smooth) with no fillers and no macro exclusion, the only form the phase-1 path uses:

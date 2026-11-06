@@ -12,7 +12,7 @@ using namespace plalgo;
 using pinrec::SlotBeat;
 
 extern "C" void iteration_update_CU_top(
-        int mode, int num_chunks,
+        int mode, int axis, int num_chunks,
         const pinrec::ChunkDesc* chunks, const pinrec::FusedOwnerDesc* owners, const uint64_t* fused_ops,
         int filler_beat_offset, int num_filler_beats, const uint16_t* movable,
         const SlotBeat* force_x, const SlotBeat* force_y,
@@ -101,7 +101,8 @@ int main() {
 
     int failed = 0;
     for (int mode = UPDATE_COMBINE; mode <= UPDATE_STEP; mode++) {
-        iteration_update_CU_top(mode, scalars[0], chunks.data(), owners.data(), ops.data(), scalars[1], scalars[2], movable.data(),
+        for (int axis = 0; axis < (mode == UPDATE_COMBINE ? 2 : 1); axis++)   // COMBINE: x, then y (#48)
+        iteration_update_CU_top(mode, axis, scalars[0], chunks.data(), owners.data(), ops.data(), scalars[1], scalars[2], movable.data(),
                                 force[0].data(), force[1].data(), node[0].data(), node[1].data(), probe[0].data(), probe[1].data(),
                                 grad[0].data(), grad[1].data(), next_node[0].data(), next_node[1].data(), next_probe[0].data(), next_probe[1].data(),
                                 next_grad[0].data(), next_grad[1].data(), combined[0].data(), combined[1].data(), inv_precond.data(),

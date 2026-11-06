@@ -81,6 +81,10 @@ struct PlacerConfig {
     bool bin_index_multiply = false;      // bin_index = "multiply": (int)(edge * inv_bin_w), not (int)(edge / bin_w)
     // #45 step 6: iteration_update_CU sums 16 lanes a beat into rotating partials (slot_reduce.hpp). Meow.
     bool reductions_lanes = false;        // reductions = "lanes": the BB, L1, precond and lambda_0 sums in that order
+    // #48 (Mark, 2026-11-06): density_force_CU's order, about half the float ops of the bin-by-bin sum. Meow.
+    bool force_separable = false;         // force_sum = "separable": lambda*w * sum_col ow * (sum_row oh * E), per 4x4 tile if wide
+    // #48 (Mark, 2026-11-06): iteration_update_CU's COMBINE runs one axis per call, so each axis's gather can stream into it. Meow.
+    bool combine_per_axis = false;        // combine = "per_axis": COMBINE's three norms as sum(x terms) + sum(y terms), not sum(x + y)
     // #45 partial top (Mark, 2026-11-05): the device has no field solve yet, so its golden runs without one. Meow.
     bool field_off = false;               // field = "off": deposit (overflow) as usual, but the field stays 0, so no density force
     bool uses_record_stream() const { return wa_sums_tree || grad_merge_stream || hpwl_fixed; }
@@ -223,6 +227,7 @@ struct Placer {
     void compute_electric_fields();
     Gradient electrostatic_force(long slot, float lambda) const;
     Gradient electrostatic_force(long slot) const { return electrostatic_force(slot, density_weight); }
+    Gradient separable_force(long slot, float lambda) const;              // force_sum = "separable"
     float compute_overflow(bool smooth) const;
     // step.cpp
     void take_step();

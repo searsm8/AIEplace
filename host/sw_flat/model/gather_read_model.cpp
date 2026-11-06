@@ -1,0 +1,114 @@
+// gather_read_model -- #48 plan step 2: how many cells per cycle the force gather (density_force_CU) can
+// read its field at, from bin_density_CU's 64 URAM banks (8 x 8 interleaved, bank = 8*(col%8) + row%8),
+// each true dual port: two reads per bank per cycle. Every cell reads the bins of its window (<= 4 x 4, so
+// <= 16 distinct banks, one read each); the padded positions outside it read nothing.
+//
+//   gather_read_model <config.toml> [iteration=30]
+//
+// Runs sw_flat_place to `iteration` with the device's density settings, then streams the fast slots
+// (OWNED and FILLER, fits_window) in COMBINE's walk order -- ascending slot, which is each chunk's owned
+// beats, then the filler tail -- through L lanes per cycle:
+//   in-order       take cells in stream order while each still finds a free port on every bank it reads;
+//                  the first that does not stalls to the next cycle
+//   ooo-W          each cycle, scan the W oldest unissued cells oldest first and issue any that fit, up
+//                  to L; W is the reorder buffer the in-order output would need
+// Prints cells per cycle for each, against L (the most L lanes can give) and 128 ports / reads per cell
+// (every port busy). Two lanes always issue (any two windows fit in two ports per bank): checked. Meow.
+
+#include "density_inputs.hpp"
+#include "modules/bin_density_CU.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+using namespace sw_flat;
+
+namespace {
+
+constexpr int PORTS = 2;
+constexpr int LANES[] = {2, 4, 8};
+constexpr int LOOKAHEAD[] = {16, 64};
+
+bool fits(uint64_t mask, const int used[plalgo::NUM_BANKS]) {
+    for (uint64_t rest = mask; rest; rest &= rest - 1)
+        if (used[__builtin_ctzll(rest)] >= PORTS) return false;
+    return true;
+}
+
+void take(uint64_t mask, int used[plalgo::NUM_BANKS]) {
+    for (uint64_t rest = mask; rest; rest &= rest - 1) used[__builtin_ctzll(rest)]++;
+}
+
+long cycles_in_order(const std::vector<uint64_t>& cells, int lanes) {
+    long cycles = 0;
+    for (size_t next = 0; next < cells.size(); cycles++) {
+        int used[plalgo::NUM_BANKS] = {};
+        for (int l = 0; l < lanes && next < cells.size() && fits(cells[next], used); l++) take(cells[next++], used);
+    }
+    return cycles;
+}
+
+long cycles_out_of_order(const std::vector<uint64_t>& cells, int lanes, int lookahead) {
+    std::vector<char> issued(cells.size(), 0);
+    size_t head = 0;
+    long cycles = 0;
+    while (head < cells.size()) {
+        int used[plalgo::NUM_BANKS] = {};
+        int taken = 0;
+        for (size_t i = head; i < cells.size() && i < head + lookahead && taken < lanes; i++)
+            if (!issued[i] && fits(cells[i], used)) { take(cells[i], used); issued[i] = 1; taken++; }
+        while (head < cells.size() && issued[head]) head++;
+        cycles++;
+    }
+    return cycles;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    if (argc < 2) { fprintf(stderr, "usage: gather_read_model <config.toml> [iteration]\n"); return 2; }
+    PlacerConfig cfg = read_placer_config(argv[1]);
+    cfg.dump_schedule_trace = false;
+    cfg.slot_order_deposit = true;
+    cfg.overflow_snapshot = true;
+    cfg.fixed_base_exact = true;
+    cfg.deposit_fixed = true;
+    cfg.bin_index_multiply = true;
+    cfg.force_separable = true;
+    Placer placer;
+    placer.setup(cfg);
+    placer.run_until(argc > 2 ? atoi(argv[2]) : 30);
+
+    const DensityInputs in = make_density_inputs(placer);
+    std::vector<uint64_t> cells;
+    double reads = 0;
+    for (long slot = 0; slot < placer.layout.num_slots; slot++) {
+        const uint32_t idx = in.index[slot];
+        if (idx == densrec::NO_DEPOSIT) continue;
+        const Position& p = placer.next.probe_pos[slot];
+        const plalgo::Window w = plalgo::footprint_window(p.x, p.y, in.footprints[idx], placer.bins, in.inv_bin_w, in.inv_bin_h);
+        uint64_t mask = 0;
+        for (int col = w.col_lo; col <= w.col_hi; col++)
+            for (int row = w.row_lo; row <= w.row_hi; row++) mask |= 1ull << plalgo::bank_of(col, row);
+        cells.push_back(mask);
+        reads += __builtin_popcountll(mask);
+    }
+    const double per_cell = reads / cells.size();
+    printf("%s grid %d, iteration %d: %zu fast cells, %zu slow; %.2f reads per cell (all 128 ports busy: %.2f cells/cycle)\n",
+           placer.design.name.c_str(), placer.bins, placer.iteration, cells.size(), in.slow.size(), per_cell,
+           plalgo::NUM_BANKS * PORTS / per_cell);
+
+    bool ok = true;
+    printf("  %5s %10s %10s %10s\n", "lanes", "in-order", "ooo-16", "ooo-64");
+    for (int lanes : LANES) {
+        const double in_order = (double)cells.size() / cycles_in_order(cells, lanes);
+        printf("  %5d %10.3f", lanes, in_order);
+        for (int lookahead : LOOKAHEAD) printf(" %10.3f", (double)cells.size() / cycles_out_of_order(cells, lanes, lookahead));
+        printf("\n");
+        if (lanes == 2 && cycles_in_order(cells, 2) != (long)(cells.size() + 1) / 2) ok = false;
+    }
+    printf("%s two lanes never stall\n", ok ? "ok  " : "FAIL");
+    return ok ? 0 : 1;
+}

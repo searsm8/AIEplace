@@ -8,7 +8,7 @@
 using namespace plalgo;
 
 extern "C" void iteration_update_CU_top(
-        int mode, int num_chunks,
+        int mode, int axis, int num_chunks,   // axis: COMBINE's (0 = x, 1 = y); STEP ignores it
         const pinrec::ChunkDesc* chunks, const pinrec::FusedOwnerDesc* owners, const uint64_t* fused_ops,
         int filler_beat_offset, int num_filler_beats, const uint16_t* movable,
         const pinrec::SlotBeat* force_x, const pinrec::SlotBeat* force_y,
@@ -47,7 +47,7 @@ extern "C" void iteration_update_CU_top(
 #pragma HLS INTERFACE m_axi port=combined_x  bundle=gmem23 offset=slave
 #pragma HLS INTERFACE m_axi port=combined_y  bundle=gmem24 offset=slave
 
-    iteration_update_CU(mode, num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats, movable,
+    iteration_update_CU(mode, axis, num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats, movable,
                         force_x, force_y, cur_node_x, cur_node_y, cur_probe_x, cur_probe_y, cur_grad_x, cur_grad_y,
                         next_node_x, next_node_y, next_probe_x, next_probe_y, next_grad_x, next_grad_y, combined_x, combined_y, inv_precond,
                         slot_words, slot_table, num_table_rows, scalars, norms);

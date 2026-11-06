@@ -15,6 +15,8 @@ Per design, from the D6 config (d6_config.py), runs:
     pl+Bprime             pl plus #48's B': step 6's golden config
     pl+Bprime+fixed       that, with bin_density_CU's 18.18 fixed-point accumulator (#48)
     pl+Bprime+fixed+mul   that, with bin indices by multiply by 1/bin (#48, 2026-10-27): step 6's golden
+    pl+Bprime+fixed+mul+sep   that, with density_force_CU's separable force sum (#48, 2026-11-06)
+    pl+Bprime+fixed+mul+sep+axis   that, with COMBINE's norms summed per axis (#48, 2026-11-06)
 and prints, vs base: the first trace row that differs, iterations, and the final masked HPWL, exact
 HPWL and exact overflow as relative differences. Runs in build/sum_order_drift/. This is a
 measurement, not a pass/fail test: the verdict is read against the noise rows. Meow.
@@ -52,6 +54,8 @@ VARIANTS = {
 }
 VARIANTS["pl+Bprime+fixed"] = {**VARIANTS["pl+Bprime"], "deposit": "fixed"}
 VARIANTS["pl+Bprime+fixed+mul"] = {**VARIANTS["pl+Bprime+fixed"], "bin_index": "multiply"}
+VARIANTS["pl+Bprime+fixed+mul+sep"] = {**VARIANTS["pl+Bprime+fixed+mul"], "force_sum": "separable"}
+VARIANTS["pl+Bprime+fixed+mul+sep+axis"] = {**VARIANTS["pl+Bprime+fixed+mul+sep"], "combine": "per_axis"}
 
 
 def variant_config(base_text, spec):
@@ -62,7 +66,7 @@ def variant_config(base_text, spec):
     lines = []
     if "slot_order" in spec:
         lines.append("slot_order = [" + ", ".join(f'"{f}"' for f in spec["slot_order"]) + "]")
-    for key in ("wa_exp", "overflow_map", "fixed_base", "wa_sums", "grad_merge", "hpwl", "deposit", "bin_index"):
+    for key in ("wa_exp", "overflow_map", "fixed_base", "wa_sums", "grad_merge", "hpwl", "deposit", "bin_index", "force_sum", "combine"):
         if key in spec:
             lines.append(f'{key} = "{spec[key]}"')
     if lines:

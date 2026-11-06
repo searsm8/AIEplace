@@ -108,7 +108,7 @@ int main(int argc, char** argv) {
             next.grad[0].data(), next.grad[1].data(), inv_precond.data(), f.constants.words.data(), f.constants.table.data(),
             (int)f.constants.table.size(), step_sc, combine_sc, norms);
     };
-    launch(PHASE_COMBINE);
+    launch(PHASE_COMBINE_X);
     for (int a = 0; a < 2; a++) put(file, next.grad[a]);
     fwrite(norms, sizeof(float), NUM_NORMS, file);
     for (int a = 0; a < 2; a++) { std::swap(cur.node[a], next.node[a]); std::swap(cur.probe[a], next.probe[a]); std::swap(cur.grad[a], next.grad[a]); }

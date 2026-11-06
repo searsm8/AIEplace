@@ -111,6 +111,8 @@ PlacerConfig read_placer_config(const std::string& path)
     c.bin_index_multiply = pick("bin_index", "divide", "multiply");
     c.reductions_lanes = pick("reductions", "serial", "lanes");
     c.field_off = pick("field", "solve", "off");
+    c.force_separable = pick("force_sum", "bins", "separable");
+    c.combine_per_axis = pick("combine", "joint", "per_axis");
     // The stream carries nets of 2..96 pins (the packer's IGNORE_NET_DEGREE): another mask would
     // compare two net sets, not two arithmetics. Meow.
     if (c.uses_record_stream() && c.ignore_net_degree != packer::IGNORE_NET_DEGREE)

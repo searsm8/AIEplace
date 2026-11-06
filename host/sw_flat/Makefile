@@ -18,7 +18,12 @@
 #                         over an exact fixed base, vs sw_only's separate metric, 44 designs
 #                         (test/overflow_map_check.sh). Use JOBS=n, ITERATIONS=n.
 #   make lane-model       build/lane_model: #48's lane load-balance model (bands vs strips) on a real run.
+#   make check-separable-force  #48: force_sum = "separable" vs the bin-by-bin sum, within rounding, 3 designs.
 #   make bank-fifo-model  build/bank_fifo_model: #48, a FIFO in front of every bank (Mark), on a real run.
+#   make check-density-force  #48 step 3: density_force_CU vs separable_force, bit for bit, both axes, on the 44
+#                         designs at grid <= 1024, 30 iterations in, with mutants (test/density_force_check.sh). JOBS=n.
+#   make gather-read-model  #48 step 2: the force gather's field reads from the 64 dual-port banks, cells per
+#                         cycle at 2/4/8 lanes, in-order vs out-of-order issue, 4 designs (model/gather_read_model.sh).
 #   make gradient-bench   build/gradient_bench: the WA gradient with std::exp vs the PL's table, timed.
 #   make check-record-stream  sw_flat's record-stream gradient and HPWL (placer/record_stream.cpp) vs
 #                         hpwl_gradient_CU on the same positions, bit for bit, 6 designs
@@ -60,7 +65,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
 check-database: $(BUILD)/flat_database_check
 	bash test/flat_database_check.sh
 
@@ -74,6 +79,25 @@ placer: $(BUILD)/sw_flat_place
 gradient-bench: $(BUILD)/gradient_bench
 
 lane-model: $(BUILD)/lane_model
+
+check-density-force: $(BUILD)/density_force_check
+	bash test/density_force_check.sh
+
+$(BUILD)/density_force_check.o: CPPFLAGS += -Ipacker
+$(BUILD)/density_force_check: $(BUILD)/flat_database.o $(BUILD)/density_force_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+gather-read-model: $(BUILD)/gather_read_model
+	bash model/gather_read_model.sh
+
+$(BUILD)/gather_read_model: $(BUILD)/flat_database.o $(BUILD)/gather_read_model.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+check-separable-force: $(BUILD)/separable_force_check
+	bash test/separable_force_check.sh
+
+$(BUILD)/separable_force_check: $(BUILD)/flat_database.o $(BUILD)/separable_force_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 bank-fifo-model: $(BUILD)/bank_fifo_model
 

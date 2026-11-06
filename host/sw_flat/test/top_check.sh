@@ -17,7 +17,7 @@ failed=0
 for design in "${DESIGNS[@]}"; do
     tag=${design/\//_}
     python3 "$HERE/d6_config.py" "$design" "$WORK/$tag" "$WORK/$tag.toml" || { echo "FAIL $design: config"; failed=1; continue; }
-    printf '\n[sw_flat]\nwa_sums = "tree"\ngrad_merge = "stream"\nhpwl = "fixed"\nwa_exp = "lut"\nreductions = "lanes"\nfield = "off"\n' >> "$WORK/$tag.toml"
+    printf '\n[sw_flat]\nwa_sums = "tree"\ngrad_merge = "stream"\nhpwl = "fixed"\nwa_exp = "lut"\nreductions = "lanes"\ncombine = "per_axis"\nfield = "off"\n' >> "$WORK/$tag.toml"
     if "$CHECK" "$WORK/$tag.toml" > "$WORK/$tag.log" 2>&1; then
         echo "$design: $(grep '^\[info\] [0-9]* chunks' "$WORK/$tag.log" | cut -c8-60) ... $(tail -1 "$WORK/$tag.log")"
     else

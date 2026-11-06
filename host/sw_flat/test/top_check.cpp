@@ -73,9 +73,9 @@ int main(int argc, char** argv)
     const int launches = argc > 3 ? std::atoi(argv[3]) : 4;
     sw_flat::Placer p;
     p.setup(sw_flat::read_placer_config(argv[1]));
-    if (!p.cfg.grad_merge_stream || !p.cfg.wa_sums_tree || !p.cfg.hpwl_fixed || !p.cfg.wa_exp_lut || !p.cfg.reductions_lanes || !p.cfg.field_off) {
+    if (!p.cfg.grad_merge_stream || !p.cfg.wa_sums_tree || !p.cfg.hpwl_fixed || !p.cfg.wa_exp_lut || !p.cfg.reductions_lanes || !p.cfg.combine_per_axis || !p.cfg.field_off) {
         fprintf(stderr, "top_check: needs wa_sums = \"tree\", grad_merge = \"stream\", hpwl = \"fixed\", wa_exp = \"lut\", "
-                        "reductions = \"lanes\", field = \"off\"\n");
+                        "reductions = \"lanes\", combine = \"per_axis\", field = \"off\"\n");
         return 2;
     }
 
@@ -179,14 +179,14 @@ int main(int argc, char** argv)
         Check grad;
         for (long s : movable) { grad.count(slot_value(next.grad[0], s), p.next.probe_grad[s].x); grad.count(slot_value(next.grad[1], s), p.next.probe_grad[s].y); }
         bool ok = report("[C] COMBINE gradients", grad);
-        ok &= report_norm("[C] grad_norm_sq", norms[plalgo::NORM_GRAD], p.last_grad_norm_sq);
-        ok &= report_norm("[C] gwl_L1", norms[1], p.last_gwl_L1);
-        ok &= report_norm("[C] gden_L1", norms[2], p.last_gden_L1);
+        ok &= report_norm("[C] grad_norm_sq", plalgo::combine_norm(norms, plalgo::NORM_GRAD), p.last_grad_norm_sq);
+        ok &= report_norm("[C] gwl_L1", plalgo::combine_norm(norms, plalgo::NORM_GWL), p.last_gwl_L1);
+        ok &= report_norm("[C] gden_L1", plalgo::combine_norm(norms, plalgo::NORM_GDEN), p.last_gden_L1);
         return ok;
     };
 
     printf("--- launch 0: COMBINE, iteration %d ---\n", p.iteration);
-    launch(PHASE_COMBINE, plalgo::UpdateScalars{});
+    launch(PHASE_COMBINE_X, plalgo::UpdateScalars{});
     bool stop = close_iteration();
     norms[plalgo::NORM_POS] = p.last_pos_norm_sq;   // |v_k - v_k-1|^2, from the STEP before the window, which ran on the placer
     bool ok = check_combine();

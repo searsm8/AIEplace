@@ -1289,6 +1289,18 @@ Phases: 1 URAM budget, 2 density CU (+ force gather), 2b dataflow, 3 Geert's AIE
       bit-exact), and four tiles of an 8×8 block fill all 64 banks once, so macros run at the banks'
       64 bins/cycle (1-14 % of cell time). Open: producer interface, the gather's summation order.
       **Next:** add tiles to `bank_fifo_model`. → [[HANDOFF_48_macro_tiles_20261022.md]]
+- [ ] **Force gather `density_force_CU` (plan 2026-11-06, Mark's decisions).** Inside `bin_density_CU`
+      (its 128 URAM + ports), one axis per pass, each axis's force streamed into that axis's COMBINE. λ
+      inside, sequential chain. **Golden landed:** `force_sum = "separable"` (~22-37 ops/lane/axis vs ~79;
+      `check-separable-force`, drift in noise 5/5); wide footprints are summed in tile order (closes the
+      macro-tiles open point 3). **COMBINE per axis landed** (`combine = "per_axis"`,
+      `iteration_update_CU(mode, axis, ...)`; check-iteration-update, check-top and pl tier-1 all bit-exact;
+      co-sims not re-run). **Conflict model + CU landed (2026-11-06):** `gather-read-model`:
+      4 lanes in-order 3.4-3.7 cells/cycle at it 30 (ooo adds ≤0.3; 8 lanes need ooo); `density_force_CU.hpp`
+      at 2 static lanes, **bit-exact 44/44** both axes (`check-density-force`, mutants caught). C-synth
+      standalone: II=1, but **118 DSP, 172 K LUT, est. 200 MHz** — over budget. **Next:** co-sim
+      (slow_tiles II=1 / fmadd), slow_BRAM timing fix, Mark: lane count (2 vs 4 in-order), then fold into
+      bin_density_CU. → [[PLAN_48_density_force_20261106.md]], [[REPORT_48_density_force_read_conflicts_20261106.md]]
 - [ ] **Optional: bigblue3/4 trajectory at grid 1024** (the drift ran at 2048, where fewer fixed nodes
       are stretched). Before step 6 quotes numbers.
 - [x] **Phase 2, fixed-point accumulator (Mark, 2026-10-19: rename to `bin_density_CU`, whole chip for

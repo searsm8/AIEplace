@@ -15,7 +15,7 @@
 using namespace plalgo;
 using pinrec::SlotBeat;
 
-enum { PHASE_STEP = 0, PHASE_COMBINE = 3 };
+enum { PHASE_STEP = 0, PHASE_COMBINE_X = 3, NUM_TOP_PHASES = 5 };   // [PHASE_COMBINE_X, NUM_TOP_PHASES) is both COMBINEs (#48)
 
 extern "C" void top(
         int first_phase, int end_phase, int num_chunks,
@@ -118,7 +118,7 @@ int main() {
     std::vector<SlotBeat> combined[2];
     auto launch = [&](int first_phase) {
         for (int a = 0; a < 2; a++) combined[a] = next.grad[a];
-        top(first_phase, 4, num_chunks, chunks.data(), group_ends.data(), records.data(), records.data(), macro_beats.data(),
+        top(first_phase, NUM_TOP_PHASES, num_chunks, chunks.data(), group_ends.data(), records.data(), records.data(), macro_beats.data(),
             macro_offsets.data(), offset_table.data(), sc[4], sc[5], exp_lut.data(), sc[6], sc[7], floats[0], floats[1], hpwl,
             owners.data(), ops.data(), filler_beat_offset, num_filler_beats, movable.data(), force[0].data(), force[1].data(),
             cur.node[0].data(), cur.node[1].data(), cur.probe[0].data(), cur.probe[1].data(), cur.grad[0].data(), cur.grad[1].data(),
@@ -129,7 +129,7 @@ int main() {
 
     int failed = 0;
     printf("--- launch A: COMBINE ---\n");
-    launch(PHASE_COMBINE);
+    launch(PHASE_COMBINE_X);
     failed += check("A combined_x", next.grad[0], want_a_grad[0], false);
     failed += check("A combined_y", next.grad[1], want_a_grad[1], false);
     failed += check_norms("A", norms, want_a_norms, 0, STEP_NORMS);
