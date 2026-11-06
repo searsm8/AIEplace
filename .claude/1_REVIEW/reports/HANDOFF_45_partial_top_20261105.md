@@ -1,8 +1,8 @@
 # HANDOFF #45 — partial top: hpwl_gradient_CU + iteration_update_CU in one kernel (2026-11-05)
 
 **State:** `pl/src/top.cpp` is written, **bit-exact against sw_flat in g++** on 5 designs over 4 launches, and passes
-**C-synthesis**: 24 m_axi bundles, one instance of each CU, 1,238 DSP. **Not yet RTL co-simulated, not Vivado-synthesized,
-not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
+**C-synthesis**: 24 m_axi bundles, one instance of each CU, 1,238 DSP, and **passes RTL co-sim bit for bit** over two
+launches. **Not yet Vivado-synthesized, not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
 the placements are not meant to be correct, and sw_flat with the field solve turned off is the golden.
 
 ## The design
@@ -56,12 +56,19 @@ there is nothing for lambda to weigh, so the run is wirelength only. Off by defa
 | BRAM18 | 248 | 0 | 0 | 504 (256 = the ring) |
 | URAM | 64 | 0 | 0 | 64 |
 
+- **RTL co-sim** (`pl/synth/top/cosim/`, 2026-11-05, 30 min, 1.4 GB project, deleted after): iteration_update_CU_test's
+  chunked fixture (4 chunks, 801 slot beats, 3,576 borrowed slots, both axes' records 2,712 beats); launch A = COMBINE
+  alone, the host's swap, launch B = STEP, HPWL x, y, COMBINE. Each launch checked right after it: **PASS, 0 differ** on
+  combined (A and B), next node and probe (with every borrowed copy), 1 / precond, all 8 norms and both axes' int64 HPWL.
+  `make_vectors.cpp` builds hpwl's inputs from the update fixture's chunked netlist (fixed and macro pins from random node
+  positions; gamma 600, so the 0..20000 positions reach the exp table). Its next-node image must hold real positions:
+  after the swap it is STEP's u_k, where the update fixture's convention leaves NaN.
+
 ## Work left, in order
-1. **RTL co-sim of the top** on a small fixture: COMBINE alone, then a full launch, each launch's outputs checked right after
-   it (the copy-back trap, noteToSelf 2026-11-04). Needs a vector generator that builds both CUs' inputs from one netlist.
-   **Disk:** ~1.6 GB free in WSL with `top_prj` (885 MB) present; a co-sim project is ~1.3 GB. Many stale `*_prj` folders
-   under `pl/synth/` (untracked, from earlier sweeps) are the room; they are not this task's to delete.
-2. Vivado OOC synthesis on the build server (`IMPL=1`), as `impl_check.tcl` did for the update CU.
-3. An XRT host loop (`device_loop.hpp`'s skeleton) and a card run against `check-top`'s trajectory.
+1. Vivado OOC synthesis on the build server (`IMPL=1 vitis_hls -f pl/synth/top/synth_check.tcl`), as `impl_check.tcl` did
+   for the update CU. The tunnel was closed on 2026-11-05.
+2. An XRT host loop (`device_loop.hpp`'s skeleton) and a card run against `check-top`'s trajectory.
+3. **Disk:** WSL has ~2.3 GB free. Many stale `*_prj` folders under `pl/synth/` (untracked, earlier sweeps) hold the room;
+   they are not this task's to delete.
 
 Links: [[PLAN_45_update_ports_20261102.md]], [[PLAN_44_device_step_length_20261105.md]], [[PLAN_45_integration_20261006.md]]
