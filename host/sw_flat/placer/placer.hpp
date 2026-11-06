@@ -87,6 +87,9 @@ struct PlacerConfig {
     bool combine_per_axis = false;        // combine = "per_axis": COMBINE's three norms as sum(x terms) + sum(y terms), not sum(x + y)
     // #45 partial top (Mark, 2026-11-05): the device has no field solve yet, so its golden runs without one. Meow.
     bool field_off = false;               // field = "off": deposit (overflow) as usual, but the field stays 0, so no density force
+    // #45 (Mark, 2026-11-06, model first): a fixed-point hpwl_gradient_CU to free its float DSPs (wa_fixed.cpp). Meow.
+    bool wa_fixed = false;                // wa_arith = "fixed": the WA gradient and the stream HPWL in fixed point
+    bool wa_fixed_compare = false;        // wa_arith = "compare": float path as usual, the fixed model beside it (wa_fixed_compare.csv)
     bool uses_record_stream() const { return wa_sums_tree || grad_merge_stream || hpwl_fixed; }
 };
 // Exits with a message on a missing required key or a config outside sw_flat's scope (D6). Meow.
@@ -218,6 +221,10 @@ struct Placer {
     void merge_borrowed_gradients();  // grad_merge = "stream": borrowed gradients += into their owners
     float stream_wirelength(bool at_probe) const;
     void stream_hpwl_fixed(bool at_probe, int64_t totals[2]) const;   // per axis, hpwl_to_fixed units
+    // wa_fixed.cpp
+    void compute_fixed_gradient(std::vector<Gradient>& out);           // wa_arith = "fixed": every chunk slot of out
+    void stream_hpwl_fixed_point(bool at_probe, int64_t totals[2]) const;
+    void compare_fixed_gradient();                                     // wa_arith = "compare"
     // density.cpp
     void deposit_fixed_base();
     void deposit_float(std::vector<std::vector<float>>& density);         // compute_electric_fields' deposit -> rho

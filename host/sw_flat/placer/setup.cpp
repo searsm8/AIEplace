@@ -113,6 +113,12 @@ PlacerConfig read_placer_config(const std::string& path)
     c.field_off = pick("field", "solve", "off");
     c.force_separable = pick("force_sum", "bins", "separable");
     c.combine_per_axis = pick("combine", "joint", "per_axis");
+    const std::string wa_arith = cfg["sw_flat"]["wa_arith"].value_or(std::string("float"));
+    if (wa_arith != "float" && wa_arith != "fixed" && wa_arith != "compare") fail("[sw_flat] wa_arith must be float, fixed or compare");
+    c.wa_fixed = wa_arith == "fixed";
+    c.wa_fixed_compare = wa_arith == "compare";
+    if ((c.wa_fixed || c.wa_fixed_compare) && !(c.wa_sums_tree && c.grad_merge_stream && c.wa_exp_lut))
+        fail("[sw_flat] wa_arith = fixed/compare models the CU: it needs wa_sums = tree, grad_merge = stream, wa_exp = lut");
     // The stream carries nets of 2..96 pins (the packer's IGNORE_NET_DEGREE): another mask would
     // compare two net sets, not two arithmetics. Meow.
     if (c.uses_record_stream() && c.ignore_net_degree != packer::IGNORE_NET_DEGREE)

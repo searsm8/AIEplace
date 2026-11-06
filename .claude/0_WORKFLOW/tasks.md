@@ -789,6 +789,15 @@ undecided until one `mgc_fft_a` device iteration is timed. Log `.claude/2_ARTIFA
 two launches (`pl/synth/top/cosim/`); **Vivado OOC synth (11-06, `ccf97e0`): 3.203 ns post-synth (250 MHz card clock = 4 ns),
 344 K LUT (38 %), 1,236 DSP, 256 URAM**, worst path inside hpwl (`wa_gradient` -> `grad_URAM` enable). **Next:** an XRT host loop and the card -> [[HANDOFF_45_partial_top_20261105.md]].
 
+**Fixed-point WA gradient (2026-11-06, Mark: "model first"; NOT a registered divergence yet):** 825 of the
+CU's 826 DSP are float add/sub/mul. Fixed point from the gather through the scatter would free ~490-570, enough
+for force gather's ~450 gap. The sw_flat model `[sw_flat] wa_arith = "fixed" | "compare"`
+(`host/sw_flat/placer/wa_fixed.cpp`) lands within noise on 4/5 designs; on mms/adaptec1 both it and the float
+golden are outside the band, fixed the closer of the two. At 26 value bits its gradient error is below float's
+(24 bits: 2-3x float's). Flag off: check-placer and check-record-stream still pass. **Next:** bigblue4 drift;
+size the combiner's reciprocal and multiplies; then your call on registering it.
+-> [[REPORT_45_hpwl_fixed_point_20261106.md]]
+
 **System-overview deck brief (2026-11-04):** 12 slides for Claude Design, covering host / PL / AIE, the per-iteration call sequence, slot order, CU status, the AIE FFT, the verification chain and the DSP/DDR budget. Its numbers are as of 11-04, so re-check slides 9-12 before presenting. -> [[EXPLAINER_45_system_overview_deck_20261104.md]]
 
 **Update DDR traffic (2026-11-02):** three reductions BUILT into `iteration_update_CU`: 31 -> 21 streams, bigblue4 627 -> 425 MB per iteration, 27 -> 23 ports, 408 -> 400 DSP, 446 -> 420 K LUT; bit-exact 5/5 incl. bigblue4 (`check-iteration-update`), `check-update-traffic` 44/44. **Next:** the 7-port plan: ⚠️ the CU has NO 512-bit bursts today (every slot access single-beat), so reads and writes must become bursting processes; 7-port prototype (`pl/synth/update_ports/`) passes RTL co-sim in both calls at 2.21 cycles per beat, HLS clock 1.825 ns with inferred bursts, stand-in math; Vivado synth 3.596 ns (fits 250 MHz, unrouted), 31.4 K LUT, 95 BRAM tiles the HLS estimate missed; CU now bursts all sequential reads and writes and passes RTL co-sim bit for bit (both `DEPENDENCE ring_BRAM inter false` pragmas were wrong in RTL; a TB copy-back artifact had hidden COMBINE's); 3 CUs still 37 of 30 ports -> [[PLAN_45_update_ports_20261102.md]]. Also run `ddr_bandwidth` on vck. **Open:** `precond_enabled = false` on the CU untested; STEP during initialization not on the device. -> [[REPORT_45_update_traffic_20261102.md]]

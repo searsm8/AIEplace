@@ -55,7 +55,7 @@ COMMON_OBJS = $(addprefix $(BUILD)/, $(COMMON_SRCS:.cpp=.o))
 vpath %.cpp . test model $(COMMON)/src placer $(REPO)/host/src/sw_only/src
 
 # DCT.cpp is sw_only's own transform, linked rather than copied: the field must round the same. Meow.
-PLACER_SRCS = placer.cpp setup.cpp wirelength.cpp record_stream.cpp density.cpp step.cpp schedule.cpp main.cpp DCT.cpp
+PLACER_SRCS = placer.cpp setup.cpp wirelength.cpp record_stream.cpp wa_fixed.cpp density.cpp step.cpp schedule.cpp main.cpp DCT.cpp
 PLACER_OBJS = $(addprefix $(BUILD)/, $(PLACER_SRCS:.cpp=.o))
 PLACER_LIB  = $(filter-out $(BUILD)/main.o, $(PLACER_OBJS))
 

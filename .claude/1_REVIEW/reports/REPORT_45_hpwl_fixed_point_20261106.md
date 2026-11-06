@@ -13,6 +13,14 @@ today's golden. The way out is the one #48 used: put the same fixed point into s
 bit-exact against the new golden. That makes it a deliberate divergence from XPlace's float maths, which
 needs your authorization and an accuracy check against the float run (below).
 
+**Update, same day (Mark: "model first"): the sw_flat model is built and holds up** (section 5). A
+fixed-point WA gradient (`[sw_flat] wa_arith = "fixed"`, `host/sw_flat/placer/wa_fixed.cpp`) lands **inside
+run-to-run noise on 4 of 5 designs**. On the fifth (mms/adaptec1), neither it nor today's float golden lands
+inside the noise band, and the fixed model is the closer of the two. Its per-slot gradient error against a
+double reference is 2-3x float's at 24 value bits, and **below float's at 26** (2.0e-5 vs 3.1e-5 on fft_a). One
+correction to section 2: ISPD-2015 positions are in **DBU**, not sites (superblue11_a spans 3.5 M), so the
+position format is now sized per design, as #48 does.
+
 ## 1. Inventory: every arithmetic op per beat (16 lanes)
 
 Source: `pl/synth/hpwl_gradient_CU/synth_400H_prj/sol1/syn/report/csynth.rpt` (build H flow: HLS at 400 MHz,
@@ -62,7 +70,7 @@ is clipped at 12γ by the table. So:
 
 | quantity | range | format | bits |
 |---|---|---|---|
-| pin position, d±, bbox | 0..35 K sites | Q16.8 signed | 25 |
+| pin position, d±, bbox | 0..35 K sites (**corrected in section 5:** ISPD-2015 is in DBU, up to 3.5 M; fraction bits are now set per design so a position fits 27 signed bits) | Q16.8 signed | 25 |
 | a± (exp), frac, 1−frac | [0, 1] | UQ0.24 | 24 |
 | B± = Σa (≤ 96 pins, max term 1) | [1, 96] | UQ7.24 | 31 |
 | C± = Σa·x | ≤ 96 · 35 K ≈ 3.4 M | Q22.24 signed | 47-48 |
@@ -157,6 +165,79 @@ check above, the same path #48 took for bin_density_CU. Suggested order if you a
 (1) the sw_flat fixed model and the gradient/trajectory check, which settles accuracy before any HLS;
 (2) the combiner's fixed design (the unsized piece); (3) the CU. The 64-DSP lerp change is independent and
 cheap, if a small top-up is all that's needed first.
+
+## 5. The sw_flat model and its accuracy (2026-11-06, Mark: "model first")
+
+**What was built.** `[sw_flat] wa_arith = "fixed" | "compare"` in `host/sw_flat/placer/wa_fixed.cpp`
+(needs `wa_sums = tree`, `grad_merge = stream`, `wa_exp = lut`). It uses integers throughout and every shift
+floors (ap_fixed's default), so every sum is exact and order-free:
+
+| quantity | format |
+|---|---|
+| pin position x = floor(node) + floor(offset) | Q.P, P = 26 − ⌈log2(2·die)⌉, at most 24: adaptec1 11, fft_a 5, superblue11_a 3 |
+| exp index t = d · inv_lut_step | Q.16, the scalar as a 24-bit mantissa plus a shift (γ off by at most 2⁻²⁴) |
+| a = table lerp lo − Δ·frac | Q.24, table round(exp(−0.05 i)·2²⁴) |
+| B = Σa, C = Σ(a·x) >> P | Q.24, exact |
+| r = 2⁴⁸ / B, wa = C·r >> 24 | Q.24, one reciprocal and one multiply per net and sign |
+| g = w(1 + u), w = a·r, u = (x − wa)/γ | Q.24; eq. 4 rearranged, with no cancelling terms |
+| node gradient | Q.24, an exact sum of its lanes, then the macro fold, then one float |
+| HPWL | (hi − lo) << (24 − P), int64 (`hpwl = fixed`'s units) |
+
+`compare` runs the float path as usual. At the same positions it also runs the fixed model and a
+double-precision reference (the same exp table, every other step in double), and writes both errors per
+iteration to `wa_fixed_compare.csv`.
+
+**Gates, flag off:** `make check-placer` is bit-identical to sw_only (2/2), and `make check-record-stream`
+holds the CU bit-exact against sw_flat (6/6, bigblue4 included).
+
+**Gradient error vs the double reference.** Per-slot rel_rms, worse axis, over every iteration of the run
+(`compare` variant):
+
+| design | P | float median / max | fixed (24 bits) median / max |
+|---|---|---|---|
+| ispd2005/adaptec1 | 11 | 2.05e-5 / 7.32e-5 | 6.24e-5 / 1.76e-4 |
+| mms/adaptec1 | 11 | 1.11e-5 / 7.39e-5 | 2.83e-5 / 3.08e-4 |
+| ispd2015/mgc_fft_a | 5 | 3.08e-5 / 1.31e-4 | 6.18e-5 / 3.00e-4 |
+| ispd2015/mgc_pci_bridge32_b | 5 | 2.40e-5 / 1.93e-4 | 4.73e-5 / 4.34e-4 |
+| ispd2015/mgc_superblue11_a | 3 | 1.91e-5 / 1.17e-4 | 4.78e-5 / 2.52e-4 |
+
+The cancellation argument in section 3 did not make fixed point the more accurate one at 24 bits. **The limit
+is the value width**, not the positions or the exp index. On fft_a (P = 5):
+
+| value bits / index bits | fixed median / max |
+|---|---|
+| 24 / 16 | 6.18e-5 / 3.00e-4 |
+| 24 / 20 | 6.18e-5 / 2.98e-4 |
+| 26 / 16 | 1.99e-5 / 9.31e-5 (below float's 3.08e-5) |
+| 28 / 16 | 1.37e-5 / 5.95e-5 |
+
+So the hardware should use **26 value bits**: a then still fits 27 bits, one DSP58 input. The model's
+committed default stays at 24, the width the trajectory runs below used.
+
+**Trajectory.** From `host/sw_flat/test/sum_order_drift.py` on the D6 configs, 8 jobs × 1 thread. Each entry
+is the final masked HPWL vs base, judged against the six init_gamma ±2-ULP noise runs. `+axis` is today's
+step-6 golden; `+wafix` is that golden with `wa_arith = fixed`. Full table:
+`.claude/2_ARTIFACTS/hpwl_fixed_point_20261106/drift_5.md`.
+
+| design | noise band | float golden (+axis) | fixed (+wafix) | overflow exact, fixed |
+|---|---|---|---|---|
+| ispd2015/mgc_fft_a | −0.451..+0.038% | −0.441% in | +0.036% in | −0.79% |
+| ispd2015/mgc_pci_bridge32_b | −0.312..+1.760% | +0.432% in | +0.467% in | −2.01% |
+| ispd2005/adaptec1 | −0.026..+0.023% | +0.015% in | −0.004% in | +1.95% |
+| mms/adaptec1 | −0.024..+0.011% | +0.174% **out** | −0.053% **out** | −0.55% |
+| ispd2015/mgc_superblue11_a | −0.231..+0.000% | −0.136% in | −0.101% in | −0.06% |
+
+All five converge, within ±2 iterations of the float runs. On mms/adaptec1 neither the float golden nor the
+fixed model lands in base's band; fixed is the closer of the two. **At trajectory level the fixed model cannot
+be told apart from float.** Not run: bigblue4 (~25 min a run, 10 runs) and XPlace's legal-vs-legal on the suite.
+
+**What this settles, and what it does not.** Accuracy is not a reason against fixed point: at 26 bits it is
+more accurate than the float CU it would replace. Still open:
+1. bigblue4 and the legal-vs-legal number, before it lands as a registered divergence;
+2. the combiner's hardware, which decides how much of section 2's 0-80 DSP for the combiner is real: its
+   per-net reciprocal r = 2⁴⁸/B (16 per beat; today's 16 fabric fdiv become integer dividers) and its wide
+   multiplies;
+3. the CU itself, and its bit-exact check against this model.
 
 Not done here: Vivado per-op numbers (no local license; build server not reached); the combiner sizing;
 any accuracy measurement. Meow.

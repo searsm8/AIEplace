@@ -373,6 +373,7 @@ float Placer::stream_wirelength(bool at_probe) const
 
 void Placer::stream_hpwl_fixed(bool at_probe, int64_t totals[2]) const
 {
+    if (cfg.wa_fixed) { stream_hpwl_fixed_point(at_probe, totals); return; }
     int64_t total_x = 0, total_y = 0;
     #pragma omp parallel for schedule(static) reduction(+ : total_x, total_y)
     for (size_t n = 0; n < stream.nets.size(); n++) {

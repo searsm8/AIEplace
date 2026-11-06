@@ -17,6 +17,7 @@ Per design, from the D6 config (d6_config.py), runs:
     pl+Bprime+fixed+mul   that, with bin indices by multiply by 1/bin (#48, 2026-10-27): step 6's golden
     pl+Bprime+fixed+mul+sep   that, with density_force_CU's separable force sum (#48, 2026-11-06)
     pl+Bprime+fixed+mul+sep+axis   that, with COMBINE's norms summed per axis (#48, 2026-11-06)
+    ...+wafix / ...+wacmp           that, with hpwl_gradient_CU in fixed point / float with the fixed model's error logged (#45)
 and prints, vs base: the first trace row that differs, iterations, and the final masked HPWL, exact
 HPWL and exact overflow as relative differences. Runs in build/sum_order_drift/. This is a
 measurement, not a pass/fail test: the verdict is read against the noise rows. Meow.
@@ -56,6 +57,10 @@ VARIANTS["pl+Bprime+fixed"] = {**VARIANTS["pl+Bprime"], "deposit": "fixed"}
 VARIANTS["pl+Bprime+fixed+mul"] = {**VARIANTS["pl+Bprime+fixed"], "bin_index": "multiply"}
 VARIANTS["pl+Bprime+fixed+mul+sep"] = {**VARIANTS["pl+Bprime+fixed+mul"], "force_sum": "separable"}
 VARIANTS["pl+Bprime+fixed+mul+sep+axis"] = {**VARIANTS["pl+Bprime+fixed+mul+sep"], "combine": "per_axis"}
+# #45 (Mark, 2026-11-06, model first): hpwl_gradient_CU in fixed point (wa_fixed.cpp); +wacmp keeps the float
+# path and writes the fixed model's per-iteration gradient error beside it (wa_fixed_compare.csv). Meow.
+VARIANTS["pl+Bprime+fixed+mul+sep+axis+wafix"] = {**VARIANTS["pl+Bprime+fixed+mul+sep+axis"], "wa_arith": "fixed"}
+VARIANTS["pl+Bprime+fixed+mul+sep+axis+wacmp"] = {**VARIANTS["pl+Bprime+fixed+mul+sep+axis"], "wa_arith": "compare"}
 
 
 def variant_config(base_text, spec):
@@ -66,7 +71,7 @@ def variant_config(base_text, spec):
     lines = []
     if "slot_order" in spec:
         lines.append("slot_order = [" + ", ".join(f'"{f}"' for f in spec["slot_order"]) + "]")
-    for key in ("wa_exp", "overflow_map", "fixed_base", "wa_sums", "grad_merge", "hpwl", "deposit", "bin_index", "force_sum", "combine"):
+    for key in ("wa_exp", "overflow_map", "fixed_base", "wa_sums", "grad_merge", "hpwl", "deposit", "bin_index", "force_sum", "combine", "wa_arith"):
         if key in spec:
             lines.append(f'{key} = "{spec[key]}"')
     if lines:
