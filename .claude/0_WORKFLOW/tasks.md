@@ -792,10 +792,12 @@ two launches (`pl/synth/top/cosim/`); **Vivado OOC synth (11-06, `ccf97e0`): 3.2
 **Fixed-point WA gradient (2026-11-06, Mark: "model first"; NOT a registered divergence yet):** 825 of the
 CU's 826 DSP are float add/sub/mul. Fixed point from the gather through the scatter would free ~490-570, enough
 for force gather's ~450 gap. The sw_flat model `[sw_flat] wa_arith = "fixed" | "compare"`
-(`host/sw_flat/placer/wa_fixed.cpp`) lands within noise on 4/5 designs; on mms/adaptec1 both it and the float
-golden are outside the band, fixed the closer of the two. At 26 value bits its gradient error is below float's
-(24 bits: 2-3x float's). Flag off: check-placer and check-record-stream still pass. **Next:** bigblue4 drift;
-size the combiner's reciprocal and multiplies; then your call on registering it.
+(`host/sw_flat/placer/wa_fixed.cpp`) lands within noise on 5/6 designs, bigblue4 included (+0.006%, band
+−0.010..+0.007%); on mms/adaptec1 both it and the float golden are outside the band, fixed the closer of the
+two. At 26 value bits its gradient error is below float's (24 bits: 2-3x float's), but a 26-bit a does not fit
+the DSP58's 24-bit port, so a·x needs a truncation choice. Flag off: check-placer and check-record-stream still
+pass. **Next:** size the combiner's reciprocal and multiplies (and the a·x width); legal-vs-legal vs XPlace; then
+your call on registering it.
 -> [[REPORT_45_hpwl_fixed_point_20261106.md]]
 
 **System-overview deck brief (2026-11-04):** 12 slides for Claude Design, covering host / PL / AIE, the per-iteration call sequence, slot order, CU status, the AIE FFT, the verification chain and the DSP/DDR budget. Its numbers are as of 11-04, so re-check slides 9-12 before presenting. -> [[EXPLAINER_45_system_overview_deck_20261104.md]]

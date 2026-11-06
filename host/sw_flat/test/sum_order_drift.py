@@ -79,11 +79,16 @@ def variant_config(base_text, spec):
     return text
 
 
-def run(design, name, base_text, threads):
+def run(design, name, base_text, threads, reuse=False):
     out = WORK / design.replace("/", "_") / name
     out.mkdir(parents=True, exist_ok=True)
     config = out / "config.toml"
-    config.write_text(variant_config(base_text, VARIANTS[name]))
+    text = variant_config(base_text, VARIANTS[name])
+    # --reuse: a run whose config is byte-identical and finished stands; the placer is deterministic,
+    # but only if its default path is unchanged since (check-placer). Meow.
+    if reuse and (out / "final.txt").exists() and config.exists() and config.read_text() == text:
+        return out
+    config.write_text(text)
     env = dict(os.environ, OMP_NUM_THREADS=str(threads))
     subprocess.run([str(PLACE), str(config), str(out)], check=True, env=env, stdout=subprocess.DEVNULL)
     return out
@@ -111,6 +116,7 @@ def main():
     parser.add_argument("--jobs", type=int, default=3)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--variants", nargs="+", help="run only these (base and the noise rows always run)")
+    parser.add_argument("--reuse", action="store_true", help="keep finished runs whose config.toml is unchanged")
     args = parser.parse_args()
 
     if args.variants:
@@ -128,7 +134,7 @@ def main():
             subprocess.run(["python3", str(HERE / "d6_config.py"), design, str(d6.parent / "sw_only"), str(d6)], check=True)
             base_text = d6.read_text().replace("dump_schedule_trace = false", "dump_schedule_trace = true")
             for name in VARIANTS:
-                tasks[(design, name)] = pool.submit(run, design, name, base_text, args.threads)
+                tasks[(design, name)] = pool.submit(run, design, name, base_text, args.threads, args.reuse)
 
     # "in noise": the HPWL change lies within [min, max] of the noise runs' changes, base's own 0
     # included -- base is one sample of the same noise (bigblue4's six all fell below it). Meow.

@@ -15,8 +15,8 @@ needs your authorization and an accuracy check against the float run (below).
 
 **Update, same day (Mark: "model first"): the sw_flat model is built and holds up** (section 5). A
 fixed-point WA gradient (`[sw_flat] wa_arith = "fixed"`, `host/sw_flat/placer/wa_fixed.cpp`) lands **inside
-run-to-run noise on 4 of 5 designs**. On the fifth (mms/adaptec1), neither it nor today's float golden lands
-inside the noise band, and the fixed model is the closer of the two. Its per-slot gradient error against a
+run-to-run noise on 5 of 6 designs**, bigblue4 included. On the sixth (mms/adaptec1), neither it nor today's
+float golden lands inside the noise band, and the fixed model is the closer of the two. Its per-slot gradient error against a
 double reference is 2-3x float's at 24 value bits, and **below float's at 26** (2.0e-5 vs 3.1e-5 on fft_a). One
 correction to section 2: ISPD-2015 positions are in **DBU**, not sites (superblue11_a spans 3.5 M), so the
 position format is now sized per design, as #48 does.
@@ -200,6 +200,7 @@ holds the CU bit-exact against sw_flat (6/6, bigblue4 included).
 | ispd2015/mgc_fft_a | 5 | 3.08e-5 / 1.31e-4 | 6.18e-5 / 3.00e-4 |
 | ispd2015/mgc_pci_bridge32_b | 5 | 2.40e-5 / 1.93e-4 | 4.73e-5 / 4.34e-4 |
 | ispd2015/mgc_superblue11_a | 3 | 1.91e-5 / 1.17e-4 | 4.78e-5 / 2.52e-4 |
+| ispd2005/bigblue4 | 10 | 1.41e-5 / 1.05e-4 | 4.94e-5 / 2.10e-4 |
 
 The cancellation argument in section 3 did not make fixed point the more accurate one at 24 bits. **The limit
 is the value width**, not the positions or the exp index. On fft_a (P = 5):
@@ -211,13 +212,20 @@ is the value width**, not the positions or the exp index. On fft_a (P = 5):
 | 26 / 16 | 1.99e-5 / 9.31e-5 (below float's 3.08e-5) |
 | 28 / 16 | 1.37e-5 / 5.95e-5 |
 
-So the hardware should use **26 value bits**: a then still fits 27 bits, one DSP58 input. The model's
-committed default stays at 24, the width the trajectory runs below used.
+So the sums should carry **26 value bits**. ~~a then still fits 27 bits, one DSP58 input.~~ **Corrected
+2026-11-06:** a DSP58 multiplies 27 signed bits by 24 signed bits (the probe: 25×24 is 1 DSP, 25×31 is 2).
+At 26 fraction bits a needs 27 bits unsigned, 28 signed (a = 1.0 exactly at the extreme pin). The position
+already takes the 27-bit port in a·x, so a full-width a would make that product 2 DSP. The ways out, still to
+be measured: truncate a to 24 bits at the multiply only and keep 26 bits in B; or clamp a = 1.0 to 1 − 2⁻²⁶
+and put a on the 27-bit port with x truncated to 24 bits. Which one holds the accuracy belongs to the combiner
+sizing (open item 2). The model's committed default stays at 24, the width the trajectory runs below used.
 
 **Trajectory.** From `host/sw_flat/test/sum_order_drift.py` on the D6 configs, 8 jobs × 1 thread. Each entry
 is the final masked HPWL vs base, judged against the six init_gamma ±2-ULP noise runs. `+axis` is today's
 step-6 golden; `+wafix` is that golden with `wa_arith = fixed`. Full table:
-`.claude/2_ARTIFACTS/hpwl_fixed_point_20261106/drift_5.md`.
+`.claude/2_ARTIFACTS/hpwl_fixed_point_20261106/drift_5.md`, and `drift_bigblue4.md` (run with `--reuse`:
+base and the six noise runs are the 2026-10-27 ones, unchanged config; float golden, fixed and compare
+3 jobs × 2 threads).
 
 | design | noise band | float golden (+axis) | fixed (+wafix) | overflow exact, fixed |
 |---|---|---|---|---|
@@ -226,14 +234,17 @@ step-6 golden; `+wafix` is that golden with `wa_arith = fixed`. Full table:
 | ispd2005/adaptec1 | −0.026..+0.023% | +0.015% in | −0.004% in | +1.95% |
 | mms/adaptec1 | −0.024..+0.011% | +0.174% **out** | −0.053% **out** | −0.55% |
 | ispd2015/mgc_superblue11_a | −0.231..+0.000% | −0.136% in | −0.101% in | −0.06% |
+| ispd2005/bigblue4 | −0.010..+0.007% | +0.002% in | +0.006% in | −1.04% |
 
-All five converge, within ±2 iterations of the float runs. On mms/adaptec1 neither the float golden nor the
-fixed model lands in base's band; fixed is the closer of the two. **At trajectory level the fixed model cannot
-be told apart from float.** Not run: bigblue4 (~25 min a run, 10 runs) and XPlace's legal-vs-legal on the suite.
+All six converge, within ±2 iterations of the float runs (bigblue4: 758 float, 757 fixed). On mms/adaptec1
+neither the float golden nor the fixed model lands in base's band; fixed is the closer of the two. **At
+trajectory level the fixed model cannot be told apart from float.** The fixed run is slower on the CPU
+(bigblue4 1,246 s vs 912 s); that is the model's int128 arithmetic, not anything the device pays. Not run:
+XPlace's legal-vs-legal on the suite.
 
 **What this settles, and what it does not.** Accuracy is not a reason against fixed point: at 26 bits it is
 more accurate than the float CU it would replace. Still open:
-1. bigblue4 and the legal-vs-legal number, before it lands as a registered divergence;
+1. the legal-vs-legal number on the suite, before it lands as a registered divergence (bigblue4 is done);
 2. the combiner's hardware, which decides how much of section 2's 0-80 DSP for the combiner is real: its
    per-net reciprocal r = 2⁴⁸/B (16 per beat; today's 16 fabric fdiv become integer dividers) and its wide
    multiplies;
