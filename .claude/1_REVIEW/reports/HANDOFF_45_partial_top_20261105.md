@@ -2,7 +2,7 @@
 
 **State:** `pl/src/top.cpp` is written, **bit-exact against sw_flat in g++** on 5 designs over 4 launches, and passes
 **C-synthesis**: 24 m_axi bundles, one instance of each CU, 1,238 DSP, and **passes RTL co-sim bit for bit** over two
-launches. **Vivado OOC synth 2026-11-06: 3.203 ns post-synth, 344 K LUT, 1,236 DSP, 256 URAM. Not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
+launches. **Vivado OOC synth 2026-11-06: 3.203 ns post-synth, 344 K LUT, 1,236 DSP, 256 URAM. Routed at 250 MHz 2026-11-07: WNS −0.561 ns, 35 K endpoints, congestion-limited. Not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
 the placements are not meant to be correct, and sw_flat with the field solve turned off is the golden.
 
 ## The design
@@ -81,8 +81,34 @@ there is nothing for lambda to weigh, so the run is wirelength only. Off by defa
   Vivado's LUT is about half csynth's 661 K estimate. URAM is 256, not csynth's 64: the gradient slot array maps
   to 4× the URAM HLS counted. Most of the RAMB18 sits in the 24 m_axi adapters.
 
+- **Routed link, 250 MHz: does NOT close** (2026-11-07, `4440bf9` = `ccf97e0`'s sources + `pl/synth/top/no_bufg.tcl`;
+  `/pub/scratch/msears/top_link_4440bf9`, script `.claude/2_ARTIFACTS/scratch_45/link_top_20261106.sh`, 7 h 13 m).
+  **WNS −0.561 ns, TNS −7,700 ns, 35,403 of 1.42 M kernel endpoints fail**; hold clean. HLS at 400 MHz, no NoC QoS
+  overlay (its bundles are hpwl's). Kernel routed: 307 K LUT (35 %), 488 K FF (28 %), 490 BRAM (52 %), 256 URAM (55 %).
+  **The limit is routing congestion, not area:** placer "highly congested", router global congestion level 6 and timing
+  congestion 7, "congestion is preventing the router from routing all nets ... prioritize ... over timing". Failing paths
+  are 85–97 % wire with 0–4 logic levels.
+  Classifier (`build:~/timing_tools`, `top4440.csv`) by destination: hpwl_gradient_CU 12,465 (35 %), combine_pass 9,153,
+  step_pass 7,185, **`ring_BRAM` 4,162** (top level, the slot ring both update passes share), m_axi FIFOs ~570. Largest
+  groups:
+
+| endpoints | WNS | source → destination | reading |
+|---:|---:|---|---|
+| 1,230 + 1,197 + 619 + 331 | −0.56 | top FSM / `step` / combine `owned_g_filler` / step `send_beats` → `ring_BRAM` | the ring sits outside both passes, so its ports mux STEP and COMBINE, routed across both |
+| ~2,500 | −0.56 | m_axi `full_n` → step `table_BRAM_die_{lo,hi}_{x,y}` | a write buffer's backpressure fans out to every LUTRAM write enable of STEP's die tables |
+| 689 | −0.56 | hpwl `wa_gradient` FP-op CE replica → FP pipe | a pipeline enable's fanout (0 logic levels) |
+| 8,015 (by source) | | `dout_vld` | FIFO valid fanout |
+
+  For reference: the standalone hpwl CU failed at −0.38 to −0.73 ns / ~11 K endpoints before builds H/I closed it, and
+  **`iteration_update_CU` has never been routed alone** (Vivado OOC only, 2.774 ns), so the update CU's share above
+  cannot yet be split into "the CU" vs "packing it next to hpwl".
+
 ## Work left, in order
-1. ~~Vivado OOC synthesis~~ done 2026-11-06, above. A routed check (WNS at 250 MHz) comes with the first `v++ -l`.
+1. ~~Vivado OOC synthesis~~ done 2026-11-06. ~~Routed link~~ fails at 250 MHz, above. Close timing: next step is Mark's
+   pick among (a) route `iteration_update_CU` alone at 250 MHz to split CU from integration, (b) relink the top at
+   230 MHz (hpwl's fallback), (c) code fixes for the three groups above (ring inside the update CU's one pass instance /
+   registered ring ports; register `full_n` before the die tables; replicate enables). Build noise is ~0.35 ns, so
+   one build per variant cannot rank small changes.
 2. An XRT host loop (`device_loop.hpp`'s skeleton) and a card run against `check-top`'s trajectory.
 3. **Disk:** WSL has ~2.3 GB free. Many stale `*_prj` folders under `pl/synth/` (untracked, earlier sweeps) hold the room;
    they are not this task's to delete.
