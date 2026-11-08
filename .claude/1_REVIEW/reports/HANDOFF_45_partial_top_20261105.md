@@ -2,7 +2,7 @@
 
 **State:** `pl/src/top.cpp` is written, **bit-exact against sw_flat in g++** on 5 designs over 4 launches, and passes
 **C-synthesis**: 24 m_axi bundles, one instance of each CU, 1,238 DSP, and **passes RTL co-sim bit for bit** over two
-launches. **Vivado OOC synth 2026-11-06: 3.203 ns post-synth, 344 K LUT, 1,236 DSP, 256 URAM. Routed at 250 MHz 2026-11-07: WNS −0.561 ns, 35 K endpoints, congestion-limited. Not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
+launches. **Vivado OOC synth 2026-11-06: 3.203 ns post-synth, 344 K LUT, 1,236 DSP, 256 URAM. Routed at 250 MHz 2026-11-07: WNS −0.561 ns, 35 K endpoints, congestion-limited; the update CU alone closes (+0.021 ns). Not on the card.** Mark's call (2026-11-05): build the top now with only these two CUs, since the field solve waits on Geert;
 the placements are not meant to be correct, and sw_flat with the field solve turned off is the golden.
 
 ## The design
@@ -101,11 +101,19 @@ there is nothing for lambda to weigh, so the run is wirelength only. Off by defa
 
   For reference: the standalone hpwl CU failed at −0.38 to −0.73 ns / ~11 K endpoints before builds H/I closed it, and
   **`iteration_update_CU` has never been routed alone** (Vivado OOC only, 2.774 ns), so the update CU's share above
-  cannot yet be split into "the CU" vs "packing it next to hpwl".
+  cannot yet be split into "the CU" vs "packing it next to hpwl". *(Answered 2026-11-08, next bullet.)*
+- **`iteration_update_CU` routed alone, 250 MHz: CLOSES** (2026-11-08, same CU source `4440bf9`, same flow;
+  `/pub/scratch/msears/update_link_4440bf9`, script `.claude/2_ARTIFACTS/scratch_45/link_update_cu_20261108.sh`,
+  3 h 29 m). **WNS +0.021 ns, 0 failing endpoints, hold +0.010 ns.** Kernel: 164 K LUT (19 %), 267 K FF, 297 BRAM, 0 URAM.
+  But it is already congested on its own at 19 % LUT: router global congestion level 5, timing congestion 6, and the same
+  "congestion is preventing the router ... over timing" warning as the top. **So both CUs close alone and the top fails
+  from packing them together**: the update CU brings the congestion, and hpwl next to it tips it over. Fixes worth trying
+  target the update CU's wiring (the shared top-level `ring_BRAM`, `full_n` fanout into the die tables, FIFO valid
+  fanout), not hpwl.
 
 ## Work left, in order
-1. ~~Vivado OOC synthesis~~ done 2026-11-06. ~~Routed link~~ fails at 250 MHz, above. Close timing: next step is Mark's
-   pick among (a) route `iteration_update_CU` alone at 250 MHz to split CU from integration, (b) relink the top at
+1. ~~Vivado OOC synthesis~~ done 2026-11-06. ~~Routed link~~ fails at 250 MHz, above. Close timing: (a) ~~route `iteration_update_CU`
+   alone~~ done 2026-11-08: closes (+0.021 ns) but congested. Next is Mark's pick of (b) relink the top at
    230 MHz (hpwl's fallback), (c) code fixes for the three groups above (ring inside the update CU's one pass instance /
    registered ring ports; register `full_n` before the die tables; replicate enables). Build noise is ~0.35 ns, so
    one build per variant cannot rank small changes.

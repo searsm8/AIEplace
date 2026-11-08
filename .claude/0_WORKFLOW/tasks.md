@@ -788,7 +788,8 @@ undecided until one `mgc_fft_a` device iteration is timed. Log `.claude/2_ARTIFA
 5/5 designs over 4 launches (`make check-top`); csynth 24 ports, 1,238 DSP, est. 347.7 MHz; **RTL co-sim PASS** bit for bit over
 two launches (`pl/synth/top/cosim/`); **Vivado OOC synth (11-06, `ccf97e0`): 3.203 ns post-synth (250 MHz card clock = 4 ns),
 344 K LUT (38 %), 1,236 DSP, 256 URAM**, worst path inside hpwl (`wa_gradient` -> `grad_URAM` enable). **Routed at 250 MHz (11-07, `4440bf9`): does NOT close, WNS -0.561 ns, 35 K endpoints, congestion-limited** (35 % LUT; hpwl 35 % of
-endpoints, the shared `ring_BRAM` + STEP die tables the rest). **Next:** Mark picks: route the update CU alone / 230 MHz / code fixes; then XRT host loop and card -> [[HANDOFF_45_partial_top_20261105.md]].
+endpoints, the shared `ring_BRAM` + STEP die tables the rest). **Update CU routed alone (11-08): closes, WNS +0.021 ns, but congested at 19 % LUT (level 5/6)**, so the top fails from
+packing. **Next:** Mark picks: 230 MHz / update-CU wiring fixes (ring_BRAM, full_n, FIFO valid); then XRT host loop and card -> [[HANDOFF_45_partial_top_20261105.md]].
 
 **Fixed-point WA gradient (2026-11-06, Mark: "model first"; NOT a registered divergence yet):** 825 of the
 CU's 826 DSP are float add/sub/mul. Fixed point from the gather through the scatter would free ~490-570, enough
