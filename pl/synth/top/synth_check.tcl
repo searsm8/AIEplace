@@ -1,4 +1,4 @@
-# C-synthesis check for the partial top (pl/src/top.cpp: hpwl_gradient_CU + iteration_update_CU): one instance of
+# C-synthesis check for the partial top (pl/src/top.cpp: hpwl_gradient_CU + update_step_CU + update_combine_CU): one instance of
 # each CU, the m_axi bundle count and the DSP total. IMPL=1 adds Vivado out-of-context synthesis (real LUT/FF/BRAM
 # and the post-synth period). Sources are found relative to this script, so it runs from any scratch folder:
 #   vitis_hls -f <repo>/pl/synth/top/synth_check.tcl   (source Vitis 2022.2 settings64.sh first)

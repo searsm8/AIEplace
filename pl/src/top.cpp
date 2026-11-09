@@ -1,10 +1,11 @@
-// top.cpp -- the unified kernel, partial (#45, Mark 2026-11-05): hpwl_gradient_CU and iteration_update_CU, no
-// density path yet. One launch is one iteration's device work, in phases:
+// top.cpp -- the unified kernel, partial (#45, Mark 2026-11-05): hpwl_gradient_CU, update_step_CU and
+// update_combine_CU (split from iteration_update_CU 2026-11-09), no density path yet. One launch is one
+// iteration's device work, in phases:
 //
-//   PHASE_STEP     iteration_update_CU STEP: k -> k+1 into the next buffers, borrowed copies sent
+//   PHASE_STEP     update_step_CU: k -> k+1 into the next buffers, borrowed copies sent
 //   PHASE_HPWL_X   hpwl_gradient_CU, x: next probe positions -> next gradient (WL only), HPWL
 //   PHASE_HPWL_Y   the same, y
-//   PHASE_COMBINE_X  iteration_update_CU COMBINE, x: borrowed gradients merged, + density force, norms
+//   PHASE_COMBINE_X  update_combine_CU, x: borrowed gradients merged, + density force, norms
 //   PHASE_COMBINE_Y  the same, y (COMBINE runs one axis per call, #48: each axis's force gather streams in)
 //
 // [first_phase, end_phase) runs, so the first launch can be COMBINE alone. Between launches the host reads the
@@ -12,13 +13,14 @@
 // inside a launch; STEP first does not. The field solve and force gather go between PHASE_HPWL_Y and
 // PHASE_COMBINE_X once they exist; until then density_force is a host input (zeros for sw_flat field = "off").
 //
-// Ports: hpwl_gradient_CU and iteration_update_CU never run at once, so hpwl's streams ride iteration_update's
+// Ports: hpwl_gradient_CU and the two update CUs never run at once, so hpwl's streams ride iteration_update's
 // bundles, 24 in all. Its positions and gradient are iteration_update's own next_probe / next_grad ports
 // (no aliased argument, which RTL co-sim would copy apart); its records and macro arrays hold both axes, x
 // then y, located through chunks[num_chunks + k] for y. Meow.
 
 #include "modules/hpwl_gradient_CU.hpp"
-#include "modules/iteration_update_CU.hpp"
+#include "modules/update_combine_CU.hpp"
+#include "modules/update_step_CU.hpp"
 
 using namespace plalgo;
 
@@ -48,7 +50,8 @@ extern "C" void top(
         pinrec::SlotBeat* combined_x, pinrec::SlotBeat* combined_y,   // the host passes next_grad's buffers
         pinrec::SlotBeat* inv_precond,
         const pinrec::SlotWordBeat* slot_words, const pinrec::SlotConstants* slot_table, int num_table_rows,
-        UpdateScalars step_scalars, UpdateScalars combine_scalars, float* norms) {
+        UpdateScalars step_scalars, UpdateScalars combine_scalars,   // combine_scalars: unread, COMBINE takes none. Meow.
+        float* norms) {
 #pragma HLS INTERFACE m_axi port=chunks        bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=owners        bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=fused_ops     bundle=gmem1 offset=slave
@@ -95,14 +98,15 @@ phases:
                              offset_table + axis * offset_table_size_x, axis ? offset_table_size_y : offset_table_size_x,
                              exp_lut, lut_size, next_grad_x, next_grad_y, offset_bits, inv_gamma, inv_lut_step, hpwl_fixed);
             hpwl_totals[axis] = hpwl_fixed;
+        } else if (phase == PHASE_STEP) {
+            update_step_CU(num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats, movable,
+                           cur_node_x, cur_node_y, cur_probe_x, cur_probe_y, cur_grad_x, cur_grad_y,
+                           next_node_x, next_node_y, next_probe_x, next_probe_y, inv_precond,
+                           slot_words, slot_table, num_table_rows, step_scalars, norms);
         } else {
-            const bool step = phase == PHASE_STEP;
-            iteration_update_CU(step ? UPDATE_STEP : UPDATE_COMBINE, phase == PHASE_COMBINE_Y, num_chunks, chunks, owners, fused_ops,
-                                filler_beat_offset, num_filler_beats, movable, force_x, force_y,
-                                cur_node_x, cur_node_y, cur_probe_x, cur_probe_y, cur_grad_x, cur_grad_y,
-                                next_node_x, next_node_y, next_probe_x, next_probe_y, next_grad_x, next_grad_y,
-                                combined_x, combined_y, inv_precond, slot_words, slot_table, num_table_rows,
-                                step ? step_scalars : combine_scalars, norms);
+            update_combine_CU(phase == PHASE_COMBINE_Y, num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats,
+                              movable, force_x, force_y, cur_grad_x, cur_grad_y, next_grad_x, next_grad_y,
+                              combined_x, combined_y, inv_precond, norms);
         }
     }
 }
