@@ -311,3 +311,42 @@ first test each fix by itself, to keep the per-change record you asked for:
 Not done: no code was changed, and I have not classified the top's paths by *source physical location*.
 A device-view congestion map of the top would show whether the hot spot is the BRAM columns (ring) or
 the adapter column (m_axi).
+
+## The STEP / COMBINE split (`ece777a`)
+
+Mark asked for two smaller CUs. The only hardware the two modes shared was the ring and its muxes; every other
+stage was already a separate instance. So the split gives each CU its own ring:
+
+| file | what it holds |
+|---|---|
+| `pl/src/modules/update_combine_CU.hpp` | `merge_stage`, `combine_stage`, the combined writer; one axis per call |
+| `pl/src/modules/update_step_CU.hpp` | `step_stage`, `send_stage`, the device BB step length |
+| `pl/src/modules/iteration_update/update_streams.hpp` | scalars, norms layout, segment walk, DDR readers and writer |
+| `pl/src/modules/iteration_update_CU.hpp` | a mode dispatcher, kept for the harnesses and standalone synth |
+
+Bit-exact everywhere (tier-1, `check-iteration-update`, `check-top`, both RTL co-sims). Top C-synth, the
+commit before (`3fabc66`) against the split (`ece777a`):
+
+| top C-synth estimate | before | split |
+|---|---|---|
+| Multiplexer LUT | 14,466 | 1,666 |
+| FF | 732 K | 725 K |
+| DSP | 1,118 | 1,118 |
+| Memory BRAM_18K | 256 | 512 (+128 tiles) |
+
+The 12.8 K mux LUTs are the ring's mode select; the cost is the second ring.
+## frp on `step_beats`, routed (update CU alone)
+
+| run (update CU alone, 250 MHz) | global / timing congestion | within 0.1 ns | worst slack | ring_BRAM ends | table_BRAM ends |
+|---|---|---|---|---|---|
+| baseline `4440bf9` | 5 / 6 | 22 | +0.021 | 12 | 0 |
+| congestion directives | 6 / 6 | 118 | +0.034 | 28 | 0 |
+| frp on `step_beats` | 6 / 6 | 1,116 | +0.000 | 103 | 224 |
+
+frp did not help. The largest source is still gmem1's `dout_vld` (372), which belongs to `merge_beats` and is
+untouched by frp. A run that lands right at 0 slack crowds endpoints just above it, so the count overstates
+the difference; the congestion level going from 5 to 6 is the cleaner signal.
+
+The split top is routed twice so the two changes separate: with frp in
+`build:/pub/scratch/msears/top_link_split_ece777a`, without it in
+`build:/pub/scratch/msears/top_link_split_nofrp_ece777a`.
