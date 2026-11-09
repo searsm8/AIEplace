@@ -370,7 +370,10 @@ step_segments:
     step_beats:
         for (int t = 0; t < range.num_beats; t++) {
 #pragma HLS LOOP_TRIPCOUNT max=65536
-#pragma HLS PIPELINE II=PL_UPDATE_BEAT_II
+            // frp: the default stall enable fanned out to ~97 K pins (HLS est.); its output full_n flags were 2 K failing
+            // endpoints in the routed top (EXPLAINER_45_update_cu_congestion_20261109.md). merge_beats cannot take frp:
+            // HLS refuses it on a loop with m_axi reads inside. Meow.
+#pragma HLS PIPELINE II=PL_UPDATE_BEAT_II style=frp
             const int addr = range.base + t;
             const uint16_t movable = movable_in.read();
             const pinrec::SlotBeat cnx = cur_node_x_in.read(), cny = cur_node_y_in.read();

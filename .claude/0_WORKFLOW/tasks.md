@@ -790,6 +790,22 @@ two launches (`pl/synth/top/cosim/`); **Vivado OOC synth (11-06, `ccf97e0`): 3.2
 344 K LUT (38 %), 1,236 DSP, 256 URAM**, worst path inside hpwl (`wa_gradient` -> `grad_URAM` enable). **Routed at 250 MHz (11-07, `4440bf9`): does NOT close, WNS -0.561 ns, 35 K endpoints, congestion-limited** (35 % LUT; hpwl 35 % of
 endpoints, the shared `ring_BRAM` + STEP die tables the rest). **Update CU routed alone (11-08): closes, WNS +0.021 ns, but congested at 19 % LUT (level 5/6)**, so the top fails from
 packing. **Next:** Mark picks: 230 MHz / update-CU wiring fixes (ring_BRAM, full_n, FIFO valid); then XRT host loop and card -> [[HANDOFF_45_partial_top_20261105.md]].
+**Congestion explainer (11-09):** [[EXPLAINER_45_update_cu_congestion_20261109.md]]. Path dump of the top re-read:
+- **The `dout_vld` stall** is `fused_ops`' AXI read inside **`merge_beats`** (7,032 endpoints). It is not the FIFO-heavy `combine_beats` (53).
+- **STEP stalls on its outputs:** `new_probes` and the `next_node_y` write buffer `full_n`.
+- **The die table** is single-port LUTRAM, with load and read sharing one address port: 4,142 endpoints. Try `ram_s2p`, not burst-then-replicate.
+- **The ring** is confirmed: 61 % of its endpoints come from top-level mode state.
+
+**Directives result (routed 11-09): NO HELP.** WNS +0.034 vs +0.021 ns, which is noise. Global congestion got WORSE, level 6 vs 5; timing congestion stayed at 6. Not for the top link. The run was the update CU alone with only the congestion directives changed (place `AltSpreadLogic_high`, phys_opt
+`AggressiveExplore`, route `AlternateCLBRouting`; same `.xo`). Run dir `build:/pub/scratch/msears/update_link_4440bf9_cong`. Baseline near-critical paths
+(`build:~/timing_tools/upd4440_near.csv`): only 22 endpoints within 0.1 ns, 12 of them at `ring_BRAM`.
+
+**frp C-synth (11-09):**
+- **`step_beats`:** frp takes. The stall net (HLS estimate: fanout 96,780) becomes the constant 0, and four output FIFOs are added. The HLS resource estimate does not change.
+- **`merge_beats`:** frp is refused, because the loop has MAXI reads inside it. Making it eligible needs a reader process in front of it.
+
+**frp on `step_beats` landed (11-09).** Verified: tier-1, `check-iteration-update` and `check-top` all bit-exact. RTL co-sim PASS, 0 beats differ on all 7 outputs. This is also the first co-sim of `ee56a23`'s per-axis COMBINE.
+- **Measuring it:** the update CU alone, `4440bf9` plus only this pragma, default directives, as an A/B against `update_link_4440bf9`. Run dir: `build:/pub/scratch/msears/update_link_4440bf9_frp`. Meow.
 
 **Fixed-point WA gradient (2026-11-06, Mark: "model first"; NOT a registered divergence yet):** 825 of the
 CU's 826 DSP are float add/sub/mul. Fixed point from the gather through the scatter would free ~490-570, enough
