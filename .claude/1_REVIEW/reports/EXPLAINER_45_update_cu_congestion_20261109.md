@@ -350,3 +350,16 @@ the difference; the congestion level going from 5 to 6 is the cleaner signal.
 The split top is routed twice so the two changes separate: with frp in
 `build:/pub/scratch/msears/top_link_split_ece777a`, without it in
 `build:/pub/scratch/msears/top_link_split_nofrp_ece777a`.
+
+## The split top, routed (11-10)
+
+| top, 250 MHz | global / timing congestion | routed WNS | failing endpoints | within 0.1 ns | ring_BRAM ends |
+|---|---|---|---|---|---|
+| before the split, `4440bf9` | 6 / 7 | -0.561 | 35,403 | 35,403 | 4,162 |
+| split + frp on `step_beats` | 6 / 7 | -0.340 | 29,601 | 45,735 | 4,011 |
+| split, no frp | 5 / 6 | **-0.015** | **6** | 1,041 | 120 |
+
+The split, without frp, is what moved the design: one level less congestion on both estimates and six failing
+endpoints left, all within 15 ps. frp made the same top worse (-0.340), matching its result on the update CU
+routed alone, so the pragma is removed from `update_step_CU.hpp`. The remaining near-critical endpoints are spread
+across `hpwl_gradient_CU` (383), `step_pass` (279) and NoC/DSP sources; no single source dominates any more.
