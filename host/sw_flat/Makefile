@@ -157,6 +157,16 @@ $(BUILD)/hpwl_gradient_xrt.o: CPPFLAGS += -I$(XILINX_XRT)/include -Ipacker
 $(BUILD)/hpwl_gradient_xrt: $(BUILD)/flat_database.o $(BUILD)/hpwl_gradient_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
 
+# top_check's checks with each launch on the card (-DTOP_XRT). XCLBIN=<top.xclbin> make top-xrt. Meow.
+top-xrt: $(BUILD)/top_xrt
+	XCLBIN=$(XCLBIN) bash test/top_check.sh
+
+$(BUILD)/top_xrt.o: test/top_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DTOP_XRT $(CXXFLAGS) -c $< -o $@
+$(BUILD)/top_xrt: $(BUILD)/flat_database.o $(BUILD)/top_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
+
 check-placer: $(BUILD)/sw_flat_place
 	bash test/placer_check.sh
 

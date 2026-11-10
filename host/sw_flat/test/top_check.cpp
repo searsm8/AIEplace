@@ -13,6 +13,11 @@
 //   [C] COMBINE  every movable slot's combined gradient (so the device's WL gradient too) and the three norms
 // Positions, gradients and the norms buffer are the device's from the first launch on, so a wrong value
 // anywhere shows in every launch after it. Meow.
+//
+// Built with -DTOP_XRT it is top_xrt: the same checks, with every launch run by the `top` kernel through XRT.
+//   top_xrt <top.xclbin> <config.toml> [first_iteration=5] [launches=4]
+// The device buffers are refilled from the host's before each launch and read back after it, so the host's
+// cur / next swap stays a std::swap. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C). Meow.
 
 #include "placer/placer.hpp"
 
@@ -20,6 +25,15 @@
 #include "top.cpp"
 #include "borrowed_fusion.hpp"
 #include "step_constants.hpp"
+
+#ifdef TOP_XRT
+#include "xrt/xrt_bo.h"
+#include "xrt/xrt_device.h"
+#include "xrt/xrt_kernel.h"
+#include <algorithm>
+#include <chrono>
+#include <string>
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -68,6 +82,11 @@ struct DeviceState { std::vector<SlotBeat> node[2], probe[2], grad[2]; };
 
 int main(int argc, char** argv)
 {
+#ifdef TOP_XRT
+    if (argc < 3) { fprintf(stderr, "usage: top_xrt <top.xclbin> <config.toml> [first_iteration] [launches]\n"); return 2; }
+    const char* xclbin_path = argv[1];
+    argv++; argc--;
+#endif
     if (argc < 2) { fprintf(stderr, "usage: top_check <config.toml> [first_iteration] [launches]\n"); return 2; }
     const int first = argc > 2 ? std::atoi(argv[2]) : 5;
     const int launches = argc > 3 ? std::atoi(argv[3]) : 4;
@@ -151,6 +170,71 @@ int main(int argc, char** argv)
     float norms[plalgo::NUM_NORMS] = {};
     int64_t hpwl_totals[2] = {-1, -1};
 
+#ifdef TOP_XRT
+    const char* device_bdf = std::getenv("XRT_DEVICE_BDF");
+    xrt::device device = device_bdf ? xrt::device(std::string(device_bdf)) : xrt::device(0);
+    xrt::kernel kernel(device, device.load_xclbin(xclbin_path), "top");
+    // XRT rejects a zero-size bo, so an empty array (no macro pins) gets a few words the kernel never reads. Meow.
+    auto make_bo = [&](int arg, const auto& host) {
+        const size_t bytes = host.size() * sizeof(host[0]);
+        xrt::bo bo(device, std::max<size_t>(bytes, 64), kernel.group_id(arg));
+        if (bytes) bo.write(host.data(), bytes, 0);
+        bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        return bo;
+    };
+    auto read_bo = [](xrt::bo& bo, auto& host) {
+        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        bo.read(host.data(), host.size() * sizeof(host[0]), 0);
+    };
+    xrt::bo chunks_bo = make_bo(3, chunks), group_ends_bo = make_bo(4, dev[0].group_ends), records_bo = make_bo(5, records),
+            macro_beats_bo = make_bo(7, macro_beats), macro_offsets_bo = make_bo(8, macro_offsets),
+            offset_table_bo = make_bo(9, offset_table), exp_lut_bo = make_bo(12, p.exp_lut), owners_bo = make_bo(18, fused.owners),
+            fused_ops_bo = make_bo(19, fused.ops), movable_bo = make_bo(22, movable_mask), zero_force_bo = make_bo(23, zero_force),
+            slot_words_bo = make_bo(40, constants.words), slot_table_bo = make_bo(41, constants.table);
+    double kernel_ms_total = 0;
+
+    auto launch = [&](int first_phase, const plalgo::UpdateScalars& step_scalars) {
+        std::vector<float> norms_v(norms, norms + plalgo::NUM_NORMS);
+        std::vector<int64_t> hpwl_v(hpwl_totals, hpwl_totals + 2);
+        xrt::bo hpwl_bo = make_bo(17, hpwl_v), norms_bo = make_bo(45, norms_v), inv_pw_bo = make_bo(39, inv_pw_b);
+        xrt::bo cur_bo[6] = {make_bo(25, cur.node[0]), make_bo(26, cur.node[1]), make_bo(27, cur.probe[0]),
+                             make_bo(28, cur.probe[1]), make_bo(29, cur.grad[0]), make_bo(30, cur.grad[1])};
+        xrt::bo next_bo[6] = {make_bo(31, next.node[0]), make_bo(32, next.node[1]), make_bo(33, next.probe[0]),
+                              make_bo(34, next.probe[1]), make_bo(35, next.grad[0]), make_bo(36, next.grad[1])};
+        xrt::run run(kernel);
+        int arg = 0;
+        run.set_arg(arg++, first_phase); run.set_arg(arg++, (int)NUM_PHASES); run.set_arg(arg++, num_chunks);
+        // records twice: hpwl reads alternate 4 KB blocks of it on two ports (record_fetch.hpp). Meow.
+        for (xrt::bo* bo : {&chunks_bo, &group_ends_bo, &records_bo, &records_bo, &macro_beats_bo, &macro_offsets_bo, &offset_table_bo})
+            run.set_arg(arg++, *bo);
+        run.set_arg(arg++, (int)dev[0].offset_table.size()); run.set_arg(arg++, (int)dev[1].offset_table.size());
+        run.set_arg(arg++, exp_lut_bo); run.set_arg(arg++, (int)p.exp_lut.size()); run.set_arg(arg++, dev[0].offset_bits);
+        run.set_arg(arg++, p.inv_gamma); run.set_arg(arg++, 1.0f / (sw_flat::PL_LUT_STEP_NORM * p.gamma));
+        run.set_arg(arg++, hpwl_bo); run.set_arg(arg++, owners_bo); run.set_arg(arg++, fused_ops_bo);
+        run.set_arg(arg++, filler_beat_offset); run.set_arg(arg++, num_filler_beats); run.set_arg(arg++, movable_bo);
+        run.set_arg(arg++, zero_force_bo); run.set_arg(arg++, zero_force_bo);
+        for (xrt::bo& bo : cur_bo) run.set_arg(arg++, bo);
+        for (xrt::bo& bo : next_bo) run.set_arg(arg++, bo);
+        run.set_arg(arg++, next_bo[4]); run.set_arg(arg++, next_bo[5]);   // combined: next_grad's buffers
+        run.set_arg(arg++, inv_pw_bo); run.set_arg(arg++, slot_words_bo); run.set_arg(arg++, slot_table_bo);
+        run.set_arg(arg++, (int)constants.table.size());
+        run.set_arg(arg++, step_scalars); run.set_arg(arg++, plalgo::UpdateScalars{});
+        run.set_arg(arg++, norms_bo);
+
+        const auto start = std::chrono::steady_clock::now();
+        run.start();
+        run.wait();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        kernel_ms_total += ms;
+        printf("[info] kernel run %.3f ms (first_phase %d)\n", ms, first_phase);
+
+        read_bo(next_bo[0], next.node[0]); read_bo(next_bo[1], next.node[1]); read_bo(next_bo[2], next.probe[0]);
+        read_bo(next_bo[3], next.probe[1]); read_bo(next_bo[4], next.grad[0]); read_bo(next_bo[5], next.grad[1]);
+        read_bo(inv_pw_bo, inv_pw_b); read_bo(norms_bo, norms_v); read_bo(hpwl_bo, hpwl_v);
+        std::copy(norms_v.begin(), norms_v.end(), norms);
+        std::copy(hpwl_v.begin(), hpwl_v.end(), hpwl_totals);
+    };
+#else
     auto launch = [&](int first_phase, const plalgo::UpdateScalars& step_scalars) {
         const plalgo::UpdateScalars combine_scalars{};
         top(first_phase, NUM_PHASES, num_chunks, chunks.data(), dev[0].group_ends.data(), records.data(), records.data(),
@@ -163,6 +247,7 @@ int main(int argc, char** argv)
             next.grad[0].data(), next.grad[1].data(), inv_pw_b.data(),
             constants.words.data(), constants.table.data(), (int)constants.table.size(), step_scalars, combine_scalars, norms);
     };
+#endif
 
     // Placer::iteration_update up to the combined gradient and its BB step length. Meow.
     auto close_iteration = [&]() {
@@ -232,6 +317,9 @@ int main(int argc, char** argv)
         ok &= report_norm("[S] pos_norm_sq", norms[plalgo::NORM_POS], p.last_pos_norm_sq);
         ok &= check_combine();
     }
+#ifdef TOP_XRT
+    printf("[info] kernel time over all launches %.3f ms\n", kernel_ms_total);
+#endif
     printf(ok ? "PASS: top bit-exact vs sw_flat (field off)\n" : "FAIL: top vs sw_flat (field off)\n");
     return ok ? 0 : 1;
 }
