@@ -122,7 +122,7 @@ step_segments:
 // the ring before the group ahead of it had written (RTL only; C runs one op at a time). Meow.
 static void send_stage(int num_chunks, hls::stream<OwnedSegment>& segments, const uint64_t* fused_ops_DDR,
                        pinrec::SlotBeat* next_probe_x_DDR, pinrec::SlotBeat* next_probe_y_DDR,
-                       float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], hls::stream<ProbeBeat>& new_probes) {
+                       float ring_BRAM[2][pinrec::BANKS][RING_SLOTS], hls::stream<ProbeBeat>& new_probes) {
     int next_row_REG[MAX_BORROWERS][pinrec::BANKS];
 #pragma HLS ARRAY_PARTITION variable=next_row_REG complete dim=0
     int beat_count_REG[MAX_BORROWERS];
@@ -184,7 +184,7 @@ static void step_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const
                       pinrec::SlotBeat* next_probe_x_DDR, pinrec::SlotBeat* next_probe_y_DDR,
                       pinrec::SlotBeat* inv_precond_DDR,
                       const pinrec::SlotWordBeat* slot_words_DDR, const pinrec::SlotConstants* slot_table_DDR, int num_table_rows,
-                      UpdateScalars sc, float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], float norms_out[4]) {
+                      UpdateScalars sc, float ring_BRAM[2][pinrec::BANKS][RING_SLOTS], float norms_out[4]) {
 #pragma HLS DATAFLOW
     hls::stream<OwnedSegment> segments;
 #pragma HLS STREAM variable=segments depth=2
@@ -243,11 +243,10 @@ static void update_step_CU(
         const pinrec::SlotConstants* slot_table_DDR, int num_table_rows,                    // constant, area and die ranges
         UpdateScalars                    scalars,
         float                            norms_out[NUM_NORMS]) {
-    // One ring per (borrower, axis, bank): each bank is addressed by at most one entry per cycle. Meow.
-    ONCHIP_ARRAY float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS];
+    // One BRAM per (axis, bank), all borrowers' rings in it: each bank is addressed by at most one entry per cycle. Meow.
+    ONCHIP_ARRAY float ring_BRAM[2][pinrec::BANKS][RING_SLOTS];
 #pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=1
 #pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=2
-#pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=3
 #pragma HLS BIND_STORAGE variable=ring_BRAM type=ram_2p impl=bram
     // Read before step_pass overwrites STEP's four. Meow.
     UpdateScalars sc = scalars;
