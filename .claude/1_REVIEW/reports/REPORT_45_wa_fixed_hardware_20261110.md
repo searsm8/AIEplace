@@ -42,9 +42,28 @@ capture each slot's exact int64). Tolerance-free, exits non-zero on any differen
 - **u needs only V+8 bits:** where w ≠ 0, |u| < 13 on all six designs (asserted); where w = 0 the model's g is 0
   whatever u is. The model computes u in 128 bits; the device does not need to.
 
-## 3. C-synthesis (Vitis HLS 2022.2, xcvc1902, measured; `pl/synth/hpwl_fixed/prj/<variant>_<period>/`)
-PENDING for all but fx24 at 3.33 ns: **400 DSP, every loop II=1, slack +0.03 ns**; depths stage A 18, B 20,
-C 67 cycles. LUT estimate 213 K (csynth's LUT runs ~1.75-2x Vivado's).
+## 3. C-synthesis (Vitis HLS 2022.2, xcvc1902, measured; local `pl/synth/hpwl_fixed/prj/<variant>_<period>/`, table by `csynth_table.py`)
+
+| run | DSP | FF | LUT (est.) | BRAM18 | URAM | est. clock (ns) | depth A / B / C | II |
+|---|---|---|---|---|---|---|---|---|
+| flt @3.33 | **794** | 297,908 | 189,689 | 218 | 64 | **3.482 (misses)** | 30 / 74 / 51 | 1/1/1 |
+| flt @4.0 | 794 | 289,257 | 189,189 | 218 | 64 | 3.971 | 28 / 70 / 50 | 1/1/1 |
+| fx24 @3.33 | **400** | 189,012 | 218,698 | 218 | 64 | **2.400** | 18 / 20 / 67 | 1/1/1 |
+| fx24 @4.0 | 336 | 126,627 | 245,535 | 218 | 64 | 2.917 | 15 / 19 / 41 | 1/1/1 |
+| fx26t @3.33 | 544 | 214,880 | 237,448 | 218 | 64 | 2.397 | 18 / 22 / 73 | 1/1/1 |
+| fx26t @4.0 | 448 | 143,348 | 243,809 | 218 | 64 | 2.915 | 15 / 21 / 45 | 1/1/1 |
+| fx26 @3.33 | 640 | 216,754 | 237,800 | 218 | 64 | 2.397 | 18 / 22 / 73 | 1/1/1 |
+| fx26 @4.0 | 544 | 143,838 | 243,905 | 218 | 64 | 2.915 | 15 / 19 / 45 | 1/1/1 |
+| fx26s @3.33 | 576 | 218,942 | 238,216 | 218 | 64 | 2.397 | 18 / 24 / 73 | 1/1/1 |
+| fx26s @4.0 | 480 | 144,967 | 244,577 | 218 | 64 | 2.915 | 15 / 21 / 45 | 1/1/1 |
+| fx32 @3.33 | 640 | 237,920 | 362,956 | 282 | 64 | 2.430 | 18 / 20 / 87 | 1/1/1 |
+| fx32 @4.0 | 576 | 224,951 | 369,107 | 282 | 64 | 2.918 | 15 / 18 / 85 | 1/1/1 |
+
+- **The float baseline reproduces the CU's own breakdown exactly:** 794 = 16 (gather) + 9 (HPWL) + 448 (wa_sums)
+  + 321 (wa_gradient) of [[REPORT_45_hpwl_fixed_point_20261106.md]] §1. Like with like.
+- At 4.0 ns HLS uses shallower DSP pipelines and folds some multiplies differently (fx24: 336). Vivado decides
+  the real count (section 4).
+- csynth LUT runs ~1.75-2x Vivado's; FF and DSP are close. Quote section 4.
 
 **fx24 DSP by operation** (`dsp_by_op.py`, from the cores' operand widths; per lane and sign unless noted):
 
@@ -59,6 +78,23 @@ C 67 cycles. LUT estimate 213 K (csynth's LUT runs ~1.75-2x Vivado's).
 | **total** | | | | **400** |
 
 All adds, compares, the four sum trees, the merge and the scatter-add are fabric (0 DSP).
+
+**Why 26 bits costs more DSP than 24 (C-synth, @3.33, DSP per lane-sign unless noted):**
+
+| operation | fx24 | fx26 | fx26t | fx26s | fx32 |
+|---|---|---|---|---|---|
+| t + lerp | 2 | 2 | 2 | 2 | 2 |
+| a·x | 2 (27s×25u) | 4 (27s×27u) | **1** (27s×23u) | 2 (HLS did not fuse the split) | 4 |
+| u | 3 (52s×23u) | 3 (54s×23u) | 3 | 3 | 3 |
+| w = a·r | 2 (25u×25u) | **4** (27u×27u) | 4 | 4 | 4 |
+| w·u | 2 (25u×32s) | **4** (27u×34s) | 4 | 4 | 4 |
+| wa = C·r, per net (×16) | 3 (58s×25u) | **6** (60s×27u) | 6 | 6 | 6 |
+| total | 400 | 640 | 544 | 576 | 640 |
+
+The DSP58 multiplies 27 signed by 24 signed bits. At V=24 the combiner's operands are 25 bits and need 2 slices;
+at V=26 they are 27 bits unsigned (28 signed) and need 4, and the per-net C·r needs 6. **The a·x scheme the brief
+asked about (truncate or split) only moves 32-64 DSP; the combiner moves 176.** fx26s's exact split should be 1
+slice by construction; HLS still built 2 here (Vivado's mapping in section 4).
 
 ## 4. Vivado out-of-context synthesis (build server) — PENDING
 `/pub/scratch/msears/wa_fixed_6c8331e/pl/synth/hpwl_fixed/` (`run_ooc.sh`: csynth + `export_design -flow syn` at
