@@ -263,6 +263,9 @@ struct Placer {
     void dump_schedule_trace(StopReason row_stop_reason) const;
 };
 
+// def_writer.cpp: the placement in next.node_pos as <output_dir>/<design>.def, sw_only's COMPONENTS. Meow.
+void write_def(const Placer& placer, const std::string& output_dir);
+
 // NetPin::getProbePos / getPos: the node's position plus the pin's offset. A fixed node or IO pad
 // never moves, so its position is the file's. Meow.
 inline Position pin_position(const Placer& placer, int pin, bool at_probe)
