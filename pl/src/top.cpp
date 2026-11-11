@@ -14,7 +14,7 @@
 // PHASE_COMBINE_X once they exist; until then density_force is a host input (zeros for sw_flat field = "off").
 //
 // Ports: hpwl_gradient_CU and the two update CUs never run at once, so hpwl's streams ride iteration_update's
-// bundles, 24 in all. Its positions and gradient are iteration_update's own next_probe / next_grad ports
+// bundles, 9 in all (table below). Its positions and gradient are iteration_update's own next_probe / next_grad ports
 // (no aliased argument, which RTL co-sim would copy apart); its records and macro arrays hold both axes, x
 // then y, located through chunks[num_chunks + k] for y. Meow.
 
@@ -52,39 +52,65 @@ extern "C" void top(
         const pinrec::SlotWordBeat* slot_words, const pinrec::SlotConstants* slot_table, int num_table_rows,
         UpdateScalars step_scalars, UpdateScalars combine_scalars,   // combine_scalars: unread, COMBINE takes none. Meow.
         float* norms) {
-#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem0 offset=slave
-#pragma HLS INTERFACE m_axi port=owners        bundle=gmem0 offset=slave
-#pragma HLS INTERFACE m_axi port=fused_ops     bundle=gmem1 offset=slave
-#pragma HLS INTERFACE m_axi port=movable       bundle=gmem2 offset=slave
-#pragma HLS INTERFACE m_axi port=force_x       bundle=gmem3 offset=slave
-#pragma HLS INTERFACE m_axi port=records       bundle=gmem3 offset=slave
-#pragma HLS INTERFACE m_axi port=force_y       bundle=gmem4 offset=slave
-#pragma HLS INTERFACE m_axi port=records_b     bundle=gmem4 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_node_x    bundle=gmem5 offset=slave
-#pragma HLS INTERFACE m_axi port=macro_beats   bundle=gmem5 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_node_y    bundle=gmem6 offset=slave
-#pragma HLS INTERFACE m_axi port=macro_offsets bundle=gmem6 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_probe_x   bundle=gmem7 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_probe_y   bundle=gmem8 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_grad_x    bundle=gmem9 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_grad_y    bundle=gmem10 offset=slave
-#pragma HLS INTERFACE m_axi port=next_node_x   bundle=gmem11 offset=slave
-#pragma HLS INTERFACE m_axi port=next_node_y   bundle=gmem12 offset=slave
-#pragma HLS INTERFACE m_axi port=next_probe_x  bundle=gmem13 offset=slave
-#pragma HLS INTERFACE m_axi port=next_probe_y  bundle=gmem14 offset=slave
-#pragma HLS INTERFACE m_axi port=next_grad_x   bundle=gmem15 offset=slave
-#pragma HLS INTERFACE m_axi port=next_grad_y   bundle=gmem16 offset=slave
-#pragma HLS INTERFACE m_axi port=inv_precond   bundle=gmem17 offset=slave
-#pragma HLS INTERFACE m_axi port=slot_words    bundle=gmem18 offset=slave
-#pragma HLS INTERFACE m_axi port=slot_table    bundle=gmem19 offset=slave
-#pragma HLS INTERFACE m_axi port=norms         bundle=gmem22 offset=slave
-#pragma HLS INTERFACE m_axi port=hpwl_totals   bundle=gmem22 offset=slave
-#pragma HLS INTERFACE m_axi port=combined_x    bundle=gmem23 offset=slave
-#pragma HLS INTERFACE m_axi port=combined_y    bundle=gmem24 offset=slave
+// 9 bundles (24 until 2026-11-11). The phases never overlap, so a bundle carries one array per role and phase.
+// Inside a phase, arrays that different dataflow processes stream at once sit on different channels: a shared
+// read channel lets one stream's full FIFO stall another's data (pl/synth/update_ports). By phase:
+//
+//   bundle.ch   STEP                  HPWL axis a              COMBINE axis a
+//   gmem1.0     R cur_node_x          R records                R force_x
+//   gmem1.1     W next_node_x
+//   gmem2.0     R cur_node_y          R records_b              R force_y
+//   gmem2.1     W next_node_y
+//   gmem3.0     R cur_probe_x         W next_grad_x (drain)    R next_grad_x (merge)
+//   gmem3.1     W next_probe_x        R next_probe_x (load)    W combined_x
+//   gmem4.*     the same, y
+//   gmem5.0     R cur_grad_x          R macro_beats            R cur_grad_x (x)
+//   gmem5.1     R cur_grad_y                                   R cur_grad_y (y)
+//   gmem5.2     W inv_precond                                  R inv_precond
+//   gmem6.0     R slot_words          R macro_offsets
+//   gmem6.1     R chunks, owners      R chunks, W hpwl_totals  R chunks, owners
+//   gmem6.2     R slot_table, W norms                          W norms
+//   gmem7       R movable (16 bits)                            R movable
+//   gmem8       R fused_ops (64 bits)                          R fused_ops
+//   gmem0       (32 bits)             R group_ends, offset_table, exp_lut
+//
+// STEP's 7 reads + 5 writes bind: every 512-bit bundle carries at most 2 slot reads in one phase (gmem5). The
+// narrow arrays keep their own bundles because HLS 2022.2 bursts only an array as wide as its bundle's bus:
+// on a shared 512-bit bundle movable, fused_ops and the tables became single-beat reads (csynth, 2026-11-11).
+// The structs and scalars need no burst, so they ride gmem6. Meow.
+#pragma HLS INTERFACE m_axi port=records       bundle=gmem1 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_node_x    bundle=gmem1 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=force_x       bundle=gmem1 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_node_x   bundle=gmem1 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=records_b     bundle=gmem2 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_node_y    bundle=gmem2 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=force_y       bundle=gmem2 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_node_y   bundle=gmem2 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_probe_x   bundle=gmem3 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_grad_x   bundle=gmem3 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_probe_x  bundle=gmem3 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=combined_x    bundle=gmem3 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_probe_y   bundle=gmem4 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_grad_y   bundle=gmem4 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_probe_y  bundle=gmem4 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=combined_y    bundle=gmem4 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_grad_x    bundle=gmem5 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=macro_beats   bundle=gmem5 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_grad_y    bundle=gmem5 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=inv_precond   bundle=gmem5 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=slot_words    bundle=gmem6 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=macro_offsets bundle=gmem6 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem6 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=owners        bundle=gmem6 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=hpwl_totals   bundle=gmem6 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=slot_table    bundle=gmem6 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=norms         bundle=gmem6 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=movable       bundle=gmem7 offset=slave
+#pragma HLS INTERFACE m_axi port=fused_ops     bundle=gmem8 offset=slave
 // 32 bits, as in hpwl_gradient_CU_top: wider, HLS loses these tables' bursts. Meow.
-#pragma HLS INTERFACE m_axi port=group_ends    bundle=gmem25 offset=slave max_widen_bitwidth=32
-#pragma HLS INTERFACE m_axi port=offset_table  bundle=gmem25 offset=slave max_widen_bitwidth=32
-#pragma HLS INTERFACE m_axi port=exp_lut       bundle=gmem25 offset=slave max_widen_bitwidth=32
+#pragma HLS INTERFACE m_axi port=group_ends    bundle=gmem0 offset=slave max_widen_bitwidth=32
+#pragma HLS INTERFACE m_axi port=offset_table  bundle=gmem0 offset=slave max_widen_bitwidth=32
+#pragma HLS INTERFACE m_axi port=exp_lut       bundle=gmem0 offset=slave max_widen_bitwidth=32
 
     // One call site per CU, so each is one instance in hardware, reused across the phases. Meow.
 phases:
