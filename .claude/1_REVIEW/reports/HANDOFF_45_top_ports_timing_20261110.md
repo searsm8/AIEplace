@@ -73,6 +73,18 @@ the structs and scalars (chunks, owners, slot_table, norms, hpwl_totals) ride gm
 | w1 | wiring only (24 bundles) | | | | | | | | `tp_w1` (link running) |
 | pw9 | wiring + 9 bundles | | | | | | | | `tp_pw9l` (link running) |
 
+**Routed (2026-11-12):** pw9 WNS **-0.392**, TNS -3,517 ns, router congestion **6 / 7** (baseline 5 / 6),
+23,396 failing endpoints (`build:~/timing_tools/tp_pw9_fail.csv`, grouped by `scratch_tp/group.py`): by end CU
+hpwl 8,059, step_pass 6,518, combine_pass 4,644; ends RAMB 3,108 + LUTRAM (die table) 3,064 + URAM 1,453;
+starts `sb_flags_first_reg` 2,440, `full_n` 1,816, load_table's `row` register 2,120 (into the s2p die table: the
+write-address fanout to ~2.5 K LUTRAM cells, so `ram_s2p` does not fix that group). Under 2 % start or end in an
+m_axi adapter: the cut made the whole design more congested rather than failing at the adapters.
+w1 (wiring alone, 24 bundles): router congestion **6 / 6**, intermediate WNS -0.478, TNS -7,368 ns: the wiring
+group as a whole does not help either. Next builds split it: `tp_s2p` (baseline + die table s2p only) and
+`tp_pn11` (baseline modules + 11 bundles, no channels on the wide ones). n11 C-synth: 11 bundles, every burst,
+IIs unchanged, LUT est 555.6 K; **n11 RTL co-sim PASS** (no deadlock with a read and a write stream per bundle).
+**rs RTL co-sim PASS** (STEP shared ring, `26e626f`, 9 bundles).
+
 By stage (same flow): post-place WNS baseline -0.397, w1 -0.538, pw9 -0.593; post-phys_opt baseline 0.000,
 pw9 -0.301. Post-placement congestion (global / long / short, worst direction): baseline 32x32 / 32x32 / 16x16,
 w1 32x32 / 32x32 / 16x16, **pw9 East 64x64** / 32x32 / 16x16, and pw9 alone got the placer's "highly congested"
