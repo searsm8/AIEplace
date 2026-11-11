@@ -98,7 +98,7 @@ refresh_macros:   // reads macro slots, writes macro-pin slots: disjoint, so no 
             // shared, one adder's output fed every bank of pos, grad and acc, the worst routed
             // paths of 2026-09-23. The extra stage is free here (no carried dependence). Meow.
 #pragma HLS BIND_OP variable=lane_pos op=fadd impl=primitivedsp latency=2
-            pin_pos[lane] = lane_pos;
+            pin_pos[lane] = pipe_reg(lane_pos);   // DSP output -> register -> URAM: the adder sits far from the URAM columns. Meow.
         }
         // Bank-major write: bank b takes lane b % LANES when that lane's pin is in b's half, so each
         // bank sees a 2:1 choice, not a 16-way crossbar. Meow.
@@ -151,7 +151,8 @@ fold_macros:
         const int macro_bank = beat.macro_slot % pinrec::BANKS, macro_row = beat.macro_slot / pinrec::BANKS;
         const float acc_plus_beat = acc_URAM[macro_bank][macro_row] + beat_sum;
 #pragma HLS BIND_OP variable=acc_plus_beat op=fadd impl=primitivedsp latency=3
-        const float sum = (beat.flags & pinrec::MACRO_BEAT_FIRST) ? beat_sum : acc_plus_beat;
+        // Registered before the write ports, as refresh's pin_pos; the read-add-write still fits MACRO_FOLD_DISTANCE. Meow.
+        const float sum = pipe_reg((beat.flags & pinrec::MACRO_BEAT_FIRST) ? beat_sum : acc_plus_beat);
         if (beat.flags & pinrec::MACRO_BEAT_LAST) grad_URAM[macro_bank][macro_row] = sum;
         else                                       acc_URAM[macro_bank][macro_row] = sum;
     }
