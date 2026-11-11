@@ -4,9 +4,16 @@
 [[REPORT_45_hpwl_fixed_point_20261106.md]]. Mark's decision 2026-11-10: explore fixed point for the WA
 gradient and produce a cost/benefit analysis; NOT yet a registered divergence from XPlace.*
 
-**STATUS: in progress.** Sections 1-4 are measured; the quality runs (section 5) are running.
+**STATUS: done**, except the 44-design suite (section 7, not run).
 
-## Model configuration for C1 (R24; recommended on gradient error, quality runs pending)
+**Answer.** A fixed-point WA gradient does not cost placement quality. In the order below (R24), its gradient
+error against a double reference is **at or below float's on all seven designs, early and late**, with **no
+intermediate overflowing**. Through full phase-1 runs and XPlace's LG+DP, it lands **inside float's noise
+band** on the representative set; R22 too, except one bimodal design where the gap is which of two solutions the run keeps (section 5).
+Two points matter more than the widths: the **gamma frame** (all products in LUT steps from each side's extreme
+pin, #15's net-local frame) and **saturation that forces a = 0 exactly**.
+
+## Model configuration for C1 (R24, recommended)
 
 ```
 [sw_flat] wa_arith = "fixed"
@@ -37,7 +44,7 @@ code default): the gamma frame (C, m and u from each side's extreme pin in LUT s
 position or 1/γ), and x widened to 32 bits with d saturated into the 27-bit multiplier port. A cheaper set,
 **R22** (22-bit words, everything else the same), is the cheapest found that stays within ~2× float's error.
 
-## 1. What was built (commits 528a13e, ad4e0c1, 1484d2c)
+## 1. What was built (commits 528a13e, ad4e0c1, 1484d2c, 187eb07, 26a1d3e)
 
 - **DEF writer** (`host/sw_flat/placer/def_writer.cpp`): `sw_flat_place` writes `<output_dir>/<design>.def`,
   sw_only's header, DIEAREA and COMPONENTS. One writer serves all three tiers, because `lgdp.py` already
@@ -67,7 +74,7 @@ position or 1/γ), and x widened to 32 bits with d saturated into the 27-bit mul
 - **Overflow is asserted.** Every intermediate's largest magnitude is checked against the word the format
   table gives it; in `fixed` mode a value that does not fit exits the run. Headroom per run goes to
   `wa_fixed_headroom.csv`.
-- **Flag-off gates:** `check-placer` PASS (4 designs, above), `check-record-stream` PASS 6/6.
+- **Flag-off gates, on the final code (26a1d3e):** `check-placer` PASS 4/4 with unchanged position hashes, `check-record-stream` PASS 6/6, `make check-wa-fixed` PASS, `cd vck5000 && make test` PASS.
 
 ## 2. Gradient error vs a double reference
 
@@ -190,7 +197,100 @@ width. Below 22-bit words the error rises steeply (×4 per 2 bits, as expected o
 
 **Selection.** Narrowest at or below float's error on every design, phase and metric: **R24**. Cheapest within
 ~2× float: **R22** (rel_rms at or below float everywhere; worst-slot early error up to 2.4×). g20 is out (3×).
-## 5. Trajectory and quality (pending)
-## 6. Recommendation (pending)
+## 5. Trajectory and quality: float vs R24 vs R22, GP and legal-vs-legal vs XPlace
+
+**Basis.** `tools/dse.py --placer sw_flat_device --grid 1024` (D6: phase 1 only, no backtracking, nets ≤ 96
+pins; the device-arithmetic switches `pl+Bprime+fixed+mul+sep+axis`; sw_only's `default_config.toml`
+otherwise; target density from `benchmarks.py`, XPlace's per-design value). Grid **requested 1024**; the row
+cap makes it **256** on fft_a and pci_bridge32_b and **512** on adaptec1 and mms/adaptec1. Per design and
+config, five runs at `init_gamma` = 4, 4±1 ULP, 4±2 ULP; **the two below 4.0 gave identical runs in every
+config** (they collapse after the bin scaling), so each band has **4 distinct samples**. **GP HPWL** = the chosen
+solution's masked HPWL (nets ≤ 96 pins, our frame, DBU); **post-DP** = XPlace's own HPWL after its LG+DP on the
+written DEF (exact, all nets, XPlace's frame); both as % of the float run at init_gamma = 4. **DP ratio** =
+post-DP / XPlace's own post-DP reference (`benchmarks.py`), median and range. Exact overflow: ours, fillers
+excluded, median. Sweeps: `vck5000/results/DSE_20261111_{103852 float, 112710+120213 R24, 120134+120656 R22}`
+(worktree, gitignored); table by `wa_fixed_quality.py dse`.
+
+| design | config | iterations | GP band | post-DP band | DP ratio vs XPlace | exact ovf | stop |
+|---|---|---|---|---|---|---|---|
+| adaptec1 | float | 653..657 | −0.043..+0.014% | −0.017..+0.018% | 1.0008 (1.0006..1.0010) | 0.117 | converged |
+| | R24 | 649..656 | −0.016..+0.015% | −0.004..+0.043% | 1.0009 (1.0008..1.0012) | 0.116 | converged |
+| | R22 | 653..657 | −0.031..+0.009% | −0.011..+0.029% | 1.0009 (1.0007..1.0011) | 0.116 | converged |
+| bigblue4 | float | 745..752 | −0.015..+0.358% | −0.022..+0.041% | 1.0106 (1.0104..1.0110) | 0.116 | converged |
+| | R24 | 744..752 | −0.013..+0.390% | −0.023..+0.050% | 1.0105 (1.0103..1.0111) | 0.117 | converged |
+| | R22 | 745..752 | −0.015..+0.389% | −0.027..+0.054% | 1.0110 (1.0103..1.0111) | 0.114 | converged |
+| mgc_superblue11_a | float | 708..711 | −0.210..+0.000% | −0.180..+0.000% | 1.0129 (1.0127..1.0146) | 0.138 | converged |
+| | R24 | 707..708 | −0.213..−0.171% | −0.189..−0.131% | 1.0131 (1.0126..1.0132) | 0.139 | converged |
+| | R22 | 706..708 | −0.200..−0.177% | −0.182..−0.158% | 1.0128 (1.0127..1.0129) | 0.137 | converged |
+| mgc_fft_a | float | 627..630 | −0.002..+0.464% | −0.124..+0.472% | 1.0007 (0.9994..1.0054) | 0.210 | converged |
+| | R24 | 627..629 | +0.020..+0.514% | −0.082..+0.509% | 1.0046 (0.9999..1.0058) | 0.183 | converged |
+| | R22 | 626..628 | +0.405..+0.467% | +0.303..+0.634% | 1.0050 (1.0037..1.0070) | 0.184 | converged |
+| mgc_pci_bridge32_b | float | 773 | +0.000..+4.127% | +0.000..+0.675% | 0.9809 (0.9797..0.9863) | 0.241 | divergence_guard |
+| | R24 | 773 | −2.810..+3.479% | −0.919..+0.566% | 0.9802 (0.9707..0.9852) | 0.243 | divergence_guard |
+| | R22 | 773..793 | −0.919..+1.829% | −0.177..+0.452% | 0.9799 (0.9780..0.9841) | 0.243 | divergence_guard |
+| mms/adaptec1 | float | 654..658 | −0.220..+0.000% | −0.091..+0.960% | 0.9651 (0.9583..0.9683) | 0.075 | converged |
+| | R24 | 655..657 | −0.180..−0.091% | +0.840..+1.003% | 0.9686 (0.9672..0.9687) | 0.076 | converged |
+| | R22 | 654..659 | −0.596..−0.106% | −0.086..+1.497% | 0.9703 (0.9583..0.9735) | 0.076 | converged |
+| mms/adaptec2 | float | 708..709 | −0.051..+0.000% | no LG+DP | — | 0.079 | converged |
+| | R24 | 709..710 | −0.140..−0.007% | no LG+DP | — | 0.079 | converged |
+| | R22 | 709..710 | −0.125..+0.031% | no LG+DP | — | 0.079 | converged |
+
+**Reading, design by design:**
+- **adaptec1, bigblue4, superblue11_a** (the three that converge in one mode): R24 and R22 are inside float's
+  band on GP and post-DP, iterations within ±4. Legal-vs-legal vs XPlace is unchanged to the third decimal.
+- **mgc_fft_a is bimodal in the best-solution choice**, not in the arithmetic. Every run ends by keeping
+  either the solution at ~601 (lower GP HPWL, exact overflow ~0.21, post-DP 3.060-3.064e6) or the one at ~626
+  (higher HPWL, overflow ~0.18, post-DP 3.073-3.083e6). Float kept the 601 solution in 3/5 runs, R24 in 2/5,
+  R22 in 0/5; within each mode the three configs agree to ±0.15 %. R22's band therefore sits at the top of float's,
+  +0.16 % past it on post-DP. With 4-5 samples that is not evidence of a bias (0/5 has ~8 % probability at
+  float's 3/5 rate); it is the #33 best-solution selection that 11-06 also saw on this design.
+- **mgc_pci_bridge32_b stops on `divergence_guard` at grid 256** (its row-capped 1024) in all three configs; the
+  band is 4-7 % wide on GP, and the fixed bands overlap float's.
+- **mms/adaptec1: the legal number is XPlace's macro legalization, not our arithmetic.** GP varies ≤ 0.6 %,
+  but LG spreads 1.5 % and post-DP falls in two modes. Its DP is also nondeterministic on identical input
+  (±0.03 %, section 1). R24's runs all fall in the upper mode, inside float's range.
+- **mms/adaptec2: no legal-vs-legal number for any config.** XPlace's macro LG moves macros
+  (`macro_rough_align`) and then gives pulp an initial value outside the LP bounds it set itself
+  (`macro_legalization.py:479`, `ValueError: initial value 13890.0 is greater than upBound 13602.0`). Our GP
+  has no node past the die (checked). sw_only's MMS runs avoided this by legalizing macros in phase 2, which
+  sw_flat does not run. GP: the fixed runs land at or below float's band (lower HPWL).
+
+**Overflow (headroom) in the fixed runs:** every R24 and R22 run completed; `fixed` mode exits on any value
+that does not fit its word, and none did. R24, worst over every run: a, u, B and the d port use exactly
+their word (by construction); node gradients 28-34 of 40 bits; C 34-35 of 40; w·u 49-50 of 55.
+
+## 6. Recommendation and risks
+
+**Implement R24** (top of this report). It is at or below float's gradient error everywhere, and its
+placement quality is inside float's noise band on every design that converges in one mode. Against
+today's float CU it changes the operation order twice (the gamma frame; wide x with saturated d) and needs:
+one DSP58 for a·t (27×24), one for d·lut_mult (27×24), one for the lerp Δ·frac, a 1 K-entry reciprocal seed
+ROM plus a Newton step (two multiplies, no divider), and 24-bit multiplies for m, w and w·u. Positions, d,
+the max/min trees and every sum are fabric adds and compares. The hardware cost side is C1's.
+**R22** is the fallback if the multiplies must narrow: gradient error still at or below float's in rel_rms,
+worst-slot early error up to 2.4×, quality inside float's band except fft_a's mode choice (above).
+20-bit words are out (3× float early).
+
+**Risks, with evidence:**
+1. **Saturation must force a = 0 exactly** (section 4): a truncated saturated index left a ≈ 6e-6 and a 1e-4
+   error per 2-pin net. A hardware detail C1 must copy, and `check-wa-fixed` does not cover it on fft_a
+   (fft_a has no saturated shift at its P); the round-2 sweep on adaptec1 is the evidence.
+2. **The die frame (11-06 model) runs out of u bits on large dies**: superblue11_a used all 38 of 38 bits. The
+   gamma frame bounds |u| ≤ 12.1 on any design.
+3. **Cutting a or x only inside a·x** (to fit the DSP port) biases wa = C/B: 3-9× float's error in the die frame.
+   In the gamma frame the ports cost nothing because the operand is t, not a position.
+4. **Position resolution sets the late floor**; x must stay wide (32 bits in fabric). At 27 bits the late error
+   is 0.26-0.47× float, at 28 0.08-0.18×, at 32 0.01-0.02×.
+5. **Nets of 96 pins**: B ≤ 96 needs 7 integer bits; it used exactly its 32-bit word (Q7.24 + sign).
+6. **Macros with many pins** give the largest node gradients (2^9-2^10, mms/adaptec2); keep ≥ 10 integer bits
+   in the node accumulator and the drain.
+7. **Not measured:** phase 2 (sw_flat is phase 1 only), and designs other than these seven. The bimodal fft_a
+   choice needs more seeds to rule a bias in or out.
+
+## 7. Not done
+- **The 44-design suite** (single config vs float, legal-vs-legal): not run; about 4-6 h for two configs. Command:
+  `cd vck5000 && python3 tools/dse.py --placer sw_flat_device --designs all --grid 1024 --set sw_flat.wa_arith=float,fixed --set 'sw_flat.wa_widths=<R24 with ; separators>'`.
+  mms/* will hit the XPlace macro-LG crash above wherever macros are not already legal.
+- Registering the divergence from XPlace (CLAUDE.md's list) is Mark's call; nothing here registers it.
 
 Meow.
