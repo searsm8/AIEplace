@@ -90,6 +90,9 @@ struct PlacerConfig {
     // #45 (Mark, 2026-11-06, model first): a fixed-point hpwl_gradient_CU to free its float DSPs (wa_fixed.cpp). Meow.
     bool wa_fixed = false;                // wa_arith = "fixed": the WA gradient and the stream HPWL in fixed point
     bool wa_fixed_compare = false;        // wa_arith = "compare": float path as usual, the fixed model beside it (wa_fixed_compare.csv)
+    std::string wa_widths;                // wa_widths = "key=value,...": the fixed model's widths (wa_fixed.cpp WaWidths); "" = defaults
+    std::vector<std::string> wa_compare;  // wa_compare = [...]: compare also measures these width sets ("name=...,key=value,...")
+    int wa_compare_every = 1;             // compare measures every this many iterations (1, 1 + n, ...)
     bool uses_record_stream() const { return wa_sums_tree || grad_merge_stream || hpwl_fixed; }
 };
 // Exits with a message on a missing required key or a config outside sw_flat's scope (D6). Meow.
@@ -262,6 +265,9 @@ struct Placer {
     void run_until(int last);
     void dump_schedule_trace(StopReason row_stop_reason) const;
 };
+
+// wa_fixed.cpp: exits with a message if a wa_widths / wa_compare spec does not parse. Meow.
+void validate_wa_widths(const std::string& spec);
 
 // def_writer.cpp: the placement in next.node_pos as <output_dir>/<design>.def, sw_only's COMPONENTS. Meow.
 void write_def(const Placer& placer, const std::string& output_dir);

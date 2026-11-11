@@ -117,6 +117,11 @@ PlacerConfig read_placer_config(const std::string& path)
     if (wa_arith != "float" && wa_arith != "fixed" && wa_arith != "compare") fail("[sw_flat] wa_arith must be float, fixed or compare");
     c.wa_fixed = wa_arith == "fixed";
     c.wa_fixed_compare = wa_arith == "compare";
+    c.wa_widths = cfg["sw_flat"]["wa_widths"].value_or(std::string());
+    validate_wa_widths(c.wa_widths);
+    if (const toml::array* specs = cfg["sw_flat"]["wa_compare"].as_array())
+        for (const auto& spec : *specs) { c.wa_compare.push_back(spec.value_or(std::string())); validate_wa_widths(c.wa_compare.back()); }
+    c.wa_compare_every = cfg["sw_flat"]["wa_compare_every"].value_or(1);
     if ((c.wa_fixed || c.wa_fixed_compare) && !(c.wa_sums_tree && c.grad_merge_stream && c.wa_exp_lut))
         fail("[sw_flat] wa_arith = fixed/compare models the CU: it needs wa_sums = tree, grad_merge = stream, wa_exp = lut");
     // The stream carries nets of 2..96 pins (the packer's IGNORE_NET_DEGREE): another mask would
