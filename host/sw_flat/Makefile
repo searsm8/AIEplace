@@ -24,6 +24,9 @@
 #                         designs at grid <= 1024, 30 iterations in, with mutants (test/density_force_check.sh). JOBS=n.
 #   make gather-read-model  #48 step 2: the force gather's field reads from the 64 dual-port banks, cells per
 #                         cycle at 2/4/8 lanes, in-order vs out-of-order issue, 4 designs (model/gather_read_model.sh).
+#   make check-wa-fixed   the fixed-point WA model (placer/wa_fixed.cpp) vs a double reference on mgc_fft_a: 32-bit
+#                         words meet it in both frames, the recommended widths stay at or below float's error, no
+#                         intermediate overflows (test/wa_fixed_check.sh). ~30 s.
 #   make gradient-bench   build/gradient_bench: the WA gradient with std::exp vs the PL's table, timed.
 #   make check-record-stream  sw_flat's record-stream gradient and HPWL (placer/record_stream.cpp) vs
 #                         hpwl_gradient_CU on the same positions, bit for bit, 6 designs
@@ -65,7 +68,10 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-wa-fixed check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
+check-wa-fixed: $(BUILD)/sw_flat_place
+	bash test/wa_fixed_check.sh
+
 check-database: $(BUILD)/flat_database_check
 	bash test/flat_database_check.sh
 

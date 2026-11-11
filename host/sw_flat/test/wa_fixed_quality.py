@@ -115,7 +115,9 @@ WIDTH_SETS_2 = [
 ]
 
 # The width set this study recommends: what C1 implements and test/wa_fixed_check.sh holds. Meow.
-RECOMMENDED = "name=g26_dsp,exp_frac=26,sum_frac=26,mul_frac=26,recip_bits=26,ax_a_bits=27,ax_x_bits=24,frame=gamma"
+RECOMMENDED = ("name=R24,frame=gamma,exp_frac=24,sum_frac=24,mul_frac=24,recip_bits=24,recip=newton,recip_table_bits=10,"
+               "ax_a_bits=27,ax_x_bits=24,pos_bits=32,d_bits=27,idx_frac=20")
+CHEAP = RECOMMENDED.replace("name=R24", "name=R22").replace("=24,", "=22,").replace("ax_x_bits=22", "ax_x_bits=24")
 
 # The fixed configurations the quality mode runs beside float (chosen from the widths tables). Meow.
 CONFIGS = {
