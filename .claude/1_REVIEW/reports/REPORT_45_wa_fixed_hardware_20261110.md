@@ -129,7 +129,7 @@ constrained at 3.33 ns), copied to `.claude/2_ARTIFACTS/wa_fixed_hw_20261111/ooc
 | fx24 | **400** | 169,390 | 159,735 | 7,189 | 99,564 | −0.079 (54) | 3.409 |
 | fx26t | 544 | 186,872 | 180,974 | 8,044 | 115,808 | −0.169 (89) | 3.499 |
 | fx26 | 576 | 185,725 | 182,280 | 8,038 | 115,788 | −0.067 (42) | 3.397 |
-| fx26s | 576 → see note | 186,121 | 181,997 | 8,014 | 115,472 | −0.067 (32) | 3.397 |
+| fx26s (first build) | 576 → 544 after fix (4b) | 186,121 | 181,997 | 8,014 | 115,472 | −0.067 (32) | 3.397 |
 | fx32 | 576 | 236,817 | 231,789 | 13,004 | 191,440 | −0.056 (32) | — |
 
 Block RAM tiles: float 146.5, fixed 125-132.5. URAM 64 in all (the reduced 128 K slot capacity).
@@ -156,7 +156,14 @@ split cost 2 slices, like fx26. Bound to fabric in 7321216 (still bit-exact); it
 the same URAM enable class as float. HLS's 2.40 ns estimate was optimistic by 1 ns for the fixed adds and shifts;
 float ops sit in full-latency DSPs, which is why float closes here.
 
-## 4b. fx26s with the low partial product in fabric — PENDING (Vivado rerun launched)
+## 4b. fx26s with the low partial product in fabric (measured, rerun at 7321216, same run dir)
+| variant | DSP58 | LUT | FF | WNS @3.33 (failing) | CP (ns) | stage B LUT / DSP |
+|---|---|---|---|---|---|---|
+| fx26s (fixed) | **544** | 191,563 | 184,576 | −0.087 (47) | 3.417 | 46,954 / 96 |
+| fx26t (for comparison) | 544 | 186,872 | 180,974 | −0.169 (89) | 3.499 | 42,152 / 96 |
+
+The exact split now costs what truncation costs in DSP (1 slice per a·x), plus 4.7 K LUT for the 32 fabric
+26×3 partial products and their adds. It changes no bit of the model, so it is the 26-bit choice for a·x.
 
 ## 5. The whole CU (estimated from the measured beat loop)
 `hpwl_gradient_CU` = 826 DSP (routed, build H): beat loop 794 (matches the float top exactly) + refresh_macro_pins
@@ -167,7 +174,7 @@ become integer adds in fabric, as the beat loop's adds did. So:
 |---|---|---|---|---|
 | fx24 | 400 | ~401 | **~425** | ~95 % |
 | fx26t | 544 | ~545 | ~281 | ~62 % |
-| fx26s (expected after fix) | 544 expected | ~545 | ~281 | ~62 % |
+| fx26s | 544 (4b) | ~545 | ~281 | ~62 % |
 | fx26 | 576 | ~577 | ~249 | ~55 % |
 | fx32 | 576 | ~577 | ~249 | ~55 % |
 
