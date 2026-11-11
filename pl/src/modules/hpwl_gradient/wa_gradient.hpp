@@ -28,18 +28,47 @@ static inline float gradient_add(float a, float b) {
 }
 
 // A large net's beats take the net's sums from stage B (net_sums, popped on its first real beat;
-// blocking, like B's bbox pop) in net position 0 -- every lane of a degree-16 beat is net 0. Meow.
+// the beat is held until they arrive, like B's bbox pop) in net position 0 -- every lane of a
+// degree-16 beat is net 0. Meow.
 static void wa_gradient(hls::stream<SumBeat>& sum_beats, hls::stream<NetSum>& net_sums, int num_beats, float inv_gamma,
                         float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot) {
     NetSum large_sum = {0.0f, 0.0f, 0.0f, 0.0f};   // the current large net's: only assigned, never computed on
+    // A large net's first beat that arrived before the net's sums: held here, so no read ever blocks. Meow.
+    SumBeat held;
+#pragma HLS ARRAY_PARTITION variable=held.x complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.a_plus complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.a_minus complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.s.Bp complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.s.Cp complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.s.Bm complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.s.Cm complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.slot_idx complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.empty complete dim=0
+    bool holding = false;
+    int beat = 0;
     // One beat of pins per cycle: turn each pin's net sums into its WA gradient, and add it into
-    // the gradient of the node the pin belongs to. Meow.
+    // the gradient of the node the pin belongs to.
+    // Free-running: both stream reads are read_nb, so a cycle with no beat (or a first beat whose net
+    // sums are not there yet) is a bubble whose `valid` is false, and the pipeline never stalls. A
+    // blocking read made every stage's registers and the grad_URAM enables wait on the FIFOs' empty_n.
+    // Bubbles only widen the gap between two updates of one node, so HAZARD_DISTANCE still holds. Meow.
 wa_gradient_loop:
-    for (int beat = 0; beat < num_beats; beat++) {
+    while (beat < num_beats) {
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=grad_URAM type=inter direction=RAW distance=pinrec::HAZARD_DISTANCE dependent=true
-        const SumBeat sb = sum_beats.read();
-        if (sb.flags.first) large_sum = net_sums.read();
+        SumBeat sb;
+        bool have_beat = holding;
+        if (holding) sb = held;
+        else         have_beat = sum_beats.read_nb(sb);
+        bool valid = have_beat;
+        if (have_beat && sb.flags.first) {
+            NetSum next_sum;
+            valid = net_sums.read_nb(next_sum);
+            if (valid) large_sum = next_sum;
+        }
+        holding = have_beat && !valid;
+        if (holding) held = sb;
+        if (valid) beat++;
         NetSums s = sb.s;
 #pragma HLS ARRAY_PARTITION variable=s.Bp complete dim=0
 #pragma HLS ARRAY_PARTITION variable=s.Cp complete dim=0
@@ -98,7 +127,7 @@ wa_gradient_loop:
                     hit = true; row = sb.slot_idx[i] / pinrec::BANKS; add = g[i];
                 }
             }
-            if (hit) grad_URAM[b][row] = gradient_add(grad_URAM[b][row], add);
+            if (valid && hit) grad_URAM[b][row] = gradient_add(grad_URAM[b][row], add);
         }
     }
 }

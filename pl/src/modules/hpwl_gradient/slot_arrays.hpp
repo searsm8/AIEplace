@@ -27,6 +27,19 @@ namespace plalgo {
 constexpr int SLOT_CAPACITY    = PL_SLOT_CAPACITY;               // on-chip slots per array
 constexpr int ROWS_PER_BANK    = SLOT_CAPACITY / pinrec::BANKS;   // 32K
 
+// A forced pipeline register (as Vitis's hls::reg, x_hls_utils.h, which plain g++ builds of this header
+// cannot include): one cycle of latency, no logic. Meow.
+template <typename T>
+#ifdef __SYNTHESIS__
+__attribute__((hls_preserve))
+#endif
+static T pipe_reg(T d) {
+#pragma HLS PIPELINE II=1
+#pragma HLS LATENCY min=1 max=1
+#pragma HLS INLINE off
+    return d;
+}
+
 // Slot-major DDR beat b holds slots 16b..16b+15 -> banks (b&1)*16 + j, row b>>1: sixteen distinct
 // banks, so a whole beat lands in one cycle. Shared by every array loaded or drained this way.
 // The load (load_pos_zero_grad) is in slot_passes.hpp: it uses hls::stream, and this header is also

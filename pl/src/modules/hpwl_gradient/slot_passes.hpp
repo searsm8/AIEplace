@@ -45,15 +45,18 @@ write_pos_slots:
 }
 
 // Zero grad_URAM's movable slots, a whole row (two slot beats) per cycle, on its own counter: it reads
-// nothing, so it never stalls and finishes in half the load's cycles. Meow.
+// nothing, so it never stalls and finishes in half the load's cycles. The row and the upper-half enable
+// pass through a register before the 128 URAMs: unregistered, the loop-init mux, counter and compare
+// reached their address and enable pins in one cycle (6 levels, the worst routed endpoints of build V1). Meow.
 static void zero_grad_slots(int movable_slot_beats, float grad_URAM[pinrec::BANKS][ROWS_PER_BANK]) {
 zero_grad_slots:
     for (int row = 0; row < (movable_slot_beats + 1) / 2; row++) {
 #pragma HLS PIPELINE II=1
-        const bool upper_movable = 2 * row + 1 < movable_slot_beats;   // the row's second beat
+        const int  row_reg       = pipe_reg(row);
+        const bool upper_movable = pipe_reg(2 * row + 1 < movable_slot_beats);   // the row's second beat
         for (int j = 0; j < pinrec::LANES; j++) {
-            grad_URAM[j][row] = 0.0f;
-            if (upper_movable) grad_URAM[j + pinrec::LANES][row] = 0.0f;
+            grad_URAM[j][row_reg] = 0.0f;
+            if (upper_movable) grad_URAM[j + pinrec::LANES][row_reg] = 0.0f;
         }
     }
 }
