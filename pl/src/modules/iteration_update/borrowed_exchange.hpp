@@ -21,7 +21,7 @@ constexpr int MAX_BORROWERS = pinrec::FUSED_MAX_BORROWERS;
 constexpr int RING_ROWS     = pinrec::BORROWED_BUFFER_ROWS;
 // An op touches one borrower's ring only (op.borrower), so a bank's MAX_BORROWERS rings share one BRAM, the
 // borrower in the address's top bits: 1024 x 32 is one RAMB36, where four 256-deep rings took four RAMB18
-// (2026-11-11; STEP's ring 256 RAMB18 -> 64 RAMB36, COMBINE's 128 -> 32). Meow.
+// (2026-11-11; STEP's ring 256 RAMB18 -> 64 RAMB36). STEP's send only; see merge_load_beat for COMBINE. Meow.
 constexpr int RING_SLOTS    = MAX_BORROWERS * RING_ROWS;
 
 static int ring_address(int borrower, int row_count) {
@@ -63,21 +63,23 @@ static int entry_for_bank(const FusedOp& op, int b) {
 // runs per axis (#48), so its ring has no second axis (128 BRAM18 that only ever held zeros, until 2026-11-11).
 // Loops over s and bank, never a run-time index: indexed writes put 4 mux trees on every register, and the
 // schedule of that loop did not finish in 90 min (2026-10-29). Meow.
+// The merge keeps a ring per (borrower, bank): with all borrowers in one BRAM, as STEP has, merge_beats did not
+// finish scheduling in 3 h 20 min (C-synth, 2026-11-11). Meow.
 static void merge_load_beat(const FusedOp& op, const pinrec::SlotBeat& block_beat,
-                            float ring_BRAM[pinrec::BANKS][RING_SLOTS], int beat_count_REG[MAX_BORROWERS]) {
+                            float ring_BRAM[MAX_BORROWERS][pinrec::BANKS][RING_ROWS], int beat_count_REG[MAX_BORROWERS]) {
 #pragma HLS INLINE
     for (int s = 0; s < MAX_BORROWERS; s++) {
         if (s != op.borrower) continue;
-        const int half = beat_count_REG[s] & 1, row = ring_address(s, beat_count_REG[s] >> 1);
+        const int half = beat_count_REG[s] & 1, row = (beat_count_REG[s] >> 1) & (RING_ROWS - 1);
         for (int b = 0; b < pinrec::BANKS; b++)
-            if ((b / pinrec::LANES) == half) ring_BRAM[b][row] = block_beat.v[b % pinrec::LANES];
+            if ((b / pinrec::LANES) == half) ring_BRAM[s][b][row] = block_beat.v[b % pinrec::LANES];
         beat_count_REG[s]++;
     }
 }
 
 // Merge, GROUP: each addressed bank of borrower s reads its next row; each lane an entry names takes that
 // value (the 32 -> 4 gather) and is marked held for the chain. Meow.
-static void merge_group(const FusedOp& op, const float ring_BRAM[pinrec::BANKS][RING_SLOTS],
+static void merge_group(const FusedOp& op, const float ring_BRAM[MAX_BORROWERS][pinrec::BANKS][RING_ROWS],
                         int next_row_REG[MAX_BORROWERS][pinrec::BANKS],
                         float addend_REG[MAX_BORROWERS][pinrec::LANES], bool held_REG[MAX_BORROWERS][pinrec::LANES]) {
 #pragma HLS INLINE
@@ -89,7 +91,7 @@ static void merge_group(const FusedOp& op, const float ring_BRAM[pinrec::BANKS][
         for (int b = 0; b < pinrec::BANKS; b++) {
             const int e = entry_for_bank(op, b);
             if (e < 0) continue;
-            entry_val[e] = ring_BRAM[b][ring_address(s, next_row_REG[s][b])];
+            entry_val[e] = ring_BRAM[s][b][next_row_REG[s][b] & (RING_ROWS - 1)];
             next_row_REG[s][b]++;
         }
     }
