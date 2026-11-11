@@ -328,8 +328,12 @@ void fixed_gradient(const Placer& p, const WaWidths& w, std::vector<wide> grad[2
     const int64_t t_last = lut_last << I;            // past it a = 0, so t is clamped there
     const Scaled step_scale = scaled((double)PL_LUT_STEP_NORM, w.gamma_bits);   // frame=gamma: u = 0.05 (m - t)
 
+    // At or past d_sat the index is forced to the table's end, so a = 0 exactly: a saturated d that the
+    // shift truncates to just under the end gives a ~ 6e-6, and the far pin's (1 + u) ~ -11 turns that
+    // into a 1e-4 gradient error on 2-pin nets (found in round 2, REPORT_45_wa_fixed_quality). Meow.
     auto lut_index = [&](int64_t d) {
-        const int64_t d_port = w.d_bits ? std::min(d, d_sat) >> d_shift : d;
+        if (w.d_bits && d >= d_sat) return t_last;
+        const int64_t d_port = d >> d_shift;
         headroom.note(Q_D_PORT, d_port);
         return std::min((int64_t)apply(d_port, lut_scale), t_last);
     };

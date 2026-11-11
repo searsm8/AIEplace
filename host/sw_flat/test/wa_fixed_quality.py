@@ -5,6 +5,8 @@
     wa_fixed_quality.py widths  [--every N] [--jobs J] [--threads T] suite/name ...
     wa_fixed_quality.py quality [--configs a,b] [--noise K] [--jobs J] [--threads T] suite/name ...
     wa_fixed_quality.py summary <work_dir>
+    wa_fixed_quality.py dse <name>=<DSE dir> ...     quality table from dse.py sweeps (one per config,
+                                                     each sweeping init_gamma); the first is the reference
 
 Every run is the D6 config (d6_config.py) at grid 1024 (Mark: one hardware grid for every design;
 the row cap can still lower it, final.txt says what ran) with the device-arithmetic switches of
@@ -258,9 +260,47 @@ def summarize_quality(root):
                   f"{float(base['final_hpwl_exact']) if base else float('nan'):.6e} | {base['final_overflow'] if base else '-'} |")
 
 
+def dse_mode(args):
+    """Per design and config: GP (masked, best) and post-DP HPWL over the init_gamma runs, as % of the
+    reference config's base run (init_gamma = 4), and the DP ratio vs XPlace. Meow."""
+    tables = {}
+    for spec in args.designs:
+        name, path = spec.split("=", 1)
+        rows = list(csv.DictReader(open(Path(path) / "dse_results.csv")))
+        tables[name] = rows
+    ref_name = next(iter(tables))
+    def num(row, key):
+        try:
+            return float(row[key])
+        except (KeyError, ValueError, TypeError):
+            return None
+    print("| design | config | runs | iterations | GP HPWL band vs ref base | post-DP band vs ref base | DP ratio vs XPlace (median, range) | exact overflow (median) | stops |")
+    print("|---|---|---|---|---|---|---|---|---|")
+    designs = sorted({(r["Suite"], r["Design"]) for r in tables[ref_name]})
+    for suite, design in designs:
+        ref_rows = [r for r in tables[ref_name] if (r["Suite"], r["Design"]) == (suite, design)]
+        base = next((r for r in ref_rows if abs(float(r.get("init_gamma", 4)) - 4.0) < 1e-12), ref_rows[0])
+        gp0, dp0 = num(base, "Best GP HPWL"), num(base, "Our DP HPWL")
+        for name, rows in tables.items():
+            mine = [r for r in rows if (r["Suite"], r["Design"]) == (suite, design)]
+            if not mine:
+                continue
+            gp = [100 * (num(r, "Best GP HPWL") / gp0 - 1) for r in mine if num(r, "Best GP HPWL")]
+            dp = [100 * (num(r, "Our DP HPWL") / dp0 - 1) for r in mine if num(r, "Our DP HPWL") and dp0]
+            ratio = sorted(num(r, "DP Ratio") for r in mine if num(r, "DP Ratio"))
+            ovf = sorted(num(r, "Our Exact OVFW") for r in mine if num(r, "Our Exact OVFW") is not None)
+            its = [int(r["Iters"]) for r in mine]
+            stops = ",".join(sorted({r.get("Stop Reason", "?") for r in mine}))
+            band = lambda v: f"{min(v):+.3f}..{max(v):+.3f}%" if v else "-"
+            rat = f"{statistics.median(ratio):.4f} ({ratio[0]:.4f}..{ratio[-1]:.4f})" if ratio else "-"
+            print(f"| {suite}/{design} | {name} | {len(mine)} | {min(its)}..{max(its)} | {band(gp)} | {band(dp)} | {rat} | "
+                  f"{statistics.median(ovf):.4f} | {stops} |" if ovf else
+                  f"| {suite}/{design} | {name} | {len(mine)} | {min(its)}..{max(its)} | {band(gp)} | {band(dp)} | {rat} | - | {stops} |")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("mode", choices=["widths", "quality", "summary"])
+    ap.add_argument("mode", choices=["widths", "quality", "summary", "dse"])
     ap.add_argument("designs", nargs="*")
     ap.add_argument("--every", type=int, default=25)
     ap.add_argument("--sets", type=int, default=1, help="widths: 1 = WIDTH_SETS, 2 = WIDTH_SETS_2")
@@ -273,6 +313,8 @@ def main():
     if args.mode == "summary":
         args.work_dir = args.designs[0] if args.designs else str(WORK)
         summary_mode(args)
+    elif args.mode == "dse":
+        dse_mode(args)
     elif args.mode == "widths":
         widths_mode(args)
     else:
