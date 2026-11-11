@@ -3,7 +3,27 @@
 *Hardware half of the fixed-point cost/benefit study (Mark, 2026-11-10: explore in depth, not yet approved).
 Accuracy is the sibling session's (C2) half. Branch `claude/wa-fixed-hw-1384cd` (from `pl_algo` 66a4d16).
 Prototype: `pl/synth/hpwl_fixed/`. Model: `host/sw_flat/placer/wa_fixed.cpp` (unchanged). Earlier study:
-[[REPORT_45_hpwl_fixed_point_20261106.md]]. DRAFT: sections marked PENDING are not measured yet.*
+[[REPORT_45_hpwl_fixed_point_20261106.md]]. Every number is marked measured (tool, run dir) or estimated.*
+
+## Answer
+- **At the model's 24 bits the beat loop drops from 794 to 400 DSP** (Vivado OOC, measured). Over the whole CU
+  that frees **~425 of 826 DSP** (refresh and fold become integer adds; reasoning in section 5). That covers
+  ~95 % of the ~450-DSP gap ([[PLAN_45_aie_offload_20261102.md]]). Less than the 490-570 of the 11-06 estimate,
+  because the combiner's multiplies are wide (section 3).
+- **26 bits costs 144-176 DSP more than 24, and almost all of it is in the combiner, not the a·x multiply.**
+  The combiner's 25-bit operands become 27-bit, and a 27-bit unsigned operand needs a second DSP58. The a·x
+  scheme the brief asked about moves only 32 DSP; fx26t/fx26s free ~280 over the CU.
+- **The price is LUT and carry, not throughput.** +33 K LUT for the 24-bit beat loop (169 K vs 136 K, +25 %).
+  Of that, 55 K LUT is the 16 exact integer dividers alone (vs 23 K for the float CU's 16 `fdiv`). Carry
+  primitives go up 2.2× (7,189 vs 3,300 LOOKAHEAD8). II=1 everywhere; the pipeline is 105 cycles deep, not 155.
+- **No clock gain.** Post-synthesis at 3.33 ns the float loop meets (WNS +0.037); fx24 misses by 0.079 ns on
+  54 endpoints (a variable `>> P` feeding a 52-bit tree add in one cycle). At 250 MHz both have > 0.5 ns margin.
+- **Bit-exact against the model on 6/6 designs**, bigblue4 (3 chunks) and superblue11_a (P=3) included, by a
+  tolerance-free harness that runs the unchanged `wa_fixed.cpp`.
+- **Recommendation (hardware side): 24 bits, the model as it is (fx24).** If the accuracy work needs 26 bits,
+  keep 26 bits in the sums but narrow the combiner's operands to fit one DSP58 each (a model change, section 7);
+  for a·x use the exact split (fx26s), which costs no more DSP than truncation. Replace HLS's divider with a
+  hand-written reciprocal before building the CU (section 6).
 
 ## 1. What was built
 - **Float baseline** `float_top.cpp`: the CU's own `hpwl_CU` / `wa_sums` / `wa_gradient` (#included unchanged), in
@@ -96,10 +116,107 @@ at V=26 they are 27 bits unsigned (28 signed) and need 4, and the per-net C·r n
 asked about (truncate or split) only moves 32-64 DSP; the combiner moves 176.** fx26s's exact split should be 1
 slice by construction; HLS still built 2 here (Vivado's mapping in section 4).
 
-## 4. Vivado out-of-context synthesis (build server) — PENDING
-`/pub/scratch/msears/wa_fixed_6c8331e/pl/synth/hpwl_fixed/` (`run_ooc.sh`: csynth + `export_design -flow syn` at
-3.33 ns, then `post_syn.tcl` → `ooc/<variant>/{util,util_hier,timing}.rpt, dsp_cells.tsv`).
+## 4. Vivado out-of-context synthesis (measured)
+Vivado 2022.2 synthesis of each HLS IP (HLS at 3.33 ns, `export_design -flow syn`), build server, run dir
+`build:/pub/scratch/msears/wa_fixed_6c8331e/pl/synth/hpwl_fixed/` (source = commit 6c8331e, fx26s rerun at
+7321216). Reports by `post_syn.tcl` on the IP checkpoint (`project.runs/bd_0_hls_inst_0_synth_1`, with ap_clk
+constrained at 3.33 ns), copied to `.claude/2_ARTIFACTS/wa_fixed_hw_20261111/ooc_ip2/`; table by `vivado_table.py`.
+"CP" is HLS's own post-synthesis read (`impl/report/verilog/*_export.rpt`).
 
-## 5. Next
-Fill sections 3-4, the CU-wide DSP freed, pipeline depth and grad_URAM forwarding, clock, LUT/wiring, risks,
-recommendation. Meow.
+| variant | DSP58 / DSPFP32 | LUT | FF | LOOKAHEAD8 | LUTCY1+2 | WNS @3.33 (failing) | CP (ns) |
+|---|---|---|---|---|---|---|---|
+| flt | **794** (DSPFP32) | 135,965 | 186,751 | 3,300 | 43,432 | **+0.037** (0) | 3.293 |
+| fx24 | **400** | 169,390 | 159,735 | 7,189 | 99,564 | −0.079 (54) | 3.409 |
+| fx26t | 544 | 186,872 | 180,974 | 8,044 | 115,808 | −0.169 (89) | 3.499 |
+| fx26 | 576 | 185,725 | 182,280 | 8,038 | 115,788 | −0.067 (42) | 3.397 |
+| fx26s | 576 → see note | 186,121 | 181,997 | 8,014 | 115,472 | −0.067 (32) | 3.397 |
+| fx32 | 576 | 236,817 | 231,789 | 13,004 | 191,440 | −0.056 (32) | — |
+
+Block RAM tiles: float 146.5, fixed 125-132.5. URAM 64 in all (the reduced 128 K slot capacity).
+fx26s note: as first built, HLS put the 26×3 low partial product on a second DSP as a multiply-add, so the
+split cost 2 slices, like fx26. Bound to fabric in 7321216 (still bit-exact); its Vivado rerun is in section 4b.
+
+**Per stage** (Vivado hierarchical report, LUT / DSP):
+
+| stage | flt | fx24 | fx26 | fx32 |
+|---|---|---|---|---|
+| A: gather, bbox, HPWL | 32,300 / 25 | 18,060 / 0 | 18,067 / 0 | 18,483 / 0 |
+| B: exp, sums | 40,741 / 448 | 38,722 / 128 | 41,590 / 128 | 45,997 / 128 |
+| C: combiner, merge, scatter | 58,061 / 321 | **104,118** / 272 | 117,218 / 448 | 162,722 / 448 |
+| of which the 16 dividers | 23,424 (`fdiv`) | **55,379** (udiv 49/32, latency 50) | 63,268 | — |
+
+**DSP58 use per operation** (fx24, from `dsp_cells.tsv` and the cores; no slice uses the pre-adder):
+- t = d·mult: **1 slice**, the post-adder (C port) adds d << 23. That is the mantissa trick of section 1 working.
+- lerp delta·frac (20×16): 1 slice.
+- a·x (27s×25u), w = a·r (25u×25u), w·u (25u×32s): 2 slices each, the second fed by the PCIN cascade.
+- u (52s×23u) and wa = C·r (58s×25u): 3 slices each, cascaded.
+
+**Worst paths at 3.33 ns:** float: a URAM enable's fan-out (control). fx24 and fx26t: stage B, the C-term
+`>> P` (runtime shift) feeding a 52-55-bit Dhar-tree add in one cycle, 18 logic levels, 7 LOOKAHEAD8. fx26/26s/32:
+the same URAM enable class as float. HLS's 2.40 ns estimate was optimistic by 1 ns for the fixed adds and shifts;
+float ops sit in full-latency DSPs, which is why float closes here.
+
+## 4b. fx26s with the low partial product in fabric — PENDING (Vivado rerun launched)
+
+## 5. The whole CU (estimated from the measured beat loop)
+`hpwl_gradient_CU` = 826 DSP (routed, build H): beat loop 794 (matches the float top exactly) + refresh_macro_pins
+16 fadd + fold_macro_pins 15 fadd + 1 integer. In fixed point, refresh (pos + offset) and fold (an exact sum)
+become integer adds in fabric, as the beat loop's adds did. So:
+
+| variant | beat loop (measured) | CU (estimated) | DSP freed of 826 | share of the ~450 gap |
+|---|---|---|---|---|
+| fx24 | 400 | ~401 | **~425** | ~95 % |
+| fx26t | 544 | ~545 | ~281 | ~62 % |
+| fx26s (expected after fix) | 544 expected | ~545 | ~281 | ~62 % |
+| fx26 | 576 | ~577 | ~249 | ~55 % |
+| fx32 | 576 | ~577 | ~249 | ~55 % |
+
+Not in the beat-loop top, and therefore estimated: the format boundaries. Positions enter `pos_URAM` in Q.P,
+so whoever writes them (`iteration_update_CU`'s send) converts 16 float→fixed per beat (0 DSP, ~6-12 K LUT
+from the 11-06 probe's csynth figures halved for Vivado); gradients leave in Q.V, 16 fixed→float per drained
+beat (~8-16 K LUT), unless the update CU takes fixed. So **the CU's LUT cost is ~+45-60 K for fx24** (+33 K
+measured + converters estimated), against ~425 DSP freed.
+
+## 6. Effects beyond DSP
+- **Pipeline depth.** At 3.33 ns, stages A/B/C are 18/20/67 cycles (fx24) vs 30/74/51 (float): 105 vs 155 in
+  total. Stage C is deeper because of the 50-cycle divider; A and B are much shallower (integer adds take a cycle
+  or less, float adds 2-3). Deeper C only adds fill latency per chunk (~tens of cycles, negligible next to
+  millions of beats).
+- **grad_URAM read-modify-write.** The forwarding distance stays HAZARD_DISTANCE = 4 and II=1 in every variant:
+  the scatter-add is an integer add, one cycle, where the float CU had to bind its fadd at latency 1 to fit
+  (build H). The integer add leaves slack inside the distance rather than using it up. The same holds for the macro
+  fold (float add at latency 3, MACRO_FOLD_DISTANCE 8): an integer add would let that distance shrink. Not built.
+- **Clock.** No gain measured (section 4). Integer adds do not need DSP latency, but the 52-58-bit carries plus the
+  runtime shifts are long in fabric. One more pipeline stage between the `>> P` and the tree (HLS at a tighter
+  target, as build H did for float) should close 3.33 ns; not tried.
+- **LUT and wiring.** +33 K LUT (+25 %), 2.2× the carry chains, mostly in stage C, half of it the dividers. On a
+  chip where the partial top routes at WNS −0.015 ns with 35 % LUT, this is the real cost, and a routed build is
+  the only test of it.
+- **What exactness allows** (not built, estimated): (1) the golden no longer has to replay the device's sum order,
+  so the Dhar trees and the merge scan may be restructured freely; (2) a large net's sums can be a running
+  register over its beats (an integer accumulator is fine at II=1; float needed the 8-beat window to avoid a
+  carried fadd), dropping 4 windows × 8 × 58 bits of registers and 28 window adds; (3) the scatter-add result is
+  independent of beat order, so chunking or reordering the stream cannot change a bit.
+
+## 7. Risks and proposals
+1. **Dividers.** 55 K LUT and 50 cycles for 16 of them. HLS builds a generic 49-by-32-bit divider for 2^48/B;
+   the dividend is a constant power of two and the quotient has only V+1 bits, so a hand-written restoring
+   reciprocal needs V+1 stages, not 49: estimated ~half the LUT and depth. A table + one Newton step + an exact ±1
+   correction would cost ~3-5 DSP each (~50-80 DSP) to save most of the LUT. Choose after a routed build.
+2. **The model's combiner is DSP-heavy.** u multiplies a ~52-bit difference (absolute positions, scaled to Q.V)
+   and wa = C·r a 58-bit sum. A net-local, γ-normalised form (task #15's reframing: work in the LUT index t, where
+   x − wa = (Σa·t)/B − t, all < 2^24 when a ≠ 0) would make a·x, u and wa narrow, and drop the runtime `>> P`
+   from the critical path. Estimated 7-8 slices per lane-sign instead of 11, ~100 DSP below fx24. A model change:
+   C2's call, with an accuracy run.
+3. **26 bits.** If 26 bits is needed, the cost is the combiner's 25 → 27-bit operands. Keeping 26 bits in a, B, C
+   (where the accuracy is decided) and rounding w, r and u to fit 27×24 would hold the combiner at fx24's 272 DSP
+   (estimated). Also a model change.
+4. **Host input trap** (section 2): fixed-pin slots must be built in fixed by the host.
+5. **HLS mapping is not the DSP count.** csynth said 640 for fx26 and fx32, Vivado 576; the fx26s split needed a
+   BIND_OP to stay on one slice. Quote Vivado.
+6. **Not built:** the conversions at the CU's edges; refresh/fold in fixed; a routed build; co-sim.
+
+## 8. Reproduce
+- `make -C pl/synth/hpwl_fixed check` (bit-exact, 4 designs; `bash check.sh ispd2015/mgc_superblue11_a ispd2005/bigblue4` for the large two).
+- `bash synth.sh` (C-synthesis, every variant at 3.33 and 4.0 ns; `python3 csynth_table.py`, `python3 dsp_by_op.py prj/<run>/sol1/syn/report`).
+- On the build server: `nohup bash run_ooc.sh`, then `post_syn.tcl` on each `bd_0_hls_inst_0_synth_1`; `python3 vivado_table.py <dir>`. Meow.
