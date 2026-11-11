@@ -82,7 +82,9 @@ struct WaWidths {
 WaWidths parse_widths(const std::string& spec)
 {
     WaWidths w;
-    std::stringstream items(spec);
+    std::string separated = spec;   // ';' too, so a spec passes through dse.py --set, which splits on ','. Meow.
+    std::replace(separated.begin(), separated.end(), ';', ',');
+    std::stringstream items(separated);
     std::string item;
     while (std::getline(items, item, ',')) {
         if (item.empty()) continue;
