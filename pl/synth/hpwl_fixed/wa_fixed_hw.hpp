@@ -276,7 +276,10 @@ static inline ap_int<Cfg::V + 30> ax_term(ap_uint<Cfg::V + 1> a, pos_t x, int po
         const ap_uint<V> a_low = a;
         const ap_int<POS_BITS - 3> x_hi = x >> 3;
         const ap_uint<3> x_lo = x;
-        const ap_int<V + POS_BITS + 2> split = (ap_int<V + POS_BITS + 2>(a_low * x_hi) << 3) + a_low * x_lo;
+        // Without the binding HLS puts this 26x3 product on a second DSP as a multiply-add (2026-11-11). Meow.
+        const ap_uint<V + 3> low_product = a_low * x_lo;
+#pragma HLS BIND_OP variable=low_product op=mul impl=fabric
+        const ap_int<V + POS_BITS + 2> split = (ap_int<V + POS_BITS + 2>(a_low * x_hi) << 3) + low_product;
         product = a[V] ? ap_int<V + POS_BITS + 2>(ap_int<V + POS_BITS + 2>(x) << V) : split;
     } else {
         product = a * x;

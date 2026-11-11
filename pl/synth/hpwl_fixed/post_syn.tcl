@@ -7,6 +7,8 @@ set run_dir [lindex $argv 0]
 set out_dir [lindex $argv 1]
 file mkdir $out_dir
 open_checkpoint [lindex [glob $run_dir/*.dcp] 0]
+# The HLS IP's OOC checkpoint keeps no clock: constrain ap_clk at the C-synthesis period. Meow.
+if {[llength [get_clocks -quiet]] == 0} { create_clock -period 3.33 -name ap_clk [get_ports ap_clk] }
 report_utilization -file $out_dir/util.rpt
 report_utilization -hierarchical -hierarchical_depth 6 -file $out_dir/util_hier.rpt
 report_timing_summary -max_paths 20 -file $out_dir/timing.rpt
