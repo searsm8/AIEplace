@@ -50,41 +50,38 @@ static int entry_for_bank(const FusedOp& op, int b) {
     return hit;
 }
 
-// Merge, BEAT: borrower s's next half-row of borrowed gradients (both axes), from its block, into its ring.
+// Merge, BEAT: borrower s's next half-row of borrowed gradients, from its block, into its ring. One axis: COMBINE
+// runs per axis (#48), so its ring has no second axis (128 BRAM18 that only ever held zeros, until 2026-11-11).
 // Loops over s and bank, never a run-time index: indexed writes put 4 mux trees on every register, and the
 // schedule of that loop did not finish in 90 min (2026-10-29). Meow.
-static void merge_load_beat(const FusedOp& op, const pinrec::SlotBeat block_beat[2],
-                            float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], int beat_count_REG[MAX_BORROWERS]) {
+static void merge_load_beat(const FusedOp& op, const pinrec::SlotBeat& block_beat,
+                            float ring_BRAM[MAX_BORROWERS][pinrec::BANKS][RING_ROWS], int beat_count_REG[MAX_BORROWERS]) {
 #pragma HLS INLINE
     for (int s = 0; s < MAX_BORROWERS; s++) {
         if (s != op.borrower) continue;
         const int half = beat_count_REG[s] & 1, row = (beat_count_REG[s] >> 1) & (RING_ROWS - 1);
         for (int b = 0; b < pinrec::BANKS; b++)
-            if ((b / pinrec::LANES) == half) {
-                ring_BRAM[s][0][b][row] = block_beat[0].v[b % pinrec::LANES];
-                ring_BRAM[s][1][b][row] = block_beat[1].v[b % pinrec::LANES];
-            }
+            if ((b / pinrec::LANES) == half) ring_BRAM[s][b][row] = block_beat.v[b % pinrec::LANES];
         beat_count_REG[s]++;
     }
 }
 
 // Merge, GROUP: each addressed bank of borrower s reads its next row; each lane an entry names takes that
 // value (the 32 -> 4 gather) and is marked held for the chain. Meow.
-static void merge_group(const FusedOp& op, const float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS],
+static void merge_group(const FusedOp& op, const float ring_BRAM[MAX_BORROWERS][pinrec::BANKS][RING_ROWS],
                         int next_row_REG[MAX_BORROWERS][pinrec::BANKS],
-                        float addend_REG[MAX_BORROWERS][2][pinrec::LANES], bool held_REG[MAX_BORROWERS][pinrec::LANES]) {
+                        float addend_REG[MAX_BORROWERS][pinrec::LANES], bool held_REG[MAX_BORROWERS][pinrec::LANES]) {
 #pragma HLS INLINE
-    float entry_val[2][pinrec::FUSED_GROUP_ENTRIES];
+    float entry_val[pinrec::FUSED_GROUP_ENTRIES];
 #pragma HLS ARRAY_PARTITION variable=entry_val complete dim=0
-    for (int e = 0; e < pinrec::FUSED_GROUP_ENTRIES; e++) { entry_val[0][e] = 0.0f; entry_val[1][e] = 0.0f; }
+    for (int e = 0; e < pinrec::FUSED_GROUP_ENTRIES; e++) entry_val[e] = 0.0f;
     for (int s = 0; s < MAX_BORROWERS; s++) {
         if (s != op.borrower) continue;
         for (int b = 0; b < pinrec::BANKS; b++) {
             const int e = entry_for_bank(op, b);
             if (e < 0) continue;
             const int row = next_row_REG[s][b] & (RING_ROWS - 1);
-            entry_val[0][e] = ring_BRAM[s][0][b][row];
-            entry_val[1][e] = ring_BRAM[s][1][b][row];
+            entry_val[e] = ring_BRAM[s][b][row];
             next_row_REG[s][b]++;
         }
     }
@@ -93,8 +90,7 @@ static void merge_group(const FusedOp& op, const float ring_BRAM[MAX_BORROWERS][
         for (int j = 0; j < pinrec::LANES; j++)
             for (int e = 0; e < pinrec::FUSED_GROUP_ENTRIES; e++)
                 if (op.valid[e] && op.lane[e] == j) {
-                    addend_REG[s][0][j] = entry_val[0][e];
-                    addend_REG[s][1][j] = entry_val[1][e];
+                    addend_REG[s][j] = entry_val[e];
                     held_REG[s][j] = true;
                 }
     }

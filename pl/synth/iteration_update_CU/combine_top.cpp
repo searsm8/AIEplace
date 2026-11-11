@@ -27,10 +27,9 @@ extern "C" void combine_top(
 #pragma HLS INTERFACE m_axi port=norms       bundle=gmem22 offset=slave
 #pragma HLS INTERFACE m_axi port=combined_x  bundle=gmem23 offset=slave
 #pragma HLS INTERFACE m_axi port=combined_y  bundle=gmem24 offset=slave
-    static float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS];
+    static float ring_BRAM[MAX_BORROWERS][pinrec::BANKS][RING_ROWS];
 #pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=1
 #pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=2
-#pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=3
 #pragma HLS BIND_STORAGE variable=ring_BRAM type=ram_2p impl=bram
     combine_pass(axis, num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats, movable, force_x, force_y,
                  cur_grad_x, cur_grad_y, next_grad_x, next_grad_y,
