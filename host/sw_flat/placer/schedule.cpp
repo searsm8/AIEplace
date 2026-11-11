@@ -59,7 +59,12 @@ void Placer::update_precond_weights()
         a2_terms[i] = a2;
         if (cfg.enable_preconditioning) precond_weight[slot] = std::max(1.0f, pins + a2);
     }
-    const float a1_norm = reduce_sum(a1_terms), a2_norm = reduce_sum(a2_terms);
+    set_precond_norms(reduce_sum(a1_terms), reduce_sum(a2_terms));
+}
+
+// update_precond_weights' scalars from |a1|_1 and |a2|_1; the device loop passes STEP's norms. Meow.
+void Placer::set_precond_norms(float a1_norm, float a2_norm)
+{
     precond_kappa = a2_norm / (a1_norm + a2_norm + 1e-8f);
     density_force_fraction = last_gden_L1 / (last_gwl_L1 + last_gden_L1 + 1e-8f);
     precond_a1_norm = a1_norm;
@@ -73,6 +78,13 @@ void Placer::record_iteration_results()
     PhaseTimer timer{time_metrics};
     float hpwl = cfg.hpwl_fixed ? stream_wirelength(true) : total_wirelength(cfg.ignore_net_degree, true);
     float overflow = cfg.overflow_snapshot ? snapshot_overflow : compute_overflow(true);
+    record_iteration_results(hpwl, overflow);
+}
+
+// The histories and the best trackers, from HPWL and overflow measured elsewhere (the device loop's come from
+// the device's HPWL and the host's deposit). Meow.
+void Placer::record_iteration_results(float hpwl, float overflow)
+{
     hpwl_history.push_back(hpwl);
     ovfw_history.push_back(overflow);
     if (iteration < BEST_SOL_MIN_ITER) return;

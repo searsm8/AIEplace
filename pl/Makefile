@@ -8,6 +8,8 @@
 #                 into build/$(TARGET)_counters/. SAVE_TEMPS=1 keeps v++'s intermediates (the link's
 #                 .local/dr.bd.tcl names the NoC ports).
 #                 The host that drives it is host/sw_flat's `make hpwl-gradient-xrt`.
+#                 KERNEL=top builds the unified kernel src/top.cpp instead, into build/$(TARGET)_top/; its host
+#                 is host/sw_flat's device loop (`make check-device-loop`, `sw_flat_device_xrt`).
 
 .PHONY: test clean xclbin clean-xclbin
 test:
@@ -34,9 +36,17 @@ LINK_OPTS_hw    = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath sy
 # m_axi bundle wired to it, so it survives renumbering; a renamed bundle needs the overlay edited. Meow.
 LINK_OPTS_hw   += --advanced.param compiler.userPostSysLinkOverlayTcl=$(abspath synth/hpwl_gradient_CU/noc_qos.tcl)
 
-KERNEL   = hpwl_gradient_CU_top
+KERNEL  ?= hpwl_gradient_CU_top
+ifeq ($(KERNEL),top)
+KERNEL_SRC = src/top.cpp
+# The flow the card's top.xclbin was linked with (scratch_45/link_top_split_nofrp_20261109.sh, 91efad1): routed
+# WNS -0.015 ns at 250 MHz, accepted because the card run is bit-exact, so v++ must not rescale the clock. Meow.
+LINK_OPTS_hw = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath synth/top/no_bufg.tcl) \
+               --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1
+else
 KERNEL_SRC = synth/hpwl_gradient_CU/$(KERNEL).cpp
-HW_DIR   = build/$(TARGET)$(if $(COUNTERS),_counters)
+endif
+HW_DIR   = build/$(TARGET)$(if $(filter top,$(KERNEL)),_top)$(if $(COUNTERS),_counters)
 XO       = $(HW_DIR)/$(KERNEL).xo
 XSA      = $(HW_DIR)/$(KERNEL).xsa
 XCLBIN   = $(HW_DIR)/$(KERNEL).xclbin

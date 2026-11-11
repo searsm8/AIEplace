@@ -37,6 +37,15 @@
 #   make hpwl-gradient-xrt  hpwl_gradient_CU through XRT (pl/'s `make xclbin`) vs the same CU in g++, bit for
 #                         bit (test/hpwl_gradient_xrt.sh). Needs `source ../../setup_env.sh`; TARGET=sw_emu
 #                         (default) | hw_emu | hw picks the xclbin and the emulation mode.
+#   make check-device-loop  the device-resident loop (device_loop.cpp: data stays on the device, only scalars cross
+#                         per iteration) vs Placer, bit for bit: the schedule trace and the device state after
+#                         ITERATIONS (12) iterations including initialization, and host mutants that must fail
+#                         (test/device_loop_check.sh). BACKEND=xrt (default) runs the `top` kernel through XRT:
+#                         TARGET=sw_emu (default) | hw_emu | hw; XCLBIN defaults to ../../pl/build/$(TARGET)_top/top.xclbin
+#                         (`make -C ../../pl xclbin KERNEL=top`); needs `source ../../setup_env.sh`. BACKEND=model
+#                         runs top() in g++, no Vitis. DESIGNS="suite/name ..." overrides the designs.
+#   make device           build/sw_flat_device (top() in g++) and build/sw_flat_device_xrt (XRT): the placer
+#                         driver for the device loop (device_main.cpp).
 #   make clean
 
 REPO     := ../..
@@ -65,7 +74,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
 check-database: $(BUILD)/flat_database_check
 	bash test/flat_database_check.sh
 
@@ -166,6 +175,27 @@ $(BUILD)/top_xrt.o: test/top_check.cpp
 	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DTOP_XRT $(CXXFLAGS) -c $< -o $@
 $(BUILD)/top_xrt: $(BUILD)/flat_database.o $(BUILD)/top_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
+
+# The device loop: device_loop.cpp compiled twice, without XRT (top() in g++ only) and with it. Meow.
+BACKEND ?= xrt
+DEVICE_XRT_LIBS = -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
+check-device-loop: $(BUILD)/device_loop_check$(if $(filter xrt,$(BACKEND)),_xrt)
+	BACKEND=$(BACKEND) TARGET=$(TARGET) bash test/device_loop_check.sh $(DESIGNS)
+
+device: $(BUILD)/sw_flat_device $(BUILD)/sw_flat_device_xrt
+
+$(BUILD)/device_loop.o $(BUILD)/device_loop_check.o $(BUILD)/device_main.o: CPPFLAGS += -Ipacker
+$(BUILD)/device_loop_xrt.o: device_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DDEVICE_LOOP_XRT $(CXXFLAGS) -c $< -o $@
+$(BUILD)/device_loop_check: $(BUILD)/flat_database.o $(BUILD)/device_loop_check.o $(BUILD)/device_loop.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/device_loop_check_xrt: $(BUILD)/flat_database.o $(BUILD)/device_loop_check.o $(BUILD)/device_loop_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+$(BUILD)/sw_flat_device: $(BUILD)/flat_database.o $(BUILD)/device_main.o $(BUILD)/device_loop.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/sw_flat_device_xrt: $(BUILD)/flat_database.o $(BUILD)/device_main.o $(BUILD)/device_loop_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
 
 check-placer: $(BUILD)/sw_flat_place
 	bash test/placer_check.sh

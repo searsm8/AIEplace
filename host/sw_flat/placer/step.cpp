@@ -17,13 +17,25 @@ namespace sw_flat {
 // gradient at the new point is the next iteration's (Placer::run), and so is the BB step from it. Meow.
 void Placer::take_step()
 {
-    float a_next = (1.0f + sqrtf(4.0f * nesterov_ak * nesterov_ak + 1.0f)) / 2.0f;
-    momentum_coeff = cfg.enable_momentum ? (nesterov_ak - 1.0f) / a_next : 0.0f;
-    nesterov_ak = a_next;
-
+    advance_momentum();
     cache_state();
     step_all_nodes();
     send_borrowed_positions();
+}
+
+void Placer::advance_momentum()
+{
+    float a_next = (1.0f + sqrtf(4.0f * nesterov_ak * nesterov_ak + 1.0f)) / 2.0f;
+    momentum_coeff = cfg.enable_momentum ? (nesterov_ak - 1.0f) / a_next : 0.0f;
+    nesterov_ak = a_next;
+}
+
+// estimate_initial_step's trial step: init_step_seed site widths. Meow.
+float Placer::initial_trial_step() const
+{
+    const float site_width = design.site_width > 0.0f ? design.site_width : design.row_height;
+    if (site_width <= 0.0f) { fprintf(stderr, "sw_flat: the design has neither a site width nor a row height\n"); exit(1); }
+    return cfg.init_step_seed * site_width;
 }
 
 // XPlace estimate_initial_learning_rate (initializer.py:171): one trial step of init_step_seed site
@@ -33,9 +45,7 @@ void Placer::estimate_initial_step()
     combine_gradients();
     cache_state();
 
-    const float site_width = design.site_width > 0.0f ? design.site_width : design.row_height;
-    if (site_width <= 0.0f) { fprintf(stderr, "sw_flat: the design has neither a site width nor a row height\n"); exit(1); }
-    step_length    = cfg.init_step_seed * site_width;
+    step_length    = initial_trial_step();
     momentum_coeff = 0.0f;
     step_all_nodes();
     send_borrowed_positions();

@@ -368,7 +368,7 @@ float Placer::stream_wirelength(bool at_probe) const
 {
     int64_t totals[2];
     stream_hpwl_fixed(at_probe, totals);
-    return (float)std::ldexp((double)(totals[0] + totals[1]), -pinrec::HPWL_FRAC_BITS);
+    return hpwl_from_fixed(totals);
 }
 
 void Placer::stream_hpwl_fixed(bool at_probe, int64_t totals[2]) const
