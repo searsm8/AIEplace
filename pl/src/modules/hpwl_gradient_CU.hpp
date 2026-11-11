@@ -38,6 +38,7 @@
 // renamed) and hpwl_gradient_computer (gradient_beat_loop), @ 41f2193. Meow.
 
 #include "modules/hpwl_gradient/slot_arrays.hpp"
+#include "modules/hpwl_gradient/slot_passes.hpp"
 #include "modules/hpwl_gradient/record_gather.hpp"
 #include "modules/hpwl_gradient/record_fetch.hpp"
 #include "modules/hpwl_gradient/wa_gradient.hpp"   // includes wa_sums, hpwl_CU

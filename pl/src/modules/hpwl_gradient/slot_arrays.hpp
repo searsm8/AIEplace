@@ -28,30 +28,9 @@ constexpr int SLOT_CAPACITY    = PL_SLOT_CAPACITY;               // on-chip slot
 constexpr int ROWS_PER_BANK    = SLOT_CAPACITY / pinrec::BANKS;   // 32K
 
 // Slot-major DDR beat b holds slots 16b..16b+15 -> banks (b&1)*16 + j, row b>>1: sixteen distinct
-// banks, so a whole beat lands in one cycle. Shared by every array loaded or drained this way. Meow.
-//
-// Load pos_URAM, one beat (16 floats, half a row) per cycle, zeroing grad_URAM's movable slots in
-// the same cycle: separate arrays, so the zeroing costs no extra cycles. Meow.
-static void load_pos_zero_grad(const pinrec::SlotBeat* pos_DDR, int num_slot_beats, int movable_slot_beats,
-                               float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
-                               float grad_URAM[pinrec::BANKS][ROWS_PER_BANK] PL_MARKS_PARAM) {
-load_pos_zero_grad:
-    for (int b = 0; b < num_slot_beats; b++) {
-#pragma HLS PIPELINE II=1
-        PL_MARK_LAST(b, num_slot_beats, MARK_LOAD)
-        const pinrec::SlotBeat beat = pos_DDR[b];
-        const bool movable = b < movable_slot_beats;
-        for (int j = 0; j < pinrec::LANES; j++) {
-            if (b & 1) {
-                pos_URAM[j + pinrec::LANES][b >> 1] = beat.v[j]; // load pos_URAM with chunk
-                if (movable) grad_URAM[j + pinrec::LANES][b >> 1] = 0.0f; // zero out all movable entries in grad_URAM
-            } else {
-                pos_URAM[j][b >> 1] = beat.v[j];
-                if (movable) grad_URAM[j][b >> 1] = 0.0f;
-            }
-        }
-    }
-}
+// banks, so a whole beat lands in one cycle. Shared by every array loaded or drained this way.
+// The load (load_pos_zero_grad) is in slot_passes.hpp: it uses hls::stream, and this header is also
+// built into plain g++ code (sw_flat's record_stream.cpp, for macro_pin_tree). Meow.
 
 static void drain_slot_array(const float src_URAM[pinrec::BANKS][ROWS_PER_BANK], int num_slot_beats,
                              pinrec::SlotBeat* dst_DDR PL_MARKS_PARAM) {
