@@ -13,6 +13,7 @@
 #include "xrt/xrt_bo.h"
 #include "xrt/xrt_device.h"
 #include "xrt/xrt_kernel.h"
+#include "experimental/xrt_xclbin.h"
 #endif
 
 #include <algorithm>
@@ -123,19 +124,61 @@ public:
 
 #ifdef DEVICE_LOOP_XRT
 // The `top` kernel of an xclbin. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C); under
-// XCL_EMULATION_MODE it is the emulator. Meow.
+// XCL_EMULATION_MODE it is the emulator.
+//
+// sw_emu (Vitis 2022.2) cannot pass a by-value struct argument: an 8-byte one crashes the emulated CU and top's
+// 20-byte UpdateScalars arrives as zeros. pl/Makefile's sw_emu kernel therefore takes step_scalars as its five
+// fields and drops the unread combine_scalars (FLAT_EXTRA_ARGS more ports); seeing that port count, the binder
+// expands the struct. The card's kernel takes the struct as it is. Meow.
 class XrtBackend : public TopBackend {
+    static constexpr int FLAT_EXTRA_ARGS = 3;
     xrt::device device;
+    xrt::uuid uuid;
     xrt::kernel kernel;
     xrt::run run;
     std::array<xrt::bo, NUM_BUFFERS> bos;
+    bool flat_scalars = false;
+    int scalars_arg = -1;   // the table's index of step_scalars
+
+    // A table index as this kernel's port index. Meow.
+    int port(int table_index) const { return flat_scalars && table_index > scalars_arg + 1 ? table_index + FLAT_EXTRA_ARGS : table_index; }
+
+    template <class T>
+    void bind_one(int table_index, T& value) {
+        if constexpr (std::is_same_v<T, plalgo::UpdateScalars>) {
+            if (flat_scalars) {
+                if (table_index != scalars_arg) return;   // combine_scalars: no port
+                run.set_arg(table_index + 0, value.step_length);
+                run.set_arg(table_index + 1, value.momentum_coeff);
+                run.set_arg(table_index + 2, value.lambda_area_coef);
+                run.set_arg(table_index + 3, value.precond_enabled);
+                run.set_arg(table_index + 4, value.step_from_norms);
+                return;
+            }
+        }
+        run.set_arg(port(table_index), value);
+    }
 public:
-    explicit XrtBackend(const std::string& xclbin)
+    XrtBackend(const std::string& xclbin, const TopConstants& constants)
         : device(std::getenv("XRT_DEVICE_BDF") ? xrt::device(std::string(std::getenv("XRT_DEVICE_BDF"))) : xrt::device(0)),
-          kernel(device, device.load_xclbin(xclbin), "top"), run(kernel) {}
+          uuid(device.load_xclbin(xclbin)), kernel(device, uuid, "top"), run(kernel) {
+        int table_size = 0;
+        for_each_indexed(top_arguments(TopArgs{}, constants, [](Buffer b) { return b; }), [&](int index, const auto& value) {
+            table_size++;
+            if constexpr (std::is_same_v<std::decay_t<decltype(value)>, plalgo::UpdateScalars>)
+                if (scalars_arg < 0) scalars_arg = index;
+        });
+        const int kernel_args = (int)xrt::xclbin(xclbin).get_kernel("top").get_num_args();
+        flat_scalars = kernel_args == table_size + FLAT_EXTRA_ARGS;
+        if (!flat_scalars && kernel_args != table_size) {
+            fprintf(stderr, "device_loop: %s's top has %d arguments, the binding table %d: update top_arguments\n",
+                    xclbin.c_str(), kernel_args, table_size);
+            exit(2);
+        }
+    }
     // XRT rejects a zero-size bo, so an empty array (no macro pins) gets a few bytes the kernel never reads. Meow.
     void allocate(Buffer buffer, size_t bytes, int first_arg) override {
-        bos[buffer] = xrt::bo(device, std::max<size_t>(bytes, 64), kernel.group_id(first_arg));
+        bos[buffer] = xrt::bo(device, std::max<size_t>(bytes, 64), kernel.group_id(port(first_arg)));
     }
     void write(Buffer buffer, const void* src, size_t bytes) override {
         if (!bytes) return;
@@ -148,18 +191,18 @@ public:
         bos[buffer].read(dst, bytes, 0);
     }
     void bind(const TopArgs& a, const TopConstants& c) override {
-        for_each_indexed(top_arguments(a, c, [&](Buffer b) { return bos[b]; }), [&](int index, auto& value) { run.set_arg(index, value); });
+        for_each_indexed(top_arguments(a, c, [&](Buffer b) { return bos[b]; }), [&](int index, auto& value) { bind_one(index, value); });
     }
     void start() override { run.start(); }
     void wait() override { run.wait(); }
 };
 #endif
 
-std::unique_ptr<TopBackend> make_backend(const std::string& xclbin)
+std::unique_ptr<TopBackend> make_backend(const std::string& xclbin, const TopConstants& constants)
 {
     if (xclbin.empty()) return std::make_unique<ModelBackend>();
 #ifdef DEVICE_LOOP_XRT
-    return std::make_unique<XrtBackend>(xclbin);
+    return std::make_unique<XrtBackend>(xclbin, constants);
 #else
     fprintf(stderr, "device_loop: built without XRT (-DDEVICE_LOOP_XRT), cannot load %s\n", xclbin.c_str());
     exit(2);
@@ -172,7 +215,7 @@ size_t bytes_of(const std::vector<T>& v) { return v.size() * sizeof(T); }
 } // namespace
 
 DeviceLoop::DeviceLoop(Placer& host_placer, const std::string& xclbin, Mutant mutant_kind)
-    : host(host_placer), backend(make_backend(xclbin)), mutant(mutant_kind), norms(plalgo::NUM_NORMS, 0.0f)
+    : host(host_placer), xclbin_path(xclbin), mutant(mutant_kind), norms(plalgo::NUM_NORMS, 0.0f)
 {
     const PlacerConfig& cfg = host.cfg;
     if (!cfg.grad_merge_stream || !cfg.wa_sums_tree || !cfg.hpwl_fixed || !cfg.wa_exp_lut || !cfg.reductions_lanes ||
@@ -244,6 +287,7 @@ void DeviceLoop::upload()
     constants.filler_beat_offset = (int)(L.first_filler_slot / LANES);
     constants.num_filler_beats = (int)((num_slots - L.first_filler_slot) / LANES);
     constants.num_table_rows = (int)step_constants.table.size();
+    backend = make_backend(xclbin_path, constants);
 
     // Each buffer in the memory group of the first argument it is bound to. Meow.
     std::array<int, NUM_BUFFERS> first_arg;

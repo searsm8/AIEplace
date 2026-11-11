@@ -79,7 +79,8 @@ private:
     void swap_state();
 
     Placer& host;
-    std::unique_ptr<TopBackend> backend;
+    std::string xclbin_path;
+    std::unique_ptr<TopBackend> backend;   // made by upload(), which knows the constants
     Mutant mutant;
     TopConstants constants;
     long num_slots = 0;
