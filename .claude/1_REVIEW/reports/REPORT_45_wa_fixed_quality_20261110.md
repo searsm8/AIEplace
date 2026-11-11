@@ -4,19 +4,38 @@
 [[REPORT_45_hpwl_fixed_point_20261106.md]]. Mark's decision 2026-11-10: explore fixed point for the WA
 gradient and produce a cost/benefit analysis; NOT yet a registered divergence from XPlace.*
 
-**STATUS: in progress.** Sections 1-3 are measured; the recommendation (top) is provisional until the
-round-2 width sweep and the quality runs (section 5) land.
+**STATUS: in progress.** Sections 1-4 are measured; the quality runs (section 5) are running.
 
-## Model configuration for C1 (provisional)
+## Model configuration for C1 (R24; recommended on gradient error, quality runs pending)
 
 ```
 [sw_flat] wa_arith = "fixed"
-wa_widths = "name=g24,frame=gamma,exp_frac=24,sum_frac=24,mul_frac=24,recip_bits=24,ax_a_bits=27,ax_x_bits=24"
+wa_widths = "name=R24,frame=gamma,exp_frac=24,sum_frac=24,mul_frac=24,recip_bits=24,recip=newton,recip_table_bits=10,ax_a_bits=27,ax_x_bits=24,pos_bits=32,d_bits=27,idx_frac=20"
 ```
-(all other widths at their `WaWidths` defaults: pos_bits 27, idx_frac 16, recip = divide, gamma_bits 24.)
-Operation order: `host/sw_flat/placer/wa_fixed.cpp` header comment, "frame=gamma" block. **This changes the
-order of operations from the 2026-11-06 model** (which is `frame=die`, still the default): C, the weighted
-mean and u are computed from each side's extreme pin in LUT steps, so no product involves a position or 1/γ.
+(`gamma_bits` 24 and `off_frac` 24 at their defaults; the string is `wa_fixed_quality.py RECOMMENDED`, held by
+`make check-wa-fixed`.) Per net and axis, in this order (`host/sw_flat/placer/wa_fixed.cpp` header comment):
+
+| step | operation | word |
+|---|---|---|
+| x | floor(node 2^P) + floor(offset 2^P); P = 31 − ⌈log2(2·die)⌉ (fft_a 10, adaptec1 16, superblue11_a 8) | 32 signed, fabric (adds and compares only) |
+| hi, lo | max, min over the net's pins | 32 |
+| d | hi − x (plus side), x − lo (minus side) | 32 |
+| saturate | **d ≥ d_sat ⇒ t = t_last (a = 0 exactly)**; else d_port = d >> d_shift. d_sat = ⌈241·0.05·γ·2^P⌉ and d_shift = max(0, bits(d_sat) − 27): host scalars, per iteration | d_port 27 signed |
+| t | (d_port · lut_mult) >> shift, lut_mult a 24-bit mantissa of 2^(20−P+d_shift)/(0.05γ), clamped at t_last = 241·2^20 | Q.20, < 2^28 |
+| a | lo[i] − ((lo[i] − lo[i+1]) · frac) >> 20, i = t >> 20, frac = t mod 2^20, lo[i] = round(exp(−0.05 i)·2^24); 0 for i ≥ 241 | Q.24 |
+| B | Σ a | Q.24, ≤ 2^31 |
+| C | Σ (min(a, 2^26 − 1) · (t >> 5)) >> (24 + 15 − 24): a on the DSP58's 27-bit port, t on its 24-bit port | Q.24 |
+| r | 1/B: normalize B to m ∈ [1, 2) (leading one k), seed from a 2^10-entry table at the cell middle, one Newton step y(2 − m y) at 28 fraction bits, keep 24: rm ∈ (2^23, 2^24] | 26 |
+| m | (C · rm) >> (24 + 24 + k − 24): the side's a-weighted mean t | Q.24 |
+| w | (a · rm) >> (24 + 24 + k − 24) | Q.24 |
+| u | (m − t·2^(24−20)) · 0.05 (0.05 as a 24-bit mantissa) | Q.24, \|u\| ≤ 12.1 |
+| g | w + (w · u) >> 24 per side; lane gradient g+ − g− | Q.24 |
+| node | exact sum of its lanes, then the macro fold, then one conversion to float | Q.24, 40 bits |
+
+**Two changes from the 2026-11-06 model** (which is `frame=die` with 24-bit words and 27-bit x, still the
+code default): the gamma frame (C, m and u from each side's extreme pin in LUT steps, so no product involves a
+position or 1/γ), and x widened to 32 bits with d saturated into the 27-bit multiplier port. A cheaper set,
+**R22** (22-bit words, everything else the same), is the cheapest found that stays within ~2× float's error.
 
 ## 1. What was built (commits 528a13e, ad4e0c1, 1484d2c)
 
@@ -125,7 +144,52 @@ mode and reports it in `compare`). Needed bits / word bits, worst over the run, 
 - **mgc_pci_bridge32_b stops on `divergence_guard` at grid 1024** in the float golden (round-1 compare run),
   not on convergence; its quality numbers are about the guard's pick.
 
-## 4. Round 2 (running)
+## 4. Round 2: wide x, d saturated into the port, finer index
+
+**Basis** as section 2, every 25 iterations, all seven designs; `results/wa_fixed_quality/widths2/`. Around
+the gamma frame with a on the 27 port and t on the 24 port of one DSP58 for a·t: x and d at 32 bits in fabric
+(`pos_bits=32`), d saturated at the table's end and shifted into a 27-bit port (`d_bits=27`), LUT index 20
+fraction bits; then each word narrowed in turn.
+
+**A model bug found and fixed here (187eb07).** The first round-2 run showed intermittent single-slot errors of
+1 % (max_err 1e-2..3e-1) on every set with `d_bits`. Cause: a d saturated to d_sat and shifted could truncate t
+to *just under* the table's end, giving a ≈ 6e-6 instead of 0, which the far pin's (1 + u) ≈ −11 turned into
+a 1e-4 gradient error on 2-pin nets. The rule is now **d ≥ d_sat forces t to the table's end** (one comparator
+in hardware). After the fix the saturated path equals the unsaturated one (adaptec1 iteration 51: max_err
+3.0e-3 → 5.8e-5). **C1 must implement the saturation the same way.** Round 2 was rerun from scratch.
+
+**Median rel_rms as a multiple of float's, early / late** (max_err in section 4's data files):
+
+| design | g26_dsp (x 27, idx 16) | R24 = g24_p32 (+newton10 ≈ same) | R22 = g22_p32 | g20_p32 | g18_p32 | g24_p28 (x 28) |
+|---|---|---|---|---|---|---|
+| mgc_fft_a | 0.72 / 0.40 | 0.16 / 0.01 | 0.36 / 0.03 | 1.43 / 0.11 | 5.9 / 0.42 | 0.22 / 0.18 |
+| mgc_pci_bridge32_b | 1.04 / 0.34 | 0.22 / 0.01 | 0.50 / 0.03 | 1.90 / 0.13 | 7.5 / 0.51 | 0.23 / 0.10 |
+| adaptec1 | 1.00 / 0.44 | 0.25 / 0.02 | 0.75 / 0.07 | 2.89 / 0.26 | 11 / 0.99 | 0.26 / 0.12 |
+| bigblue4 | 0.83 / 0.27 | 0.16 / 0.02 | 0.50 / 0.06 | 1.95 / 0.21 | 7.8 / 0.84 | 0.17 / 0.08 |
+| mgc_superblue11_a | 0.65 / 0.47 | 0.12 / 0.01 | 0.30 / 0.03 | 1.14 / 0.11 | 4.5 / 0.42 | 0.14 / 0.14 |
+| mms/adaptec1 | 1.17 / 0.42 | 0.29 / 0.02 | 0.80 / 0.06 | 3.09 / 0.23 | 12 / 0.92 | 0.29 / 0.13 |
+| mms/adaptec2 | 0.36 / 0.26 | 0.10 / 0.02 | 0.29 / 0.05 | 1.06 / 0.21 | 3.9 / 0.78 | 0.10 / 0.09 |
+
+**Worst-slot error (max_err), early, as a multiple of float's:** R24 0.13-0.7 on every design; R22 0.3-2.4
+(2.4 on pci_bridge32_b, 1.9 on bigblue4); g20 up to 8.
+
+**Narrowing one word at a time from R24** (late ×float, range over the 7 designs):
+- reciprocal: exact divide = Newton 10-bit seed = float fdiv island (0.01-0.02); 20-bit reciprocal 0.02-0.05.
+  **No divider is needed**: a 1 K-entry seed ROM and one Newton step reach the exact divide.
+- final multiplies (m, w, w·u): 22 bits 0.02-0.06; 20 bits 0.09-0.23.
+- exp words (a, B): 20 bits 0.10-0.25, and early max_err up to 2× float.
+- the C sum at 20 bits: no change (C's error is dominated by a's).
+- d on a 24-bit port instead of 27: late unchanged, early 2-8× worse than R24 (≈ float on bigblue4).
+- γ scalar at 18 bits: 0.02-0.07 (it only rescales γ for that iteration).
+- offsets floored to whole DBU (`off_frac=0`): no change on these designs.
+- x at 28 bits instead of 32: 0.08-0.18 late; at 27 (round 1): 0.26-0.47.
+
+**Reading:** with the gamma frame, the late error is position resolution relative to γ, and widening x in fabric
+(cheap: adders and comparators) removes it. The early error is the index resolution (idx 20) and then the word
+width. Below 22-bit words the error rises steeply (×4 per 2 bits, as expected of a truncation floor).
+
+**Selection.** Narrowest at or below float's error on every design, phase and metric: **R24**. Cheapest within
+~2× float: **R22** (rel_rms at or below float everywhere; worst-slot early error up to 2.4×). g20 is out (3×).
 ## 5. Trajectory and quality (pending)
 ## 6. Recommendation (pending)
 
