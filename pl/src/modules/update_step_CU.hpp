@@ -38,18 +38,17 @@ static void step_stage(int num_chunks, hls::stream<BeatRange>& ranges, hls::stre
 #pragma HLS ARRAY_PARTITION variable=pos_sum.acc complete
     a1_sum.clear(); a2_sum.clear(); pos_sum.clear();
 
-    // One copy of the table per lane: every lane looks up its own row in the same beat. Simple dual-port LUTRAM,
-    // so load_table writes through its own address port: single-port, every LUTRAM bit had a mux between
-    // load_table's row and step_beats' (4,142 failing endpoints in the routed top, the explainer's section 3). Meow.
-    ONCHIP_ARRAY pinrec::SlotConstants table_LUTRAM[pinrec::LANES][pinrec::SLOT_TABLE_ROWS];
-#pragma HLS ARRAY_PARTITION variable=table_LUTRAM complete dim=1
-#pragma HLS BIND_STORAGE variable=table_LUTRAM type=ram_s2p impl=lutram
+    // One copy of the table per lane: every lane looks up its own row in the same beat. Not ram_s2p: in the routed
+    // top (tp_w1, 2026-11-12) it took the table from 4,142 failing endpoints to 18,518, with load_table's row
+    // register and the slot_table read fanning straight into every lane copy's write port. Meow.
+    ONCHIP_ARRAY pinrec::SlotConstants table_BRAM[pinrec::LANES][pinrec::SLOT_TABLE_ROWS];
+#pragma HLS ARRAY_PARTITION variable=table_BRAM complete dim=1
 load_table:
     for (int row = 0; row < num_table_rows; row++) {
 #pragma HLS LOOP_TRIPCOUNT max=128
 #pragma HLS PIPELINE II=1
         const pinrec::SlotConstants constants = slot_table_DDR[row];
-        for (int j = 0; j < pinrec::LANES; j++) table_LUTRAM[j][row] = constants;
+        for (int j = 0; j < pinrec::LANES; j++) table_BRAM[j][row] = constants;
     }
 
 step_segments:
@@ -75,7 +74,7 @@ step_segments:
             for (int j = 0; j < pinrec::LANES; j++) {
                 const bool m = (movable >> j) & 1;
                 const uint32_t word = words.word[j];
-                const pinrec::SlotConstants constants = table_LUTRAM[j][(word >> pinrec::SLOT_WORD_PIN_BITS) & (pinrec::SLOT_TABLE_ROWS - 1)];
+                const pinrec::SlotConstants constants = table_BRAM[j][(word >> pinrec::SLOT_WORD_PIN_BITS) & (pinrec::SLOT_TABLE_ROWS - 1)];
                 const float pins = (float)(word & ((1u << pinrec::SLOT_WORD_PIN_BITS) - 1));
                 // update_precond_weights. precond_weight starts at 1, so with the preconditioner off
                 // inv_precond stays 1 and needs no read. Meow.

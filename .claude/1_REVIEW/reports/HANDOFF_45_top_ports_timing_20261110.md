@@ -79,9 +79,13 @@ hpwl 8,059, step_pass 6,518, combine_pass 4,644; ends RAMB 3,108 + LUTRAM (die t
 starts `sb_flags_first_reg` 2,440, `full_n` 1,816, load_table's `row` register 2,120 (into the s2p die table: the
 write-address fanout to ~2.5 K LUTRAM cells, so `ram_s2p` does not fix that group). Under 2 % start or end in an
 m_axi adapter: the cut made the whole design more congested rather than failing at the adapters.
-w1 (wiring alone, 24 bundles): router congestion **6 / 6**, intermediate WNS -0.478, TNS -7,368 ns: the wiring
-group as a whole does not help either. Next builds split it: `tp_s2p` (baseline + die table s2p only) and
-`tp_pn11` (baseline modules + 11 bundles, no channels on the wide ones). n11 C-synth: 11 bundles, every burst,
+w1 (wiring alone, 24 bundles): router congestion **6 / 6**, final WNS **-0.367**, TNS -5,224 ns, 32,114 failing
+(`tp_w1_fail.csv`): **18,518 end in the die table's LUTRAM** (RAMD64), from load_table's `row` register (14.8 K)
+and the slot_table adapter's read-valid (gmem19, ~6 K). Baseline-before-split had 4,142 there. So `ram_s2p` made
+the table worse: the write side now fans straight from load_table into all 16 copies. **s2p reverted** (the
+`tp_s2p` single-variable link was killed as redundant). Remaining STEP / COMBINE failures in w1 are small (combine
+1,042). Next: `tp_w2` = branch sources without s2p (merge reader, STEP writers, STEP shared ring) at 24 bundles,
+and `tp_pn11` (baseline modules + 11 bundles, no channels on the wide ones), both linking. n11 C-synth: 11 bundles, every burst,
 IIs unchanged, LUT est 555.6 K; **n11 RTL co-sim PASS** (no deadlock with a read and a write stream per bundle).
 **rs RTL co-sim PASS** (STEP shared ring, `26e626f`, 9 bundles).
 
