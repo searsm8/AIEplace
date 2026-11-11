@@ -5,7 +5,7 @@ partial top (`pl/src/top.cpp`): buffers allocated and the design uploaded once, 
 of scalars back, sw_flat's own schedule and stop test on the host, and the current / next swap done as a
 kernel-argument swap. `initialization()` runs on the device too. **Bit-exact against sw_flat (`field = "off"`):**
 in g++ (top() compiled into the host) on mgc_fft_a and bigblue3 over 12 iterations including initialization, and
-over mgc_fft_a's whole 10,000-iteration run; **in sw_emu through XRT** on mgc_fft_a over 12 iterations including initialization (bigblue3 in sw_emu was still running when this was written). Not run on the card (booked
+over mgc_fft_a's whole 10,000-iteration run; **in sw_emu through XRT** on mgc_fft_a and bigblue3 (2 chunks) over 12 iterations including initialization, with the host mutants caught. Not run on the card (booked
 by Mark): `host/sw_flat/test/device_loop_card.sh` is ready. Branch `claude/xrt-host-loop-988a33`.
 
 ## Launch sequence
@@ -91,7 +91,7 @@ which COMBINE never reads; then sw_emu and hw run the same source and the workar
 | model, full run | `sw_flat_device` vs `sw_flat_place`, mgc_fft_a, to the stop test | **10,000 iterations** (max_iterations: with no density force overflow never converges), traces identical as text |
 | mutants | `no_restore` (skip I2's restore), `stale_momentum` (send the previous momentum), `skip_swap` (no swap at iteration 3) | all 3 caught (13 FAIL lines each) on the model and in sw_emu |
 | sw_emu, mgc_fft_a | `make check-device-loop TARGET=sw_emu` | **PASS**, 12 iterations incl. initialization, 25 s with mutants; median sw_emu launch 201 ms |
-| sw_emu, bigblue3 | same | started, result pending (see build/device_loop_runs/sw_emu/ispd2005_bigblue3.log) |
+| sw_emu, bigblue3 | same | **PASS**, 12 iterations incl. initialization, all 50,398 borrowed copies (both axes) 0 differ; 131 s, upload 162.5 MB in 1.6 s, median sw_emu launch 6.3 s |
 | unchanged | `check-placer` | 2/2 bit-identical |
 
 ## Not verified
@@ -103,6 +103,9 @@ which COMBINE never reads; then sw_emu and hw run the same source and the workar
 - **Overlap.** Each launch is waited on before the host's schedule runs (#44 step 2's overlap is not built: the overflow
   is on the critical path while the host computes it).
 - **Field on.** lambda_0 (above) and the force path are untested by construction.
+
+sw_emu is fast enough for these two designs (fft_a 7 s, bigblue3 131 s for 12 iterations plus the CPU golden), so no
+reduced case was needed; bigblue4 (5.5 M slots) would be ~3x bigblue3 and was left to the card.
 
 ## Timing so far (not card numbers)
 Medians per iteration, model backend (top() single-threaded in this process, so `run` is a CPU number):
