@@ -14,11 +14,15 @@
 // Owns lut_BRAM inside the beat-loop DATAFLOW region (read only). Meow.
 // From vck5000/bring_up/hpwl_gradient_computer/src/modules/wa_sums.hpp @ 41f2193 (#45). Meow.
 
+#include <cstdio>
+#include <cstdlib>
 #include "modules/hpwl_gradient/hpwl_CU.hpp"
 
 namespace plalgo {
 
-constexpr int GRAD_LUT_MAX = 1024;   // production LUT is 242 entries (GAMMA_MULT / PLACE_STEP_NORM + 2)
+// Production LUT is 242 entries (GAMMA_MULT / PLACE_STEP_NORM + 2, compile-time constants on every host).
+// 256 fits each 64-bit copy in one RAMB36; at 1024 the 32 copies took 64 (2026-11-11). Meow.
+constexpr int GRAD_LUT_MAX = 256;
 constexpr int EXP_LOOKUPS  = 2 * pinrec::LANES;   // a+ and a- per lane
 
 // (lut[i], lut[i+1]) in one word: an interpolated lookup is ONE read (D8). Meow.
@@ -66,6 +70,9 @@ static inline float lut_exp_pair(const LutPair lut_BRAM[GRAD_LUT_MAX], int lut_s
 
 // One copy per concurrent lookup: 32 lookups per beat, one read each. Meow.
 static void load_exp_lut(const float* exp_lut_DDR, int lut_size, LutPair lut_BRAM[EXP_LOOKUPS][GRAD_LUT_MAX] PL_MARKS_PARAM) {
+#ifndef __SYNTHESIS__
+    if (lut_size > GRAD_LUT_MAX) { std::fprintf(stderr, "load_exp_lut: lut_size %d > GRAD_LUT_MAX %d\n", lut_size, GRAD_LUT_MAX); std::abort(); }   // every g++ check stops here. Meow.
+#endif
     float prev = 0.0f;
     // Copy the exp table DDR -> BRAM, storing each entry with its neighbour so one read gives both
     // points the interpolation needs. Meow.
