@@ -186,6 +186,17 @@ touch one, check here first.
   evaluations on fft_a, pci_bridge32_b, adaptec1, mms/adaptec1 (trace byte-identical to the divide's);
   bigblue4 at grid 2048: 1.6e-5 differ, HPWL in noise
   ([[REPORT_48_multiply_bin_index_20261027.md]]). Meow.
+- **The WA wirelength gradient is fixed point on the device, not XPlace's float** (model "R24":
+  `[sw_flat] wa_arith = "fixed"` with the R24 `wa_widths`; sw_only stays float). Authorized 2026-11-12 by
+  Mark (TODO #45) for DSP: beat loop 288 DSP58 / 102.8 K LUT against float's 794 / 136.0 K (Vivado OOC).
+  R24 is the gamma frame (products in LUT steps from each net side's extreme pin), 24-bit words, 32-bit
+  positions with d saturated into a 27-bit port (d >= d_sat must give a = 0 exactly), and a table +
+  one-Newton-step reciprocal. Measured on 7 designs, phase 1, grid 1024 requested: gradient error vs a
+  double reference at or below float's; legal-vs-legal vs XPlace inside float's run-to-run band. Model
+  (`host/sw_flat/placer/wa_fixed.cpp`, gate `make -C host/sw_flat check-wa-fixed`) and beat-loop prototype
+  (`pl/synth/hpwl_fixed/`) merged to `pl_algo` 2026-11-12 (`87fdecb`); **`wa_arith` still defaults to float
+  and `hpwl_gradient_CU` is still float.** 44-design suite not run
+  ([[REPORT_45_wa_fixed_cost_benefit_20261111.md]]). Meow.
 
 ## pl_algo current state
 **Moving (2026-10-06, #45):** integration restarts in a new top-level `/AIEplace/pl`, slot order
