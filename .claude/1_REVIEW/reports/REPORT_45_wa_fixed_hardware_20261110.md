@@ -285,7 +285,38 @@ BRAM18 +64 over fx: the 16 seed-table copies (1 K × 66 bits each).
 
 **Against the estimate.** Section 7 estimated the net-local form at ~100 DSP below fx24 (7-8 slices per lane-side
 instead of 11). R24 is **112 below** in C-synthesis (7 slices per lane-side + 4 per net-side, vs 11 + 3), *including* 32 for
-the Newton reciprocal that replaces a 0-DSP divider: the frame alone saves 144. The Vivado count is below.
+the Newton reciprocal that replaces a 0-DSP divider: the frame alone saves 144. Vivado confirms it (below).
+
+**Vivado OOC synthesis at 3.33 ns** (measured; build server `/pub/scratch/msears/wa_fixed_970c6f5/pl/synth/hpwl_fixed/`,
+source 970c6f5, `post_syn.tcl` on `bd_0_hls_inst_0_synth_1`; reports in `.claude/2_ARTIFACTS/wa_fixed_hw_20261111/ooc_r24/`).
+fx24 was rerun from the refactored source (stage A templated, merge/scatter shared) and reproduces its first build
+exactly (169,390 LUT, 159,735 FF, 400 DSP, WNS −0.079), so the refactor changed nothing.
+
+| variant | DSP58 / DSPFP32 | LUT | FF | LOOKAHEAD8 | LUTCY1+2 | BRAM tiles | WNS @3.33 (failing) |
+|---|---|---|---|---|---|---|---|
+| float | **794** | 135,965 | 186,751 | 3,300 | 43,432 | 146.5 | +0.037 (0) |
+| fx24 | 400 | 169,390 | 159,735 | 7,189 | 99,564 | 125 | −0.079 (54) |
+| **R24** | **288** | **102,849** | **63,154** | **3,239** | 47,976 | 182.5 | −0.027 (32) |
+| R22 | 256 | 99,117 | 60,962 | 3,089 | 45,856 | 164.5 + 33 RAMB18 | −0.028 (32) |
+
+| stage (LUT / DSP) | float | fx24 | R24 | R22 |
+|---|---|---|---|---|
+| A: gather, bbox, HPWL | 32,300 / 25 | 18,060 / 0 | 19,985 / 0 (32-bit x) | 19,387 / 0 |
+| B: index, exp, sums | 40,741 / 448 | 38,722 / 128 | 33,280 / 96 | 32,373 / 96 |
+| C: reciprocal, combiner, merge, scatter | 58,061 / 321 | 104,118 / 272 | **40,658 / 192** | 37,131 / 160 |
+
+- **DSP: R24 is 112 below fx24 (288 vs 400), confirming the ~100 estimate**, and 506 below float in the beat loop.
+  Over the CU (section 5's reasoning: refresh and fold become integer adds): R24 ~289, **~537 of 826 freed**; R22
+  ~257, ~569 freed. The ~450 gap is covered with ~90 DSP to spare (R24).
+- **LUT: the missing dividers return more than their own 55 K.** Stage C drops 63.5 K (104 K → 41 K): the 16 dividers
+  (55.4 K) plus narrower combiner words (no 52-58-bit position-scaled operands). Whole beat loop: −66.5 K vs fx24 and
+  **−33 K vs float** (−24 %). Carry chains fall back to float's level (3,239 vs 3,300 LOOKAHEAD8; fx24 had 7,189).
+  FF −96 K vs fx24 (no 50-deep divider pipelines), −124 K vs float.
+- **BRAM: +57.5 tiles** over fx24 for the 16 seed-table copies (1 K × 66 bits). They could be halved by sharing a
+  dual-port table between a net's two sides, or the cell·y0 column (38 bits) dropped for one more fabric multiply.
+- **Timing: R24's worst path is control, not arithmetic.** −0.027 ns on a stage-A URAM enable (6 levels), the same class
+  as float's worst path; the C-term `>> P` path that limited fx24 is gone (the gamma frame has no runtime shift by P).
+  Pipeline 17/22/30 = 69 cycles (fx24 105, float 155).
 
 ## 9. Reproduce
 - `make -C pl/synth/hpwl_fixed check` (bit-exact, 4 designs; `bash check.sh ispd2015/mgc_superblue11_a ispd2005/bigblue4` for the large two).
