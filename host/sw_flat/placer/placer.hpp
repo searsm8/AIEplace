@@ -28,6 +28,7 @@
 
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <string>
 #include <vector>
@@ -241,6 +242,8 @@ struct Placer {
     float compute_overflow(bool smooth) const;
     // step.cpp
     void take_step();
+    void advance_momentum();            // take_step's Nesterov coefficient
+    float initial_trial_step() const;   // estimate_initial_step's trial step length
     void estimate_initial_step();
     float lipschitz_estimate();
     void combine_gradients(float lambda);
@@ -255,6 +258,8 @@ struct Placer {
     // schedule.cpp
     void update_precond_weights();
     void record_iteration_results();
+    void record_iteration_results(float hpwl, float overflow);
+    void set_precond_norms(float a1_norm, float a2_norm);   // update_precond_weights' kappa and trace scalars
     void update_schedule();
     bool check_convergence();
     int  select_best_solution() const;   // a BestSlot, or -1 = none valid
@@ -271,6 +276,12 @@ void validate_wa_widths(const std::string& spec);
 
 // def_writer.cpp: the placement in next.node_pos as <output_dir>/<design>.def, sw_only's COMPONENTS. Meow.
 void write_def(const Placer& placer, const std::string& output_dir);
+
+// stream_wirelength's float HPWL from the per-axis fixed-point totals (the device's hpwl_totals). Meow.
+inline float hpwl_from_fixed(const int64_t totals[2])
+{
+    return (float)std::ldexp((double)(totals[0] + totals[1]), -pinrec::HPWL_FRAC_BITS);
+}
 
 // NetPin::getProbePos / getPos: the node's position plus the pin's offset. A fixed node or IO pad
 // never moves, so its position is the file's. Meow.

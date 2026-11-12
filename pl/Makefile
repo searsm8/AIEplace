@@ -8,6 +8,8 @@
 #                 into build/$(TARGET)_counters/. SAVE_TEMPS=1 keeps v++'s intermediates (the link's
 #                 .local/dr.bd.tcl names the NoC ports).
 #                 The host that drives it is host/sw_flat's `make hpwl-gradient-xrt`.
+#                 KERNEL=top builds the unified kernel src/top.cpp instead, into build/$(TARGET)_top/; its host
+#                 is host/sw_flat's device loop (`make check-device-loop`, `sw_flat_device_xrt`).
 
 .PHONY: test clean xclbin clean-xclbin
 test:
@@ -34,9 +36,31 @@ LINK_OPTS_hw    = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath sy
 # m_axi bundle wired to it, so it survives renumbering; a renamed bundle needs the overlay edited. Meow.
 LINK_OPTS_hw   += --advanced.param compiler.userPostSysLinkOverlayTcl=$(abspath synth/hpwl_gradient_CU/noc_qos.tcl)
 
-KERNEL   = hpwl_gradient_CU_top
+KERNEL  ?= hpwl_gradient_CU_top
+ifeq ($(KERNEL),top)
+KERNEL_SRC = src/top.cpp
+# The flow the card's top.xclbin was linked with (scratch_45/link_top_split_nofrp_20261109.sh, 91efad1): routed
+# WNS -0.015 ns at 250 MHz, accepted because the card run is bit-exact, so v++ must not rescale the clock. Meow.
+LINK_OPTS_hw = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath synth/top/no_bufg.tcl) \
+               --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1
+else
 KERNEL_SRC = synth/hpwl_gradient_CU/$(KERNEL).cpp
-HW_DIR   = build/$(TARGET)$(if $(COUNTERS),_counters)
+endif
+HW_DIR   = build/$(TARGET)$(if $(filter top,$(KERNEL)),_top)$(if $(COUNTERS),_counters)
+# sw_emu (2022.2) cannot pass a by-value struct argument: an 8-byte one crashes the emulated CU, top's 20-byte
+# UpdateScalars arrives as zeros (the card is fine). The sw_emu kernel is therefore a copy of top.cpp with
+# step_scalars as its five fields and the unread combine_scalars dropped; the host's XRT binder sees the three
+# extra ports and expands the struct (host/sw_flat/device_loop.cpp). Meow.
+ifeq ($(KERNEL)$(TARGET),topsw_emu)
+TOP_SCALARS_PARAMS = UpdateScalars step_scalars, UpdateScalars combine_scalars,
+KERNEL_SRC = $(HW_DIR)/top_flat_scalars.cpp
+$(KERNEL_SRC): src/top.cpp
+	@mkdir -p $(HW_DIR)
+	@grep -q '$(TOP_SCALARS_PARAMS)' $< && grep -q '^        float\* norms) {$$' $< \
+	    || { echo "top.cpp's scalar parameters changed: update the sw_emu flattening in pl/Makefile"; exit 1; }
+	sed -e 's/$(TOP_SCALARS_PARAMS)/float step_length, float momentum_coeff, float lambda_area_coef, int precond_enabled, int step_from_norms,/' \
+	    -e 's/^        float\* norms) {$$/&\n    const UpdateScalars step_scalars{step_length, momentum_coeff, lambda_area_coef, precond_enabled, step_from_norms};/' $< > $@
+endif
 XO       = $(HW_DIR)/$(KERNEL).xo
 XSA      = $(HW_DIR)/$(KERNEL).xsa
 XCLBIN   = $(HW_DIR)/$(KERNEL).xclbin
