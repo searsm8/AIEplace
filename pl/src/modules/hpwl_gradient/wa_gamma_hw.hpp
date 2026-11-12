@@ -5,7 +5,7 @@
 // cheaper R22) as the beat loop's stages B and C: frame=gamma, 32-bit positions, d saturated into the
 // 27-bit port, a 2^10-entry reciprocal seed plus one Newton step. host/sw_flat/placer/wa_fixed.cpp with
 // wa_widths = R24/R22 is the golden; wa_fixed_check asserts this C equals it bit for bit. Stage A and the
-// merge/scatter are wa_fixed_hw.hpp's, at 32-bit positions. W is the model's exp_frac = sum_frac =
+// merge/scatter are fixed_beat.hpp's, at 32-bit positions. W is the model's exp_frac = sum_frac =
 // mul_frac = recip_bits. Every multiply is laid out as one DSP58 (27 signed x 24 signed) plus, where an
 // operand is a few bits too wide, a small partial product in fabric; each equals the model's full product. Meow.
 //
@@ -24,7 +24,7 @@
 //   g = w + (w u >> W)              ap_int<W+5>; lane g+ - g-
 // HPWLFX_WIDTH asserts the narrowed words in the C model (0 violations is part of the check). Meow.
 
-#include "wa_fixed_hw.hpp"
+#include "modules/hpwl_gradient/fixed_beat.hpp"
 
 #ifndef __SYNTHESIS__
 #include <map>
@@ -143,14 +143,37 @@ static void stage_b_gamma(hls::stream<PinBeatQ<GPOS_BITS>>& pin_beats, hls::stre
 #pragma HLS ARRAY_PARTITION variable=Bm_window complete dim=0
 #pragma HLS ARRAY_PARTITION variable=Cm_window complete dim=0
     NetBboxQ<GPOS_BITS> large_bbox = {0, 0};
-    // One beat per cycle: each pin's two LUT indices and exp terms, then the four per-net sums, all exact. Meow.
+    // A large net's first beat that arrived before the net's bbox: held here, so no read ever blocks. Meow.
+    PinBeatQ<GPOS_BITS> held;
+#pragma HLS ARRAY_PARTITION variable=held.x complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.net_max complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.net_min complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.slot_idx complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.empty complete dim=0
+    bool holding = false;
+    int beat = 0;
+    // One beat per cycle: each pin's two LUT indices and exp terms, then the four per-net sums, all exact.
+    // Free-running, as the float CU's wa_sums (REPORT_45_hpwl_cu_congestion, V2): both reads are read_nb, a
+    // cycle with no beat (or a first beat whose bbox is late) is a bubble, and the windows and outputs move
+    // on valid beats only, so no FIFO's empty_n fans out to the pipeline's enables. Meow.
 stage_b_loop:
-    for (int beat = 0; beat < num_beats; beat++) {
+    while (beat < num_beats) {
 #pragma HLS PIPELINE II=1
-        const PinBeatQ<GPOS_BITS> pb = pin_beats.read();
+        PinBeatQ<GPOS_BITS> pb;
+        bool have_beat = holding;
+        if (holding) pb = held;
+        else         have_beat = pin_beats.read_nb(pb);
+        bool valid = have_beat;
+        if (have_beat && pb.flags.first) {
+            NetBboxQ<GPOS_BITS> next_bbox;
+            valid = net_bboxes.read_nb(next_bbox);
+            if (valid) large_bbox = next_bbox;
+        }
+        holding = have_beat && !valid;
+        if (holding) held = pb;
+        if (valid) beat++;
         const BeatFlags f = pb.flags;
         const int degree_idx = pb.degree - MIN_NET_DEGREE;
-        if (f.first) large_bbox = net_bboxes.read();
 
         GammaSumBeat<Cfg> sb;
 #pragma HLS ARRAY_PARTITION variable=sb.t_plus complete dim=0
@@ -201,7 +224,7 @@ stage_b_loop:
             sb.Bp[k] = Bp_deg[degree_idx][k]; sb.Cp[k] = Cp_deg[degree_idx][k];
             sb.Bm[k] = Bm_deg[degree_idx][k]; sb.Cm[k] = Cm_deg[degree_idx][k];
         }
-        if (!f.pad) {
+        if (valid && !f.pad) {
             for (int w = pinrec::MAX_SPAN - 1; w > 0; w--) {
                 Bp_window[w] = Bp_window[w - 1]; Cp_window[w] = Cp_window[w - 1];
                 Bm_window[w] = Bm_window[w - 1]; Cm_window[w] = Cm_window[w - 1];
@@ -209,10 +232,22 @@ stage_b_loop:
             Bp_window[0] = Bp_deg[degree_idx][0]; Cp_window[0] = Cp_deg[degree_idx][0];
             Bm_window[0] = Bm_deg[degree_idx][0]; Cm_window[0] = Cm_deg[degree_idx][0];
         }
-        const GammaNetSum<Cfg> net_sum = {window_tree_q<B_t, AddQ<B_t>>(Bp_window, f.span, 0), window_tree_q<B_t, AddQ<B_t>>(Bm_window, f.span, 0),
-                                          window_tree_q<C_t, AddQ<C_t>>(Cp_window, f.span, 0), window_tree_q<C_t, AddQ<C_t>>(Cm_window, f.span, 0)};
-        sum_beats.write(sb);
-        if (f.last) net_sums.write(net_sum);
+        // Through a register before the reduction, as wa_sums: with the valid-gated shift HLS otherwise chains
+        // shift, span select and the first add into one stage. Meow.
+        B_t Bp_tree[pinrec::MAX_SPAN], Bm_tree[pinrec::MAX_SPAN];
+        C_t Cp_tree[pinrec::MAX_SPAN], Cm_tree[pinrec::MAX_SPAN];
+#pragma HLS ARRAY_PARTITION variable=Bp_tree complete dim=0
+#pragma HLS ARRAY_PARTITION variable=Cp_tree complete dim=0
+#pragma HLS ARRAY_PARTITION variable=Bm_tree complete dim=0
+#pragma HLS ARRAY_PARTITION variable=Cm_tree complete dim=0
+        for (int w = 0; w < pinrec::MAX_SPAN; w++) {
+            Bp_tree[w] = pipe_reg(Bp_window[w]); Cp_tree[w] = pipe_reg(Cp_window[w]);
+            Bm_tree[w] = pipe_reg(Bm_window[w]); Cm_tree[w] = pipe_reg(Cm_window[w]);
+        }
+        const GammaNetSum<Cfg> net_sum = {window_tree_q<B_t, AddQ<B_t>>(Bp_tree, f.span, 0), window_tree_q<B_t, AddQ<B_t>>(Bm_tree, f.span, 0),
+                                          window_tree_q<C_t, AddQ<C_t>>(Cp_tree, f.span, 0), window_tree_q<C_t, AddQ<C_t>>(Cm_tree, f.span, 0)};
+        if (valid) sum_beats.write(sb);
+        if (valid && f.last) net_sums.write(net_sum);
     }
 }
 
@@ -302,13 +337,40 @@ static void stage_c_gamma(hls::stream<GammaSumBeat<Cfg>>& sum_beats, hls::stream
     using m_t  = ap_uint<W + 8>;
     using g_t  = ap_int<W + 6>;
     GammaNetSum<Cfg> large_sum = {0, 0, 0, 0};
-    // One beat per cycle: each pin's WA partial, merged per node, added into grad_URAM. Meow.
+    // A large net's first beat that arrived before the net's sums: held here, so no read ever blocks. Meow.
+    GammaSumBeat<Cfg> held;
+#pragma HLS ARRAY_PARTITION variable=held.t_plus complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.t_minus complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.a_plus complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.a_minus complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.Bp complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.Cp complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.Bm complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.Cm complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.slot_idx complete dim=0
+#pragma HLS ARRAY_PARTITION variable=held.empty complete dim=0
+    bool holding = false;
+    int beat = 0;
+    // One beat per cycle: each pin's WA partial, merged per node, added into grad_URAM. Free-running like
+    // stage B (and the float CU's wa_gradient): a bubble's scatter is masked by `valid`, and bubbles only
+    // widen the gap between two updates of one node, so HAZARD_DISTANCE still holds. Meow.
 stage_c_loop:
-    for (int beat = 0; beat < num_beats; beat++) {
+    while (beat < num_beats) {
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=grad_URAM type=inter direction=RAW distance=pinrec::HAZARD_DISTANCE dependent=true
-        GammaSumBeat<Cfg> sb = sum_beats.read();
-        if (sb.flags.first) large_sum = net_sums.read();
+        GammaSumBeat<Cfg> sb;
+        bool have_beat = holding;
+        if (holding) sb = held;
+        else         have_beat = sum_beats.read_nb(sb);
+        bool valid = have_beat;
+        if (have_beat && sb.flags.first) {
+            GammaNetSum<Cfg> next_sum;
+            valid = net_sums.read_nb(next_sum);
+            if (valid) large_sum = next_sum;
+        }
+        holding = have_beat && !valid;
+        if (holding) held = sb;
+        if (valid) beat++;
         if (sb.flags.large) { sb.Bp[0] = large_sum.Bp; sb.Cp[0] = large_sum.Cp; sb.Bm[0] = large_sum.Bm; sb.Cm[0] = large_sum.Cm; }
 
         // Per net (8) and side: 1/B and the mean index m = C/B (2 DSPs for the 40x24 C rm). Meow.
@@ -346,7 +408,7 @@ stage_c_loop:
             g[i] = g_plus - g_minus;
         }
 
-        merge_scatter<Cfg::GRAD_BITS>(g, sb.slot_idx, sb.empty, grad_URAM, first_fixed_slot);
+        merge_scatter<Cfg::GRAD_BITS>(g, sb.slot_idx, sb.empty, grad_URAM, first_fixed_slot, valid);
     }
 }
 

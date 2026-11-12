@@ -6,7 +6,7 @@
 // the 32-bit positions and offsets and the reciprocal seed table it loads. Meow.
 
 #include "wa_fixed_top.hpp"
-#include "wa_gamma_hw.hpp"
+#include "modules/hpwl_gradient/wa_gamma_hw.hpp"
 
 namespace hpwlfx {
 

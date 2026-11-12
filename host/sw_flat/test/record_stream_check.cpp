@@ -12,13 +12,23 @@
 //   [2] HPWL      stream_hpwl_fixed's int64 per axis equals the CU's hpwl_total_fixed
 //   [3] CONTROL   sw_only's arithmetic (serial sums, file-order merge, same table) differs from the CU
 //                 on some slots, so [1] can fail. Each switch alone is reported as [info].
-// The CU's grad image starts NaN, so a slot it never writes cannot pass. Meow.
+// The CU's grad image starts NaN, so a slot it never writes cannot pass.
+//
+// Built with -DPL_WA_FIXED (record_stream_check_fixed) it checks the R24 CU against the R24 model: the config
+// must also set wa_arith = "fixed" and the R24 wa_widths, and
+//   [3] CONTROL   is the float path instead: it must differ from the fixed CU on some slots
+//   [W] WIDTHS    no value fell outside the device's narrowed words (wa_gamma_hw.hpp HPWLFX_WIDTH)
+// WA_FIXED_MUTANT_HOST=1 builds the fixed-pin slots from the float image (the mutant the gate must catch). Meow.
 
 #include "placer/placer.hpp"
 
 #include "../../../pl/test/tier1_stub.hpp"   // PL_TIER1_STUB + hls::stream stand-in, BEFORE the module
 #include "modules/hpwl_gradient_CU.hpp"
 #include "borrowed_fusion.hpp"
+#ifdef PL_WA_FIXED
+#include "wa_fixed_device.hpp"
+#include <filesystem>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -40,7 +50,16 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis)
                                              : placer.next.probe_pos[slot];
         node_pos[node] = axis ? p.y : p.x;
     }
+#ifdef PL_WA_FIXED
+    packer::ChunkedDevice dev = packer::chunked_device_arrays(placer.chunked, axis, node_pos);
+    const pinrec::WaFixedScalars wa_scalars = sw_flat::wa_fixed_scalars(placer.gamma, sw_flat::PL_LUT_STEP_NORM, placer.die_w,
+                                                                        placer.die_h, placer.exp_lut.size());
+    const std::vector<int32_t> offset_table = sw_flat::wa_fixed_device_tables(placer.chunked, axis, node_pos, wa_scalars.pos_frac, dev,
+                                                                              std::getenv("WA_FIXED_MUTANT_HOST") != nullptr);
+    const std::vector<int32_t> exp_lut = sw_flat::wa_fixed_exp_lut(placer.exp_lut.size(), sw_flat::PL_LUT_STEP_NORM);
+#else
     const packer::ChunkedDevice dev = packer::chunked_device_arrays(placer.chunked, axis, node_pos);
+#endif
     const auto parcels = sw_flat::borrowed_parcels(placer.chunked);
     std::vector<float> pos_slots = dev.slot_images;
     for (int j = 0; j < placer.chunked.num_chunks; j++) sw_flat::fused_send(placer.chunked, j, parcels[j], pos_slots);
@@ -51,12 +70,18 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis)
     std::vector<pinrec::SlotBeat> grad(pos.size());
     for (auto& beat : grad) for (float& v : beat.v) v = NAN;
     DeviceAxis out;
+#ifdef PL_WA_FIXED
+    plalgo::hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(),
+                             dev.macro_beats.data(), dev.macro_offsets.data(), offset_table.data(), (int)offset_table.size(),
+                             exp_lut.data(), (int)exp_lut.size(), grad.data(), dev.offset_bits, wa_scalars, out.hpwl_fixed);
+#else
     const float inv_lut_step = 1.0f / (sw_flat::PL_LUT_STEP_NORM * placer.gamma);
     plalgo::hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(),
                              dev.macro_beats.data(), dev.macro_offsets.data(),
                              dev.offset_table.data(), (int)dev.offset_table.size(),
                              placer.exp_lut.data(), (int)placer.exp_lut.size(), grad.data(), dev.offset_bits,
                              placer.inv_gamma, inv_lut_step, out.hpwl_fixed);
+#endif
     const float* slots = reinterpret_cast<const float*>(grad.data());
     out.grad.assign(slots, slots + grad.size() * pinrec::LANES);
     for (int j = 0; j < placer.chunked.num_chunks; j++) sw_flat::fused_merge(placer.chunked, j, parcels[j], out.grad);
@@ -92,6 +117,16 @@ int main(int argc, char** argv)
         fprintf(stderr, "record_stream_check: the config must set wa_sums = \"tree\", grad_merge = \"stream\", hpwl = \"fixed\", wa_exp = \"lut\"\n");
         return 2;
     }
+#ifdef PL_WA_FIXED
+    if (!cfg.wa_fixed || cfg.wa_widths.find("name=R24,") != 0) {
+        fprintf(stderr, "record_stream_check_fixed: the config must set wa_arith = \"fixed\" and the R24 wa_widths\n");
+        return 2;
+    }
+    cfg.output_dir = std::string(argv[1]) + ".out";   // the model writes its headroom CSV there. Meow.
+    std::filesystem::create_directories(cfg.output_dir);
+#else
+    if (cfg.wa_fixed) { fprintf(stderr, "record_stream_check: the float CU's config must not set wa_arith = \"fixed\"\n"); return 2; }
+#endif
     sw_flat::Placer placer;
     placer.setup(cfg);
     placer.run_until(iterations);
@@ -140,6 +175,18 @@ int main(int argc, char** argv)
                (fixed - reference) / reference, (floating - reference) / reference, (by_name - reference) / reference);
     }
 
+#ifdef PL_WA_FIXED
+    // [W] the device's narrowed words held every value; [3] the float path at the same positions. Meow.
+    printf("[W] WIDTHS    %ld values outside the device's narrowed words (need 0)\n", hpwlfx::width_violations());
+    for (const auto& [line, count] : hpwlfx::width_violation_lines()) printf("    line %d: %ld\n", line, count);
+    failures += hpwlfx::width_violations() != 0;
+    placer.cfg.wa_fixed = false;
+    placer.compute_hpwl_partials();
+    double float_rel = 0;
+    const long float_diff = count_differing(placer, device, &float_rel);
+    printf("[3] CONTROL   the float path: %ld slot-axes differ (need > 0), max_rel %.2e\n", float_diff, float_rel);
+    failures += float_diff == 0;
+#else
     // [3] and the [info] rows: the same positions, other arithmetic. Meow.
     auto variant = [&](bool tree, bool stream, double& max_rel) {
         placer.cfg.wa_sums_tree = tree;
@@ -156,6 +203,7 @@ int main(int argc, char** argv)
     printf("[info]        tree sums + file merge:   %ld differ, max_rel %.2e\n", only, max_rel);
     only = variant(false, true, max_rel);
     printf("[info]        serial sums + stream merge: %ld differ, max_rel %.2e\n", only, max_rel);
+#endif
 
     printf("%s %s: %d chunks, %ld owned slots, iteration %d\n", failures ? "FAIL" : "PASS", placer.design.name.c_str(),
            placer.chunked.num_chunks, owned, placer.iteration);

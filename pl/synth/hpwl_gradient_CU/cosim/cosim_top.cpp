@@ -15,6 +15,19 @@ extern "C" void hpwl_gradient_CU_top(
         const pinrec::SlotBeat*         pos,
         const pinrec::MacroBeat*        macro_beats,
         const pinrec::SlotBeat*         macro_offsets,
+#ifdef PL_WA_FIXED   // the R24 CU: integer tables, WaFixedScalars as five registers (as ../hpwl_gradient_CU_top.cpp). Meow.
+        const int32_t*                  offset_table,
+        int                             offset_table_size,
+        const int32_t*                  exp_lut,
+        int                             lut_size,
+        pinrec::SlotBeat*               grad,
+        int                             offset_bits,
+        unsigned                        lut_mult_lo,
+        int                             lut_shift,
+        unsigned long long              d_sat,
+        int                             d_shift,
+        int                             pos_frac,
+#else
         const float*                    offset_table,
         int                             offset_table_size,
         const float*                    exp_lut,
@@ -23,6 +36,7 @@ extern "C" void hpwl_gradient_CU_top(
         int                             offset_bits,
         float                           inv_gamma,
         float                           inv_lut_step,
+#endif
         int64_t*                        hpwl_total_fixed) {
 #pragma HLS INTERFACE m_axi port=chunks         bundle=gmem0 offset=slave depth=64
 #pragma HLS INTERFACE m_axi port=group_ends     bundle=gmem9 offset=slave max_widen_bitwidth=32 depth=2048
@@ -36,6 +50,12 @@ extern "C" void hpwl_gradient_CU_top(
 #pragma HLS INTERFACE s_axilite port=hpwl_total_fixed
 #pragma HLS INTERFACE m_axi port=grad           bundle=gmem8 offset=slave depth=4096
 
+#ifdef PL_WA_FIXED
+    const pinrec::WaFixedScalars wa_scalars = {lut_mult_lo, lut_shift, d_sat, d_shift, pos_frac};
+    hpwl_gradient_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table,
+                     offset_table_size, exp_lut, lut_size, grad, offset_bits, wa_scalars, *hpwl_total_fixed);
+#else
     hpwl_gradient_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table,
                      offset_table_size, exp_lut, lut_size, grad, offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed);
+#endif
 }

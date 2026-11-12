@@ -17,7 +17,11 @@
 // Built with -DTOP_XRT it is top_xrt: the same checks, with every launch run by the `top` kernel through XRT.
 //   top_xrt <top.xclbin> <config.toml> [first_iteration=5] [launches=4]
 // The device buffers are refilled from the host's before each launch and read back after it, so the host's
-// cur / next swap stays a std::swap. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C). Meow.
+// cur / next swap stays a std::swap. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C).
+//
+// Built with -DPL_WA_FIXED (top_check_fixed) the top's hpwl_gradient_CU is the R24 CU and the golden is sw_flat
+// with wa_arith = "fixed" at the R24 widths: the host sends the fixed tables and scalars (wa_fixed_device.hpp).
+// Not with TOP_XRT yet. Meow.
 
 #include "placer/placer.hpp"
 
@@ -25,6 +29,13 @@
 #include "top.cpp"
 #include "borrowed_fusion.hpp"
 #include "step_constants.hpp"
+#ifdef PL_WA_FIXED
+#ifdef TOP_XRT
+#error "top_xrt is not built for PL_WA_FIXED"
+#endif
+#include "wa_fixed_device.hpp"
+#include <filesystem>
+#endif
 
 #ifdef TOP_XRT
 #include "xrt/xrt_bo.h"
@@ -91,7 +102,18 @@ int main(int argc, char** argv)
     const int first = argc > 2 ? std::atoi(argv[2]) : 5;
     const int launches = argc > 3 ? std::atoi(argv[3]) : 4;
     sw_flat::Placer p;
-    p.setup(sw_flat::read_placer_config(argv[1]));
+    sw_flat::PlacerConfig cfg = sw_flat::read_placer_config(argv[1]);
+#ifdef PL_WA_FIXED
+    if (!cfg.wa_fixed || cfg.wa_widths.find("name=R24,") != 0) {
+        fprintf(stderr, "top_check_fixed: the config must set wa_arith = \"fixed\" and the R24 wa_widths\n");
+        return 2;
+    }
+    cfg.output_dir = std::string(argv[1]) + ".out";   // the model writes its headroom CSV there. Meow.
+    std::filesystem::create_directories(cfg.output_dir);
+#else
+    if (cfg.wa_fixed) { fprintf(stderr, "top_check: the float CU's config must not set wa_arith = \"fixed\"\n"); return 2; }
+#endif
+    p.setup(cfg);
     if (!p.cfg.grad_merge_stream || !p.cfg.wa_sums_tree || !p.cfg.hpwl_fixed || !p.cfg.wa_exp_lut || !p.cfg.reductions_lanes || !p.cfg.combine_per_axis || !p.cfg.field_off) {
         fprintf(stderr, "top_check: needs wa_sums = \"tree\", grad_merge = \"stream\", hpwl = \"fixed\", wa_exp = \"lut\", "
                         "reductions = \"lanes\", combine = \"per_axis\", field = \"off\"\n");
@@ -105,9 +127,15 @@ int main(int argc, char** argv)
     // Constant inputs. Fixed pins are where the design file puts them, so any positions build their slots. Meow.
     std::vector<float> node_pos(p.design.num_nodes());
     packer::ChunkedDevice dev[2];
+#ifdef PL_WA_FIXED
+    std::vector<int32_t> offset_q[2];   // and dev's macro offsets and fixed-pin slots, rewritten in Q.P. Meow.
+#endif
     for (int a = 0; a < 2; a++) {
         for (int node = 0; node < p.design.num_nodes(); node++) node_pos[node] = a ? p.design.node_y[node] : p.design.node_x[node];
         dev[a] = packer::chunked_device_arrays(p.chunked, a, node_pos, true);
+#ifdef PL_WA_FIXED
+        offset_q[a] = sw_flat::wa_fixed_device_tables(p.chunked, a, node_pos, sw_flat::wa_fixed_pos_frac(p.die_w, p.die_h), dev[a]);
+#endif
     }
     std::vector<pinrec::ChunkDesc> chunks = dev[0].desc;
     for (pinrec::ChunkDesc d : dev[1].desc) {
@@ -123,8 +151,14 @@ int main(int argc, char** argv)
     macro_beats.insert(macro_beats.end(), dev[1].macro_beats.begin(), dev[1].macro_beats.end());
     std::vector<SlotBeat> macro_offsets = dev[0].macro_offsets;
     macro_offsets.insert(macro_offsets.end(), dev[1].macro_offsets.begin(), dev[1].macro_offsets.end());
+#ifdef PL_WA_FIXED
+    std::vector<int32_t> offset_table = offset_q[0];
+    offset_table.insert(offset_table.end(), offset_q[1].begin(), offset_q[1].end());
+    const std::vector<int32_t> exp_lut = sw_flat::wa_fixed_exp_lut(p.exp_lut.size(), sw_flat::PL_LUT_STEP_NORM);
+#else
     std::vector<float> offset_table = dev[0].offset_table;
     offset_table.insert(offset_table.end(), dev[1].offset_table.begin(), dev[1].offset_table.end());
+#endif
     if (dev[0].group_ends != dev[1].group_ends) { printf("FAIL group_ends differ between the axes\n"); return 1; }
 
     const sw_flat::FusedDevice fused = sw_flat::fused_device_ops(p.chunked);
@@ -239,7 +273,12 @@ int main(int argc, char** argv)
         const plalgo::UpdateScalars combine_scalars{};
         top(first_phase, NUM_PHASES, num_chunks, chunks.data(), dev[0].group_ends.data(), records.data(), records.data(),
             macro_beats.data(), macro_offsets.data(), offset_table.data(), (int)dev[0].offset_table.size(), (int)dev[1].offset_table.size(),
+#ifdef PL_WA_FIXED
+            exp_lut.data(), (int)exp_lut.size(), dev[0].offset_bits,
+            sw_flat::wa_fixed_scalars(p.gamma, sw_flat::PL_LUT_STEP_NORM, p.die_w, p.die_h, p.exp_lut.size()), hpwl_totals,
+#else
             p.exp_lut.data(), (int)p.exp_lut.size(), dev[0].offset_bits, p.inv_gamma, 1.0f / (sw_flat::PL_LUT_STEP_NORM * p.gamma), hpwl_totals,
+#endif
             fused.owners.data(), fused.ops.data(), filler_beat_offset, num_filler_beats, movable_mask.data(),
             zero_force.data(), zero_force.data(),
             cur.node[0].data(), cur.node[1].data(), cur.probe[0].data(), cur.probe[1].data(), cur.grad[0].data(), cur.grad[1].data(),
@@ -319,6 +358,11 @@ int main(int argc, char** argv)
     }
 #ifdef TOP_XRT
     printf("[info] kernel time over all launches %.3f ms\n", kernel_ms_total);
+#endif
+#ifdef PL_WA_FIXED
+    printf("%s [W] %ld values outside the R24 CU's narrowed words (need 0)\n", hpwlfx::width_violations() ? "FAIL" : "ok  ",
+           hpwlfx::width_violations());
+    ok &= hpwlfx::width_violations() == 0;
 #endif
     printf(ok ? "PASS: top bit-exact vs sw_flat (field off)\n" : "FAIL: top vs sw_flat (field off)\n");
     return ok ? 0 : 1;

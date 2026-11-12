@@ -143,6 +143,28 @@ check-record-stream: $(BUILD)/record_stream_check
 $(BUILD)/record_stream_check: $(BUILD)/flat_database.o $(BUILD)/record_stream_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
+# The R24 fixed-point CU (-DPL_WA_FIXED) vs sw_flat wa_arith = "fixed" at R24, and two device mutants
+# (_m1: positions rounded, not floored; _m2: gradients truncated, not rounded) that must fail. ap_int.h from
+# Vitis HLS's include directory (header-only; no Vitis tool runs). Meow.
+HLS_INC     ?= /tools/Xilinx/Vitis_HLS/2022.2/include
+FIXED_FLAGS  = -DPL_WA_FIXED -isystem $(HLS_INC) -Wno-unknown-pragmas
+FIXED_CHECKS = $(BUILD)/record_stream_check_fixed $(BUILD)/record_stream_check_fixed_m1 $(BUILD)/record_stream_check_fixed_m2
+check-record-stream-fixed: $(FIXED_CHECKS)
+	WA_ARITH=fixed bash test/record_stream_check.sh
+
+$(BUILD)/record_stream_check_fixed.o: test/record_stream_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+# Explicit, not a _m% pattern: a pattern also matches the .d files the -include below asks make to remake. Meow.
+$(BUILD)/record_stream_check_fixed_m1.o: test/record_stream_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FIXED_FLAGS) -DPL_WA_FIXED_MUTANT=1 $(CXXFLAGS) -c $< -o $@
+$(BUILD)/record_stream_check_fixed_m2.o: test/record_stream_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FIXED_FLAGS) -DPL_WA_FIXED_MUTANT=2 $(CXXFLAGS) -c $< -o $@
+$(FIXED_CHECKS): $(BUILD)/record_stream_check_fixed%: $(BUILD)/flat_database.o $(BUILD)/record_stream_check_fixed%.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
 check-iteration-update: $(BUILD)/iteration_update_check
 	bash test/iteration_update_check.sh
 
@@ -151,6 +173,16 @@ check-top: $(BUILD)/top_check
 
 $(BUILD)/top_check.o: CPPFLAGS += -Ipacker
 $(BUILD)/top_check: $(BUILD)/flat_database.o $(BUILD)/top_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+# top.cpp with the R24 hpwl_gradient_CU vs sw_flat wa_arith = "fixed" at R24 (FIXED_FLAGS: below). Meow.
+check-top-fixed: $(BUILD)/top_check_fixed
+	WA_ARITH=fixed bash test/top_check.sh
+
+$(BUILD)/top_check_fixed.o: test/top_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/top_check_fixed: $(BUILD)/flat_database.o $(BUILD)/top_check_fixed.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 check-update-traffic: $(BUILD)/update_traffic_check
