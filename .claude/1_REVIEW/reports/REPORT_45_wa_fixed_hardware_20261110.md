@@ -1,11 +1,28 @@
-# REPORT #45: what a fixed-point WA gradient costs and saves in hardware (2026-11-10/11)
+﻿# REPORT #45: what a fixed-point WA gradient costs and saves in hardware (2026-11-10/11)
 
 *Hardware half of the fixed-point cost/benefit study (Mark, 2026-11-10: explore in depth, not yet approved).
 Accuracy is the sibling session's (C2) half. Branch `claude/wa-fixed-hw-1384cd` (from `pl_algo` 66a4d16).
-Prototype: `pl/synth/hpwl_fixed/`. Model: `host/sw_flat/placer/wa_fixed.cpp` (unchanged). Earlier study:
+Prototype: `pl/synth/hpwl_fixed/`. Model: `host/sw_flat/placer/wa_fixed.cpp`: the 11-06 model for sections 1-7,
+the quality study's R24/R22 (merged from `claude/wa-fixed-quality-8d5c35`) for section 8. Earlier study:
 [[REPORT_45_hpwl_fixed_point_20261106.md]]. Every number is marked measured (tool, run dir) or estimated.*
 
-## Answer
+## Answer (updated 2026-11-11 for R24, the quality study's recommended model; section 8)
+- **R24 beat loop: 288 DSP, 102.8 K LUT** (Vivado OOC, measured), against float 794 / 136.0 K and fx24 400 / 169.4 K.
+  **112 DSP below fx24, confirming the ~100 estimate** of section 7, even after paying 32 DSP for the Newton
+  reciprocal. Over the CU: **~537 of 826 DSP freed** (estimated as in section 5), the ~450 gap covered with ~90 to spare.
+- **The dividers' removal returns 63.5 K LUT** in stage C (104 K → 41 K), more than the dividers' own 55 K, because the
+  gamma frame also narrows the combiner. R24 uses **33 K fewer LUT than float** (−24 %), float's carry count, 96 K
+  fewer FF than fx24. Cost: +57.5 BRAM tiles for 16 seed-table copies.
+- **Bit-exact: 18/18** (fx, R24, R22 on 6 designs). R24/R22 equal the merged `wa_fixed.cpp`'s own integers.
+- **Routed alone at 250 MHz: R24 meets timing (WNS +0.015 ns), 0 routing errors, no congestion window above level 5**
+  (placer and router), Rent 0.51 (normal). The worst path is stage A's record decode to the offset-table address,
+  82 % wire: control, not arithmetic. (Float routed under the same script: section 8b.)
+- **R22: 256 DSP, 99.1 K LUT**: 32 DSP and 3.7 K LUT below R24 (w·u fits one slice at 22 bits). Not worth a quality
+  risk on its own; the quality study prefers R24.
+- **Recommendation (hardware side): R24.** It is cheaper than fx24 in DSP, LUT, FF and carry, and has a shallower pipeline
+  (69 vs 105 cycles). Its runtime `>> P` is gone, and that was fx24's worst path.
+
+## Answer for the 11-06 model (fx variants, 2026-11-10; kept for the record)
 - **At the model's 24 bits the beat loop drops from 794 to 400 DSP** (Vivado OOC, measured). Over the whole CU
   that frees **~425 of 826 DSP** (refresh and fold become integer adds; reasoning in section 5). That covers
   ~95 % of the ~450-DSP gap ([[PLAN_45_aie_offload_20261102.md]]). Less than the 490-570 of the 11-06 estimate,
@@ -318,7 +335,29 @@ exactly (169,390 LUT, 159,735 FF, 400 DSP, WNS −0.079), so the refactor change
   as float's worst path; the C-term `>> P` path that limited fx24 is gone (the gamma frame has no runtime shift by P).
   Pipeline 17/22/30 = 69 cycles (fx24 105, float 155).
 
+## 8b. R24 routed alone at 250 MHz (measured)
+`run_route.sh`/`route.tcl`: HLS at 4.0 ns, `export_design -flow syn`, then on the IP checkpoint `opt_design`,
+`place_design`, `phys_opt_design`, `route_design` at 4.0 ns, out of context on the VC1902, nothing else on the chip.
+Build server, same run dir, `routed/<variant>/`; reports (no .dcp) in `.claude/2_ARTIFACTS/wa_fixed_hw_20261111/routed/`.
+
+| variant | DSP | LUT | FF | BRAM tiles | WNS @4.0 | routing errors | congestion (placer / router) | Rent |
+|---|---|---|---|---|---|---|---|---|
+| R24 | 288 | 95,197 | 57,224 | 182.5 | **+0.015** (0 failing) | 0 of 159,747 nets | none above level 5 / none above level 5 | 0.51 (normal) |
+| float | (routing; added when it finishes) |
+
+- R24 meets 250 MHz, but by 15 ps, not the > 0.5 ns the 3.33 ns synthesis suggested. HLS at 4.0 ns builds shallower
+  pipelines (stage C 25 cycles, not 30). The worst path is control: the record input's register slice to the
+  offset-table BRAM address in stage A (7 levels, 82 % wire, 3.33 ns of data path). It is the gather's fan-out, the
+  same kind of path that limits float, and a register stage on the decoded offset index removes it (not tried).
+- **Alone on the chip this says little about the full CU's congestion.** The ~35 %-LUT partial top that routes at
+  WNS −0.015 is where LUT and wiring matter. What it does say: the fixed beat loop is not intrinsically congested,
+  and it uses fewer LUT than float, so it relieves that top rather than loading it.
+
 ## 9. Reproduce
-- `make -C pl/synth/hpwl_fixed check` (bit-exact, 4 designs; `bash check.sh ispd2015/mgc_superblue11_a ispd2005/bigblue4` for the large two).
+- `make -C pl/synth/hpwl_fixed check`: bit-exact on 4 designs, each run as fx, R24 and R22 (`MODES="R24"` for a subset).
+  `bash check.sh ispd2015/mgc_superblue11_a ispd2005/bigblue4` covers the large two.
 - `bash synth.sh` (C-synthesis, every variant at 3.33 and 4.0 ns; `python3 csynth_table.py`, `python3 dsp_by_op.py prj/<run>/sol1/syn/report`).
-- On the build server: `nohup bash run_ooc.sh`, then `post_syn.tcl` on each `bd_0_hls_inst_0_synth_1`; `python3 vivado_table.py <dir>`. Meow.
+- On the build server, in a `git archive` copy of `pl/`: `VARIANTS="fx24 r24 r22" nohup bash run_ooc.sh` (C-synth, OOC
+  synthesis, `post_syn.tcl` on `bd_0_hls_inst_0_synth_1`), then `python3 vivado_table.py ooc`. For the routed build,
+  `nohup bash run_route.sh` (`VARIANTS`, default `r24 flt`). `rerun_vivado.sh` reruns only the Vivado steps on
+  existing checkpoints. Meow.
