@@ -10,7 +10,7 @@ mkdir -p prj ooc
 for variant in ${VARIANTS:-flt fx24 fx26t fx26 fx26s fx32}; do
     (
         VARIANT=$variant PERIOD=3.33 EXPORT=syn vitis_hls -f synth.tcl > prj/${variant}_3p33.out 2>&1
-        run=$(ls -d prj/${variant}_3p33/sol1/impl/verilog/project.runs/synth_1 2>/dev/null)
+        run=$(ls -d prj/${variant}_3p33/sol1/impl/verilog/project.runs/bd_0_hls_inst_0_synth_1 2>/dev/null)
         if [[ -n $run ]]; then
             vivado -mode batch -nojournal -log ooc/$variant.vivado.log -source post_syn.tcl -tclargs "$run" ooc/$variant > /dev/null 2>&1
             cp prj/${variant}_3p33/sol1/syn/report/csynth.rpt ooc/$variant/ 2>/dev/null

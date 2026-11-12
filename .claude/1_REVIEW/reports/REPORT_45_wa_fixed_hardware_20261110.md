@@ -223,7 +223,71 @@ measured + converters estimated), against ~425 DSP freed.
    BIND_OP to stay on one slice. Quote Vivado.
 6. **Not built:** the conversions at the CU's edges; refresh/fold in fixed; a routed build; co-sim.
 
-## 8. Reproduce
+## 8. The quality study's model: R24 and R22 (added 2026-11-11)
+The sibling study ([[REPORT_45_wa_fixed_quality_20261110.md]], branch `claude/wa-fixed-quality-8d5c35`, merged
+here as d62f026) recommends **R24**, which differs from the fx24 measured above in three ways: the **gamma frame**
+(C, the mean m and u in LUT steps from each side's extreme pin, so no product involves a position or 1/γ — the
+net-local form proposed in section 7, item 2), **x at 32 bits** in fabric with d saturated into the 27-bit port
+(d ≥ d_sat forces t to the table's end, so a = 0 exactly), and a **2^10-entry seed table plus one Newton step**
+instead of a divider. R22 is the same at 22-bit words.
+
+**Built** (`wa_gamma_hw.hpp`, `wa_gamma_top.hpp`, `gamma_top.cpp`; commit 970c6f5). Stage A and the merge/scatter
+are fx's, templated on position bits. Each multiply is one DSP58 plus, where an operand is a few bits too wide, a
+small partial product in fabric, every one equal to the model's full product:
+- t = d_port·lut_mult: 26u × 23u + the mantissa MSB in the post-adder (as fx).
+- C term a·(t>>5): a = 2^W only at the extreme pin (a shift); otherwise W bits on the 27-bit port.
+- Reciprocal: B normalized (leading one), cell = its next 10 bits, y0 from the table. m·y0 = y0 + (cell·y0 (stored)
+  + b_frac·y0) / 2^LEAD, so only b_frac (W−4 bits) × y0 is multiplied; the Newton product is y0·ε with
+  ε = m·y0 − 1 in Q.(W+4), |ε| < 2^(W−7) (checked for every cell at both ends of its range, so for every B). y0's low
+  5 bits multiply in fabric. **2 DSP, no divider.**
+- w = a·rm: a's top two bits select a shifted rm, the other W−1 bits go on the 24-bit port: 1 DSP.
+- u = (m − t)·0.05: 0.05 is a fixed constant (asserted against the model's `scaled(0.05, 24)`), its 2^23 bit a
+  shift, diff's low 26 bits × the rest on 1 DSP, the high bits in fabric.
+
+**Bit-exact (measured, `make -C pl/synth/hpwl_fixed check` plus the large two): 18/18 PASS.** `check.sh` now runs each
+design three times, fx (die frame) and R24 and R22 (`wa_widths` = `wa_fixed_quality.py` RECOMMENDED and CHEAP).
+R24 and R22 equal the merged `wa_fixed.cpp`'s **own** integers per slot (captured unchanged, model_capture.cpp),
+HPWL equal, **0** values outside the device's narrowed words. Designs: fft_a (P=15 at 32 bits, d_shift 3),
+pci_bridge32_b, adaptec1 (P=16, d_shift 4), mms/adaptec1, superblue11_a (P=8, d_shift 3, 925,632 slots), bigblue4
+(3 chunks, P=15, d_shift 5). d_shift > 0 on every design, so the saturating shift path is exercised.
+
+**What changed for fx24.** The merged model's die-frame *default* is not the 11-06 model any more: its reciprocal is
+normalized (rm = ⌊2^(48+k)/B⌋, shifted by 24+k, where the 11-06 model used ⌊2^48/B⌋ and 24), so 51,773 of 61,312
+fft_a slot-axes differ from it. The fx variants are therefore checked against `wa_fixed_ref.hpp`, the frozen copy of
+the 11-06 model that equalled it on 6/6 designs at 44765b5; all fx variants still pass that 6/6. Their hardware
+numbers above are for the 11-06 model, as before.
+
+**C-synthesis** (Vitis HLS 2022.2, xcvc1902, measured, local `prj/r24_*`, `prj/r22_*`):
+
+| run | DSP | FF | LUT (est.) | BRAM18 | URAM | est. clock (ns) | depth A / B / C | II |
+|---|---|---|---|---|---|---|---|---|
+| fx24 @3.33 | 400 | 189,012 | 218,698 | 218 | 64 | 2.400 | 18 / 20 / 67 | 1/1/1 |
+| **r24 @3.33** | **288** | 79,226 | 162,989 | 282 | 64 | 2.380 | 17 / 22 / **30** | 1/1/1 |
+| r24 @4.0 | 288 | 73,330 | 161,573 | 282 | 64 | 2.915 | 14 / 20 / 25 | 1/1/1 |
+| **r22 @3.33** | **256** | 73,657 | 157,339 | 282 | 64 | 2.413 | 17 / 22 / 30 | 1/1/1 |
+| r22 @4.0 | 256 | 65,725 | 155,847 | 282 | 64 | 2.915 | 14 / 19 / 26 | 1/1/1 |
+
+BRAM18 +64 over fx: the 16 seed-table copies (1 K × 66 bits each).
+
+**DSP by operation** (`dsp_by_op.py`, C-synth @3.33; per lane and side unless noted):
+
+| operation | fx24 | R24 | R22 |
+|---|---|---|---|
+| t = d·mult | 1 (27u×23u) | 1 (26u×23u, post-add) | 1 |
+| lerp delta·frac | 1 (20u×16u) | 1 (20u×20u) | 1 (20u×18u) |
+| C term | 2 (a·x, 27s×25u) | **1** (a·t, 23u×24u) | 1 |
+| u | **3** (52s×23u, by 1/γ) | **1** (26u×23u, by 0.05) | 1 |
+| w = a·r | 2 (25u×25u) | **1** (23u×24u + mux) | 1 |
+| w·u | 2 (25u×32s) | 2 (29s×24u) | **1** (27s×22u) |
+| per net and side (×16): C·r | 3 (58s×25u) | 2 (40u×24u) | 2 |
+| per net and side (×16): 1/B | 0 (divider in fabric) | 2 (Newton) | 2 |
+| **total** | **400** | **288** | **256** |
+
+**Against the estimate.** Section 7 estimated the net-local form at ~100 DSP below fx24 (7-8 slices per lane-side
+instead of 11). R24 is **112 below** in C-synthesis (7 slices per lane-side + 4 per net-side, vs 11 + 3), *including* 32 for
+the Newton reciprocal that replaces a 0-DSP divider: the frame alone saves 144. The Vivado count is below.
+
+## 9. Reproduce
 - `make -C pl/synth/hpwl_fixed check` (bit-exact, 4 designs; `bash check.sh ispd2015/mgc_superblue11_a ispd2005/bigblue4` for the large two).
 - `bash synth.sh` (C-synthesis, every variant at 3.33 and 4.0 ns; `python3 csynth_table.py`, `python3 dsp_by_op.py prj/<run>/sol1/syn/report`).
 - On the build server: `nohup bash run_ooc.sh`, then `post_syn.tcl` on each `bd_0_hls_inst_0_synth_1`; `python3 vivado_table.py <dir>`. Meow.
