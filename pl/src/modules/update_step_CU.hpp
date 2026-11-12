@@ -28,7 +28,8 @@ static void step_stage(int num_chunks, hls::stream<BeatRange>& ranges, hls::stre
                        hls::stream<pinrec::SlotBeat>& cur_probe_x_in, hls::stream<pinrec::SlotBeat>& cur_probe_y_in,
                        hls::stream<pinrec::SlotBeat>& cur_grad_x_in, hls::stream<pinrec::SlotBeat>& cur_grad_y_in,
                        hls::stream<pinrec::SlotWordBeat>& slot_words_in,
-                       pinrec::SlotBeat* next_node_x_DDR, pinrec::SlotBeat* next_node_y_DDR, pinrec::SlotBeat* inv_precond_DDR,
+                       hls::stream<pinrec::SlotBeat>& node_x_out, hls::stream<pinrec::SlotBeat>& node_y_out,
+                       hls::stream<pinrec::SlotBeat>& inv_precond_out,
                        const pinrec::SlotConstants* slot_table_DDR, int num_table_rows,
                        UpdateScalars sc, hls::stream<ProbeBeat>& new_probes, float norms_out[4]) {
     SlotReducer a1_sum, a2_sum, pos_sum;
@@ -37,7 +38,9 @@ static void step_stage(int num_chunks, hls::stream<BeatRange>& ranges, hls::stre
 #pragma HLS ARRAY_PARTITION variable=pos_sum.acc complete
     a1_sum.clear(); a2_sum.clear(); pos_sum.clear();
 
-    // One copy of the table per lane: every lane looks up its own row in the same beat. Meow.
+    // One copy of the table per lane: every lane looks up its own row in the same beat. Not ram_s2p: in the routed
+    // top (tp_w1, 2026-11-12) it took the table from 4,142 failing endpoints to 18,518, with load_table's row
+    // register and the slot_table read fanning straight into every lane copy's write port. Meow.
     ONCHIP_ARRAY pinrec::SlotConstants table_BRAM[pinrec::LANES][pinrec::SLOT_TABLE_ROWS];
 #pragma HLS ARRAY_PARTITION variable=table_BRAM complete dim=1
 load_table:
@@ -57,7 +60,6 @@ step_segments:
             // No style=frp: routed in the split top it took WNS from -0.015 to -0.340 ns and timing congestion 6 -> 7
             // (EXPLAINER_45_update_cu_congestion_20261109.md). Meow.
 #pragma HLS PIPELINE II=PL_UPDATE_BEAT_II
-            const int addr = range.base + t;
             const uint16_t movable = movable_in.read();
             const pinrec::SlotBeat cnx = cur_node_x_in.read(), cny = cur_node_y_in.read();
             const pinrec::SlotBeat cpx = cur_probe_x_in.read(), cpy = cur_probe_y_in.read();
@@ -98,9 +100,10 @@ step_segments:
                 probe_out.axis[1].v[j] = m ? py : cpy.v[j];
                 ipw_out.v[j] = ipw;   // a lane that is not movable is never read: every read is masked
             }
-            next_node_x_DDR[addr] = node_x;
-            next_node_y_DDR[addr] = node_y;
-            inv_precond_DDR[addr] = ipw_out;
+            // FIFOs, not DDR: a write buffer's full_n in this loop stalled all of it (the explainer's section 2). Meow.
+            node_x_out.write(node_x);
+            node_y_out.write(node_y);
+            inv_precond_out.write(ipw_out);
             new_probes.write(probe_out);
             a1_sum.add_beat(a1_terms);
             a2_sum.add_beat(a2_terms);
@@ -118,7 +121,7 @@ step_segments:
 // the ring before the group ahead of it had written (RTL only; C runs one op at a time). Meow.
 static void send_stage(int num_chunks, hls::stream<OwnedSegment>& segments, const uint64_t* fused_ops_DDR,
                        pinrec::SlotBeat* next_probe_x_DDR, pinrec::SlotBeat* next_probe_y_DDR,
-                       float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], hls::stream<ProbeBeat>& new_probes) {
+                       float ring_BRAM[2][pinrec::BANKS][RING_SLOTS], hls::stream<ProbeBeat>& new_probes) {
     int next_row_REG[MAX_BORROWERS][pinrec::BANKS];
 #pragma HLS ARRAY_PARTITION variable=next_row_REG complete dim=0
     int beat_count_REG[MAX_BORROWERS];
@@ -180,7 +183,7 @@ static void step_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const
                       pinrec::SlotBeat* next_probe_x_DDR, pinrec::SlotBeat* next_probe_y_DDR,
                       pinrec::SlotBeat* inv_precond_DDR,
                       const pinrec::SlotWordBeat* slot_words_DDR, const pinrec::SlotConstants* slot_table_DDR, int num_table_rows,
-                      UpdateScalars sc, float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS], float norms_out[4]) {
+                      UpdateScalars sc, float ring_BRAM[2][pinrec::BANKS][RING_SLOTS], float norms_out[4]) {
 #pragma HLS DATAFLOW
     hls::stream<OwnedSegment> segments;
 #pragma HLS STREAM variable=segments depth=2
@@ -199,6 +202,10 @@ static void step_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const
 #pragma HLS STREAM variable=slot_words_s depth=READ_FIFO_DEPTH
     hls::stream<ProbeBeat> new_probes;
 #pragma HLS STREAM variable=new_probes depth=4
+    hls::stream<pinrec::SlotBeat> node_x_s, node_y_s, inv_precond_s;
+#pragma HLS STREAM variable=node_x_s depth=READ_FIFO_DEPTH
+#pragma HLS STREAM variable=node_y_s depth=READ_FIFO_DEPTH
+#pragma HLS STREAM variable=inv_precond_s depth=READ_FIFO_DEPTH
     segment_source<STEP_READERS>(num_chunks, chunks_DDR, owners_DDR, filler_beat_offset, num_filler_beats, true, segments, ranges);
     read_owned_beats(movable_DDR, num_chunks, ranges[0], movable_s);
     read_owned_beats(cur_node_x_DDR, num_chunks, ranges[1], cur_node_x_s);
@@ -209,7 +216,10 @@ static void step_pass(int num_chunks, const pinrec::ChunkDesc* chunks_DDR, const
     read_owned_beats(cur_grad_y_DDR, num_chunks, ranges[6], cur_grad_y_s);
     read_owned_beats(slot_words_DDR, num_chunks, ranges[7], slot_words_s);
     step_stage(num_chunks, ranges[8], movable_s, cur_node_x_s, cur_node_y_s, cur_probe_x_s, cur_probe_y_s, cur_grad_x_s, cur_grad_y_s,
-               slot_words_s, next_node_x_DDR, next_node_y_DDR, inv_precond_DDR, slot_table_DDR, num_table_rows, sc, new_probes, norms_out);
+               slot_words_s, node_x_s, node_y_s, inv_precond_s, slot_table_DDR, num_table_rows, sc, new_probes, norms_out);
+    write_owned_beats(next_node_x_DDR, num_chunks, ranges[9], node_x_s);
+    write_owned_beats(next_node_y_DDR, num_chunks, ranges[10], node_y_s);
+    write_owned_beats(inv_precond_DDR, num_chunks, ranges[11], inv_precond_s);
     send_stage(num_chunks, segments, fused_ops_DDR, next_probe_x_DDR, next_probe_y_DDR, ring_BRAM, new_probes);
 }
 
@@ -232,11 +242,10 @@ static void update_step_CU(
         const pinrec::SlotConstants* slot_table_DDR, int num_table_rows,                    // constant, area and die ranges
         UpdateScalars                    scalars,
         float                            norms_out[NUM_NORMS]) {
-    // One ring per (borrower, axis, bank): each bank is addressed by at most one entry per cycle. Meow.
-    ONCHIP_ARRAY float ring_BRAM[MAX_BORROWERS][2][pinrec::BANKS][RING_ROWS];
+    // One BRAM per (axis, bank), all borrowers' rings in it: each bank is addressed by at most one entry per cycle. Meow.
+    ONCHIP_ARRAY float ring_BRAM[2][pinrec::BANKS][RING_SLOTS];
 #pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=1
 #pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=2
-#pragma HLS ARRAY_PARTITION variable=ring_BRAM complete dim=3
 #pragma HLS BIND_STORAGE variable=ring_BRAM type=ram_2p impl=bram
     // Read before step_pass overwrites STEP's four. Meow.
     UpdateScalars sc = scalars;

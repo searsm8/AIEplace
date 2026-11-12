@@ -73,7 +73,8 @@ struct BeatRange { int base, num_beats; };
 
 constexpr int READ_FIFO_DEPTH = 16;
 constexpr int COMBINE_READERS = 6;   // movable, force, cur_grad, inv_precond, combine_stage, the combined writer
-constexpr int STEP_READERS    = 9;   // movable, cur_node x/y, cur_probe x/y, cur_grad x/y, slot_words, step_stage
+constexpr int STEP_READERS    = 12;  // movable, cur_node x/y, cur_probe x/y, cur_grad x/y, slot_words, step_stage,
+                                     // the next_node x/y and inv_precond writers
 
 // Every process needs the segments, and chunks_DDR and owners_DDR have one reader in a dataflow region, so
 // this reads them and hands each process its copy. Meow.
@@ -132,6 +133,16 @@ write_beat_range_loop:
 #pragma HLS LOOP_TRIPCOUNT max=65536
 #pragma HLS PIPELINE II=1
         a_DDR[base + b] = a_in.read();
+    }
+}
+
+// One array's owned beats back to DDR, in the order the math produced them. Meow.
+template <class T>
+static void write_owned_beats(T* a_DDR, int num_chunks, hls::stream<BeatRange>& ranges, hls::stream<T>& a_in) {
+write_owned_beats_segments:
+    for (int seg = 0; seg <= num_chunks; seg++) {
+        const BeatRange range = ranges.read();
+        write_beat_range(a_DDR, range.base, range.num_beats, a_in);
     }
 }
 
