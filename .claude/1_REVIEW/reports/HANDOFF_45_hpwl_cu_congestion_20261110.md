@@ -22,8 +22,9 @@ wiring hot spots, A/B one fix at a time, bit-exact throughout. Meow.*
 | **base** | 66a4d16 production | **−0.013** | 4 | **370** | <5 / 6 | **144,639 / 219,423 / 826 / 202+9×18K / 256** | `hcu_base` |
 | V1 | load split (`slot_passes.hpp`) | −0.012 | 2 | **187** | 5 / 6 | 145,575 / 220,648 / 826 / 206.5 / 256 | `hcu_v1` |
 | V2 | V1 + free-running `wa_sums`/`wa_gradient` (V2b) | −0.019 | 3 | **34** | <5 / 6 | **140,032 / 198,544** / 826 / 202+9×18K / 256 | `hcu_v2` |
-| V3 | V2 + zero loop row/enable registered (V1b) = 6048a22 | running (launched 22:40) | | | | | `hcu_v3` |
-| V5 | HEAD 1dd1bac = V3 + LUT 256 (R1) + adder→URAM regs (V4) | running (launched 01:52) | | | | | `hcu_v5` |
+| V3 | V2 + zero loop row/enable registered (V1b) = 6048a22 | −0.001 | 1 | 136 | **6** / 6 | 140,655 / 198,545 / 826 / 202+9×18K / 256 | `hcu_v3` |
+| V5 | 1dd1bac = V3 + LUT 256 (R1) + adder→URAM regs (V4) | running (launched 01:52) | | | | | `hcu_v5` |
+| V6 | c243c6e = V5 + refresh DATAFLOW | running (launched ~03:00) | | | | | `hcu_v6` |
 
 ## Variants
 - **V1 (committed 7a82382)**: load = DDR reader → FIFO → `read_nb` pos writer, + own grad zeroer. Bit-exact 3/3 checks,
@@ -34,10 +35,17 @@ wiring hot spots, A/B one fix at a time, bit-exact throughout. Meow.*
   replica → grad_URAM (7 levels) — the V1b target, not yet in this build. Next: m_axi `dout_vld` → pos_URAM (9, +0.014).
 - **R1 (ed08f8b)**: `GRAD_LUT_MAX` 1024 → 256 (every host's table is 242): −32 RAMB36 expected. Co-sim PASS (`hcu_v4_cs`).
 - **V4 (20ed31c)**: refresh/fold adder outputs through `pipe_reg` before the URAM write ports. Co-sim PASS (`hcu_v4_cs`).
-- **V6 (uncommitted)**: refresh as DATAFLOW (`read_macro_beats` → FIFO → `read_nb` `write_macro_pins`, in
+- **V3 routed**: the zero loop is gone from the near list (V1b worked). Groups: `wa_sums` enable → its own `grp_p`
+  regs 33 (+0.070, 0 levels: placement spread, not logic), fold CE → pos_URAM (acc) 13 (the 1 failing, −0.001),
+  DSP → grad_URAM 12 (V4's target), gmem `dout_vld` → `a_beats` FIFO BRAM 10, NoC NMU → `rs_rreq` 8. Near 34 → 136
+  and global congestion <5 → 6 for a 2-register change: that is build-to-build variation, so single builds within
+  ~100 near endpoints or one congestion level are not separable.
+- **V7 (uncommitted)**: fold as DATAFLOW too (`read_fold_beats` → FIFO → `read_nb` `fold_macro_beats`, moved to
+  `slot_passes.hpp`). Bubbles only widen the acc RAW distance. Bit-exact 3/3; co-sim running `hcu_v7_cs`.
+- **V6 (c243c6e)**: refresh as DATAFLOW (`read_macro_beats` → FIFO → `read_nb` `write_macro_pins`, in
   `slot_passes.hpp`): V2's next group was gmem3 (`macro_beats`) `dout_vld` → pos_URAM (11 endpoints, +0.014),
   refresh's m_axi stall reaching the URAM enables. Bit-exact 3/3; C-synth every loop II=1 (`refresh_macros` depth 8);
-  co-sim running `hcu_v6_cs`.
+  co-sim PASS (`hcu_v6_cs`).
 - **A1 (reverted, C-synth only)**: `chunks`/`hpwl_total_fixed` adapters at 1 outstanding, burst 2 (standalone top).
   C-synth: BRAM 184 → 184, FF −5.5 K. C-synth does not size m_axi FIFOs, so this needs a link; and the production
   bundles are in `top.cpp` (not this brief's file). Routed per-adapter cost (V2): 512-bit read adapters 7 RAMB36 +
@@ -58,4 +66,4 @@ wiring hot spots, A/B one fix at a time, bit-exact throughout. Meow.*
 refresh 1.2 K. RAMB36: beat loop 80, m_axi ~42, `lut_BRAM` ~64 (32 copies × 1024; production uses 242), offsets 16.
 
 ## In flight
-- `hcu_v3` link (6048a22), `hcu_v5` link (HEAD 1dd1bac).
+- `hcu_v5` link (1dd1bac), `hcu_v6` link (c243c6e), `hcu_v7_cs` co-sim (V7).
