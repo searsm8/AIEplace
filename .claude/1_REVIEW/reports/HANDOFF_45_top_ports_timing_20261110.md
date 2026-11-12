@@ -96,12 +96,23 @@ warning. Placed kernel: baseline 281.8 K LUT / 554 BRAM, w1 287.8 K / 554, pw9 2
 9 bundles put every 512-bit stream through 6 adapters, concentrating the wiring; BRAM saved is only 29 tiles.
 (w1's ring halving saved no BRAM tile: Vivado had already dropped the never-read axis.)
 
-## Blocked 2026-11-12 09:24: build server Kerberos ticket expired
-`msears@D.ETHZ.CH` expired 06:57 (renewable to 11-18, but `kinit -R` refuses an expired ticket). `/pub/scratch`
-and the home NFS answer "Key has expired", so `tp_pn11` (impl_1, 7 h 21 min) and `tp_w2` cannot be read, and
-their Vivado processes, still alive, have had no write access since 06:57: expect them to fail at the next
-checkpoint. Needs Mark to `kinit` on build; then check `tp_pn11` / `tp_w2` for `link.done` or a failed impl_1
-and relaunch with `scratch_tp/remote.sh pn11|w2 link` if they died. Meow.
+## pn11 and w2 died with the Kerberos ticket (2026-11-12 ~04:25); the placed results
+The build server ticket lives one hour; both impl_1 processes died when scratch went unwritable (logs stop at
+04:24-04:25), pn11 in route_design (Phase 4.1), w2 in post-place phys_opt. `krenew -K 30 -b` now runs on build
+(`/tmp/msears_krenew.pid`). What they reached, same flow as the table below:
+
+| run | change | post-place WNS | placer | post-phys_opt WNS | router congestion g/t | placed LUT / REG / BRAM |
+|---|---|---:|---|---:|---|---|
+| baseline | 24 bundles | -0.397 | | 0.000 | 5 / 6 | 281.8 K / 439.7 K / 554 |
+| pw9 | wiring + 9 bundles | -0.593 | highly congested | -0.301 | 6 / 7 | 282.5 K / — / 525 |
+| **pn11** | baseline modules + 11 bundles, no channels | -0.534 | **highly congested** | -0.175 | **6 / 7** | 275.6 K / 429.4 K / 487 |
+| **w2** | wiring (no s2p) + STEP shared ring, 24 bundles | **-0.314** | — | -0.229 (in progress) | — | 281.8 K / 443.2 K / 490 |
+
+**Verdict on the port cut:** pn11 changes nothing but the bundles, and placement again reports "highly congested"
+and the router 6 / 7, as pw9 did. Fewer, shared m_axi adapters concentrate the 512-bit wiring; that is the cut
+itself, not the module changes. **`top.cpp` is back to 24 bundles (`ceec898`)**, bit-exact 4/4; pn11 not
+relaunched (its answer is in). w2 = the branch head exactly (rsync dry-run: no difference) and has the best
+post-place WNS of any build; relaunched 16:2x CET as `tp_w2` (dead run kept in `tp_w2/dead_x_0425`). Meow.
 
 ## In flight (build server, `/pub/scratch/msears/`)
 - `tp_w1/link.done`, `tp_pw9l/link.done` (started ~18:30 2026-11-11; the baseline top took ~4-7 h).
