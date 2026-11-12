@@ -16,7 +16,9 @@ the quality study's R24/R22 (merged from `claude/wa-fixed-quality-8d5c35`) for s
 - **Bit-exact: 18/18** (fx, R24, R22 on 6 designs). R24/R22 equal the merged `wa_fixed.cpp`'s own integers.
 - **Routed alone at 250 MHz: R24 meets timing (WNS +0.015 ns), 0 routing errors, no congestion window above level 5**
   (placer and router), Rent 0.51 (normal). The worst path is stage A's record decode to the offset-table address,
-  82 % wire: control, not arithmetic. (Float routed under the same script: section 8b.)
+  82 % wire: control, not arithmetic. Float under the same script also meets 250 MHz (WNS +0.001, 0 errors), but
+  its router needs 2 h 34 min against R24's ~30 min for the whole run, with 3 placer and 6 router level-5 windows.
+  Routed, R24 uses 16.3 K fewer LUT and 120.6 K fewer FF than float (section 8b).
 - **R22: 256 DSP, 99.1 K LUT**: 32 DSP and 3.7 K LUT below R24 (w·u fits one slice at 22 bits). Not worth a quality
   risk on its own; the quality study prefers R24.
 - **Recommendation (hardware side): R24.** It is cheaper than fx24 in DSP, LUT, FF and carry, and has a shallower pipeline
@@ -335,7 +337,7 @@ exactly (169,390 LUT, 159,735 FF, 400 DSP, WNS −0.079), so the refactor change
   as float's worst path; the C-term `>> P` path that limited fx24 is gone (the gamma frame has no runtime shift by P).
   Pipeline 17/22/30 = 69 cycles (fx24 105, float 155).
 
-## 8b. R24 routed alone at 250 MHz (measured)
+## 8b. R24 and float routed alone at 250 MHz (measured)
 `run_route.sh`/`route.tcl`: HLS at 4.0 ns, `export_design -flow syn`, then on the IP checkpoint `opt_design`,
 `place_design`, `phys_opt_design`, `route_design` at 4.0 ns, out of context on the VC1902, nothing else on the chip.
 Build server, same run dir, `routed/<variant>/`; reports (no .dcp) in `.claude/2_ARTIFACTS/wa_fixed_hw_20261111/routed/`.
@@ -343,7 +345,18 @@ Build server, same run dir, `routed/<variant>/`; reports (no .dcp) in `.claude/2
 | variant | DSP | LUT | FF | BRAM tiles | WNS @4.0 | routing errors | congestion (placer / router) | Rent |
 |---|---|---|---|---|---|---|---|---|
 | R24 | 288 | 95,197 | 57,224 | 182.5 | **+0.015** (0 failing) | 0 of 159,747 nets | none above level 5 / none above level 5 | 0.51 (normal) |
-| float | (routing; added when it finishes) |
+| float | 794 | 111,447 | 177,835 | 146.5 | **+0.001** (0 failing) | 0 of 275,262 nets | **3 level-5 windows** (S/E/W, long) / **6 level-5 windows** (global, long, short) | 0.40 (low) |
+
+- **Float routes and meets 250 MHz too, by 1 ps, at about 5× R24's router time.** Relaunched 2026-11-12 under
+  `krenew` (the first run died with the Kerberos ticket at 9 overlapping nodes): `route_design` took 2 h 34 min
+  (place 25 min), R24's whole run about 30 min. Rip-up and reroute went through WNS −0.271 → −0.019 and closed
+  only in the final timing phase. Congestion is still level 5 at worst, but float has 3 placer and 6 router windows,
+  all in the float datapath around CLE X10-41, Y234-287, where R24 has none. Its worst path is the same class as
+  float's OOC worst path: a `hpwl_CU` compare register to a position-URAM address (5 LUT levels, 80 % wire).
+- **Like for like:** R24 uses 506 fewer DSP, 16.3 K fewer LUT (−15 %), 120.6 K fewer FF (−68 %), and 36 more BRAM
+  tiles (seed tables) than float. Both close 250 MHz alone with no routing errors. R24 has more slack (+15 ps vs
+  +1 ps) and needs far less router effort. Rent is lower for float (0.40 vs 0.51) because its 178 K FF dilute the
+  netlist.
 
 - R24 meets 250 MHz, but by 15 ps, not the > 0.5 ns the 3.33 ns synthesis suggested. HLS at 4.0 ns builds shallower
   pipelines (stage C 25 cycles, not 30). The worst path is control: the record input's register slice to the
