@@ -77,39 +77,8 @@ static float macro_pin_tree(const float lane_grad[pinrec::LANES]) {
     return level[0];
 }
 
-static void refresh_macro_pins(const pinrec::MacroBeat* macro_beats_DDR, const pinrec::SlotBeat* macro_offsets_DDR,
-                               int num_macro_beats, float pos_URAM[pinrec::BANKS][ROWS_PER_BANK] PL_MARKS_PARAM) {
-    // Set each macro pin's position to its macro's position plus the pin's offset, so the nets see
-    // the pin where the macro is now: up to 16 pins of one macro per beat. Meow.
-refresh_macros:   // reads macro slots, writes macro-pin slots: disjoint, so no carried dependence
-    for (int t = 0; t < num_macro_beats; t++) {
-#pragma HLS PIPELINE II=1
-#pragma HLS DEPENDENCE variable=pos_URAM inter false // tells HLS the read and write are disjoint, so it can schedule II=1
-        PL_MARK_LAST(t, num_macro_beats, MARK_REFRESH)
-        const pinrec::MacroBeat beat = macro_beats_DDR[t];
-        const pinrec::SlotBeat  lane_offset = macro_offsets_DDR[t];   // a second port: both words arrive in one cycle
-        if (beat.macro_slot == pinrec::MACRO_BEAT_SKIP) continue;   // fold-schedule padding
-        const float macro_pos = pos_URAM[beat.macro_slot % pinrec::BANKS][beat.macro_slot / pinrec::BANKS];
-        float pin_pos[pinrec::LANES];
-#pragma HLS ARRAY_PARTITION variable=pin_pos complete
-        for (int lane = 0; lane < pinrec::LANES; lane++) {
-            const float lane_pos = macro_pos + lane_offset.v[lane];
-            // A binding unlike the fold's keeps HLS from sharing adders between the two loops:
-            // shared, one adder's output fed every bank of pos, grad and acc, the worst routed
-            // paths of 2026-09-23. The extra stage is free here (no carried dependence). Meow.
-#pragma HLS BIND_OP variable=lane_pos op=fadd impl=primitivedsp latency=2
-            pin_pos[lane] = pipe_reg(lane_pos);   // DSP output -> register -> URAM: the adder sits far from the URAM columns. Meow.
-        }
-        // Bank-major write: bank b takes lane b % LANES when that lane's pin is in b's half, so each
-        // bank sees a 2:1 choice, not a 16-way crossbar. Meow.
-        for (int bank = 0; bank < pinrec::BANKS; bank++) {
-            const int lane = bank % pinrec::LANES;
-            const bool upper = (beat.pin_row[lane] & pinrec::MACRO_ROW_UPPER) != 0;
-            if ((beat.lane_valid >> lane & 1) && upper == (bank >= pinrec::LANES))
-                pos_URAM[bank][beat.pin_row[lane] & pinrec::MACRO_ROW_MASK] = pin_pos[lane];
-        }
-    }
-}
+// refresh_macro_pins (pin = macro + offset) is in slot_passes.hpp: it takes its beats from an
+// hls::stream, as the load does. Meow.
 
 // Macro-pin gradients fold into their macro: grad[macro] = sum over its beats of macro_pin_tree.
 // The running sum lives in acc_URAM at the macro's slot, not in a register: a register chain

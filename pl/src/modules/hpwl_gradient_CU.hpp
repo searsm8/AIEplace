@@ -210,7 +210,7 @@ compute_pass:
                                      pos_URAM, grad_URAM PL_MARKS_ARG);
         else      load_pos_zero_grad(pos_x_DDR + desc.slot_beat_offset, desc.num_slot_beats, movable_slot_beats,
                                      pos_URAM, grad_URAM PL_MARKS_ARG);
-        refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM PL_MARKS_ARG);   // slot_arrays.hpp; borrowed macros arrived with the borrowed rows (C6)
+        refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM PL_MARKS_ARG);   // slot_passes.hpp; borrowed macros arrived with the borrowed rows (C6)
         load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG PL_MARKS_ARG);   // record_gather.hpp
         gradient_beat_loop(records_a_DDR, records_b_DDR, desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM,   // this file
                            offset_BRAM, lut_BRAM, lut_size, inv_lut_step, inv_gamma, grad_URAM,
