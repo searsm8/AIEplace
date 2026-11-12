@@ -36,7 +36,7 @@ def stage_rows(path):
 
 print("| variant | LUT | FF | CARRY8 | DSP | WNS @3.33 | DSP slices with cascade in | with pre-adder | C port used |")
 print("|---|---|---|---|---|---|---|---|---|")
-for variant in ("flt", "fx24", "fx26t", "fx26", "fx26s", "fx32"):
+for variant in ("flt", "fx24", "fx26t", "fx26", "fx26s", "fx32", "r24", "r22"):
     d = os.path.join(root, variant)
     if not os.path.exists(f"{d}/util.rpt"):
         continue

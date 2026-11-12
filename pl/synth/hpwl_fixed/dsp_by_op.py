@@ -13,7 +13,7 @@ import sys
 
 count, dsp = collections.Counter(), collections.Counter()
 for path in glob.glob(f"{sys.argv[1]}/*_Pipeline_*csynth.rpt"):
-    stage = re.sub(r'.*/(\w+?)_(WaCfg|Pipeline).*', r'\1', path)
+    stage = re.sub(r'.*/(\w+?)_(WaCfg|GammaCfg|Pipeline).*', r'\1', path)
     for line in open(path):
         m = re.match(r'\s*\|(\w+)_U\d+\s*\|(\w+)\s*\|\s*\d+\|\s*(\d+)\|', line)
         if m and int(m.group(3)) > 0:

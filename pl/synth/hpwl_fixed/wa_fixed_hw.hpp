@@ -130,15 +130,15 @@ static T window_tree_q(const T window[pinrec::MAX_SPAN], int span, T identity) {
 }
 
 // ---- beat records between the stages ----
-struct PinBeatQ {
-    pos_t     x[LANES];
-    pos_t     net_max[MAX_NETS_PER_BEAT], net_min[MAX_NETS_PER_BEAT];
+template <int PB> struct PinBeatQ {   // PB: position bits (27 here, 32 in the gamma-frame variants). Meow.
+    ap_int<PB> x[LANES];
+    ap_int<PB> net_max[MAX_NETS_PER_BEAT], net_min[MAX_NETS_PER_BEAT];
     uint32_t  slot_idx[LANES];
     bool      empty[LANES];
     int       degree;
     BeatFlags flags;
 };
-struct NetBboxQ { pos_t hi, lo; };
+template <int PB> struct NetBboxQ { ap_int<PB> hi, lo; };
 
 template <class Cfg> struct SumBeatQ {
     pos_t               x[LANES];
@@ -155,12 +155,15 @@ template <class Cfg> struct NetSumQ { ap_uint<Cfg::V + 8> Bp, Bm; ap_int<Cfg::V 
 // ---- stage A: gather + bbox + HPWL (hpwl_CU.hpp, in Q.P integers) ----
 // HPWL: the model shifts each net's (hi - lo) by 24 - P and sums in int64; a left shift distributes
 // over an exact sum, so this sums (hi - lo) in Q.P and the caller shifts once. Meow.
+template <int PB>
 static void stage_a_fixed(hls::stream<pinrec::RecordBeat>& record_beats, int num_beats,
                           const int group_end_REG[pinrec::NUM_GROUP_ENDS],
-                          const pos_t pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
-                          const pos_t offset_BRAM[LANES][OFFSET_TABLE_MAX], int offset_bits,
-                          hls::stream<PinBeatQ>& pin_beats, hls::stream<NetBboxQ>& net_bboxes,
+                          const ap_int<PB> pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
+                          const ap_int<PB> offset_BRAM[LANES][OFFSET_TABLE_MAX], int offset_bits,
+                          hls::stream<PinBeatQ<PB>>& pin_beats, hls::stream<NetBboxQ<PB>>& net_bboxes,
                           int64_t& hpwl_sum_q) {
+    using pos_t = ap_int<PB>;
+    constexpr int POS_BITS = PB;
     pos_t hi_window[pinrec::MAX_SPAN] = {}, lo_window[pinrec::MAX_SPAN] = {};
 #pragma HLS ARRAY_PARTITION variable=hi_window complete dim=0
 #pragma HLS ARRAY_PARTITION variable=lo_window complete dim=0
@@ -182,7 +185,7 @@ stage_a_loop:
         const bool first_beat = large && !pad && beat_in_net == 0;
         const bool last_beat  = large && !pad && beat_in_net == span - 1;
 
-        PinBeatQ pb;
+        PinBeatQ<PB> pb;
 #pragma HLS ARRAY_PARTITION variable=pb.x complete dim=0
 #pragma HLS ARRAY_PARTITION variable=pb.net_max complete dim=0
 #pragma HLS ARRAY_PARTITION variable=pb.net_min complete dim=0
@@ -227,7 +230,7 @@ stage_a_loop:
         const pos_t net_lo = window_tree_q<pos_t, MinQ<pos_t>>(lo_window, span, POS_MAX);
         if (large && !pad) beat_in_net = last_beat ? 0 : beat_in_net + 1;
         pin_beats.write(pb);
-        if (last_beat) net_bboxes.write(NetBboxQ{net_hi, net_lo});
+        if (last_beat) net_bboxes.write(NetBboxQ<PB>{net_hi, net_lo});
 
         // Up to 8 net spans per beat, a 28-bit adder tree (the float CU: 9 fsub + float->int64). Meow.
         ap_uint<POS_BITS + 4> beat_hpwl = 0;
@@ -288,7 +291,7 @@ static inline ap_int<Cfg::V + 30> ax_term(ap_uint<Cfg::V + 1> a, pos_t x, int po
 }
 
 template <class Cfg>
-static void stage_b_fixed(hls::stream<PinBeatQ>& pin_beats, hls::stream<NetBboxQ>& net_bboxes, int num_beats,
+static void stage_b_fixed(hls::stream<PinBeatQ<POS_BITS>>& pin_beats, hls::stream<NetBboxQ<POS_BITS>>& net_bboxes, int num_beats,
                           const LutPairQ<Cfg> lut_BRAM[EXP_LOOKUPS][GRAD_LUT_MAX], FixedScalars sc,
                           hls::stream<SumBeatQ<Cfg>>& sum_beats, hls::stream<NetSumQ<Cfg>>& net_sums) {
     using B_t = ap_uint<Cfg::V + 8>;
@@ -299,12 +302,12 @@ static void stage_b_fixed(hls::stream<PinBeatQ>& pin_beats, hls::stream<NetBboxQ
 #pragma HLS ARRAY_PARTITION variable=Cp_window complete dim=0
 #pragma HLS ARRAY_PARTITION variable=Bm_window complete dim=0
 #pragma HLS ARRAY_PARTITION variable=Cm_window complete dim=0
-    NetBboxQ large_bbox = {0, 0};
+    NetBboxQ<POS_BITS> large_bbox = {0, 0};
     // One beat per cycle: each pin's two exp terms, then the four per-net sums, all exact. Meow.
 stage_b_loop:
     for (int beat = 0; beat < num_beats; beat++) {
 #pragma HLS PIPELINE II=1
-        const PinBeatQ pb = pin_beats.read();
+        const PinBeatQ<POS_BITS> pb = pin_beats.read();
         const BeatFlags f = pb.flags;
         const int degree_idx = pb.degree - MIN_NET_DEGREE;
         if (f.first) large_bbox = net_bboxes.read();
@@ -370,6 +373,45 @@ stage_b_loop:
     }
 }
 
+// ---- merge + scatter (wa_gradient.hpp), shared by every variant's stage C ----
+template <int GRAD_BITS, class G>
+static inline void merge_scatter(const G g[LANES], const uint32_t slot_idx[LANES], const bool empty[LANES],
+                                 ap_int<GRAD_BITS> grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot) {
+#pragma HLS INLINE
+    using grad_t = ap_int<GRAD_BITS>;
+    // Merge (Hillis-Steele segmented suffix scan): exact, so its grouping cannot change a bit. Meow.
+    bool same_as_next[LANES];
+#pragma HLS ARRAY_PARTITION variable=same_as_next complete dim=0
+    for (int i = 0; i < LANES; i++)
+        same_as_next[i] = i + 1 < LANES && !empty[i] && slot_idx[i] == slot_idx[i + 1];
+    grad_t merged[LANES];
+#pragma HLS ARRAY_PARTITION variable=merged complete dim=0
+    for (int i = 0; i < LANES; i++) merged[i] = g[i];
+    for (int step = 1; step < LANES; step *= 2) {
+        grad_t next_g[LANES];
+#pragma HLS ARRAY_PARTITION variable=next_g complete dim=0
+        for (int i = 0; i < LANES; i++) {
+            const bool joined = i + step < LANES && !empty[i] && slot_idx[i] == slot_idx[i + step];
+            next_g[i] = joined ? grad_t(merged[i] + merged[i + step]) : merged[i];
+        }
+        for (int i = 0; i < LANES; i++) merged[i] = next_g[i];
+    }
+
+    // Bank-major scatter-add: an integer read-add-write, one cycle of add inside HAZARD_DISTANCE. Meow.
+    for (int b = 0; b < pinrec::BANKS; b++) {
+        bool hit = false;
+        uint32_t row = 0;
+        grad_t add = 0;
+        for (int i = 0; i < LANES; i++) {
+            const bool head = i == 0 || !same_as_next[i - 1];
+            if (head && !empty[i] && slot_idx[i] < (uint32_t)first_fixed_slot && slot_idx[i] % pinrec::BANKS == (uint32_t)b) {
+                hit = true; row = slot_idx[i] / pinrec::BANKS; add = merged[i];
+            }
+        }
+        if (hit) grad_URAM[b][row] = grad_URAM[b][row] + add;
+    }
+}
+
 // ---- stage C: combiner + merge + scatter (wa_gradient.hpp) ----
 // g = (a/B)(1 + (x - C/B)/gamma), the model's rearranged eq. 4: per net r = 2^2V / B (exact divider,
 // fabric, as the float CU's 1/B^2 fdiv is) and wa = C r >> V; per pin w = a r >> V, u, and w + w u. Meow.
@@ -382,7 +424,6 @@ static void stage_c_fixed(hls::stream<SumBeatQ<Cfg>>& sum_beats, hls::stream<Net
     using wa_t = ap_int<V + 28>;
     using u_t  = ap_int<V + 8>;
     using g_t  = ap_int<V + 11>;
-    using grad_t = ap_int<Cfg::GRAD_BITS>;
     NetSumQ<Cfg> large_sum = {0, 0, 0, 0};
     // One beat per cycle: each pin's WA partial, merged per node, added into grad_URAM. Meow.
 stage_c_loop:
@@ -426,37 +467,7 @@ stage_c_loop:
             g[i] = g_plus - g_minus;
         }
 
-        // Merge (Hillis-Steele segmented suffix scan): exact, so its grouping cannot change a bit. Meow.
-        bool same_as_next[LANES];
-#pragma HLS ARRAY_PARTITION variable=same_as_next complete dim=0
-        for (int i = 0; i < LANES; i++)
-            same_as_next[i] = i + 1 < LANES && !sb.empty[i] && sb.slot_idx[i] == sb.slot_idx[i + 1];
-        grad_t merged[LANES];
-#pragma HLS ARRAY_PARTITION variable=merged complete dim=0
-        for (int i = 0; i < LANES; i++) merged[i] = g[i];
-        for (int step = 1; step < LANES; step *= 2) {
-            grad_t next_g[LANES];
-#pragma HLS ARRAY_PARTITION variable=next_g complete dim=0
-            for (int i = 0; i < LANES; i++) {
-                const bool joined = i + step < LANES && !sb.empty[i] && sb.slot_idx[i] == sb.slot_idx[i + step];
-                next_g[i] = joined ? grad_t(merged[i] + merged[i + step]) : merged[i];
-            }
-            for (int i = 0; i < LANES; i++) merged[i] = next_g[i];
-        }
-
-        // Bank-major scatter-add: an integer read-add-write, one cycle of add inside HAZARD_DISTANCE. Meow.
-        for (int b = 0; b < pinrec::BANKS; b++) {
-            bool hit = false;
-            uint32_t row = 0;
-            grad_t add = 0;
-            for (int i = 0; i < LANES; i++) {
-                const bool head = i == 0 || !same_as_next[i - 1];
-                if (head && !sb.empty[i] && sb.slot_idx[i] < (uint32_t)first_fixed_slot && sb.slot_idx[i] % pinrec::BANKS == (uint32_t)b) {
-                    hit = true; row = sb.slot_idx[i] / pinrec::BANKS; add = merged[i];
-                }
-            }
-            if (hit) grad_URAM[b][row] = grad_URAM[b][row] + add;
-        }
+        merge_scatter<Cfg::GRAD_BITS>(g, sb.slot_idx, sb.empty, grad_URAM, first_fixed_slot);
     }
 }
 
@@ -471,15 +482,15 @@ static void beat_loop_fixed(hls::stream<pinrec::RecordBeat>& record_beats, int n
 #pragma HLS DATAFLOW
     // The float CU's depths (hpwl_gradient_CU.hpp): a large net's bbox and sums arrive only on its
     // last beat, so the beat FIFOs must hold a whole net's skew or the region deadlocks. Meow.
-    hls::stream<PinBeatQ> pin_beats;
+    hls::stream<PinBeatQ<POS_BITS>> pin_beats;
     hls::stream<SumBeatQ<Cfg>> sum_beats;
-    hls::stream<NetBboxQ> net_bboxes;
+    hls::stream<NetBboxQ<POS_BITS>> net_bboxes;
     hls::stream<NetSumQ<Cfg>> net_sums;
 #pragma HLS STREAM variable=pin_beats depth=2*pinrec::MAX_NET_EXTENT
 #pragma HLS STREAM variable=sum_beats depth=2*pinrec::MAX_NET_EXTENT
 #pragma HLS STREAM variable=net_bboxes depth=16
 #pragma HLS STREAM variable=net_sums depth=16
-    stage_a_fixed(record_beats, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, pin_beats, net_bboxes, hpwl_sum_q);
+    stage_a_fixed<POS_BITS>(record_beats, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, pin_beats, net_bboxes, hpwl_sum_q);
     stage_b_fixed<Cfg>(pin_beats, net_bboxes, num_beats, lut_BRAM, sc, sum_beats, net_sums);
     stage_c_fixed<Cfg>(sum_beats, net_sums, num_beats, sc, grad_URAM, first_fixed_slot);
 }

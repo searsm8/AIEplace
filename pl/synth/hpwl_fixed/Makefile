@@ -1,6 +1,6 @@
 # pl/synth/hpwl_fixed -- fixed-point WA beat-loop prototype (#45, REPORT_45_wa_fixed_hardware_20261110.md).
 #
-#   make check            the HLS C vs host/sw_flat/placer/wa_fixed.cpp, bit for bit (check.sh: 4 designs)
+#   make check            the HLS C vs its golden, bit for bit (check.sh: 4 designs; fx, R24, R22)
 #   make csynth           C-synthesis of every variant at 4.0 and 3.33 ns (synth.sh; needs Vitis HLS)
 #
 # The harness links sw_flat's placer objects, built by its own Makefile, minus wa_fixed.o: the model is
