@@ -4,12 +4,14 @@
 [[REPORT_45_hpwl_fixed_point_20261106.md]]. Mark's decision 2026-11-10: explore fixed point for the WA
 gradient and produce a cost/benefit analysis; NOT yet a registered divergence from XPlace.*
 
-**STATUS: done**, except the 44-design suite (section 7, not run).
+**STATUS: done**, including the 44-design suite (section 7, 2026-11-12).
 
 **Answer.** A fixed-point WA gradient does not cost placement quality. In the order below (R24), its gradient
 error against a double reference is **at or below float's on all seven designs, early and late**, with **no
 intermediate overflowing**. Through full phase-1 runs and XPlace's LG+DP, it lands **inside float's noise
 band** on the representative set; R22 too, except one bimodal design where the gap is which of two solutions the run keeps (section 5).
+Over all 44 designs, R24's post-DP HPWL is within ±0.5 % of float's on 41 of 43 scored; the one design where
+R24 and float end differently (mms/adaptec5) is a stop-rule knife-edge, not the arithmetic (section 7).
 Two points matter more than the widths: the **gamma frame** (all products in LUT steps from each side's extreme
 pin, #15's net-local frame) and **saturation that forces a = 0 exactly**.
 
@@ -284,13 +286,92 @@ worst-slot early error up to 2.4×, quality inside float's band except fft_a's m
 5. **Nets of 96 pins**: B ≤ 96 needs 7 integer bits; it used exactly its 32-bit word (Q7.24 + sign).
 6. **Macros with many pins** give the largest node gradients (2^9-2^10, mms/adaptec2); keep ≥ 10 integer bits
    in the node accumulator and the drain.
-7. **Not measured:** phase 2 (sw_flat is phase 1 only), and designs other than these seven. The bimodal fft_a
+7. **The overflow-plateau stop is a knife-edge on mms/adaptec5** (section 7): it ends phase 1 at 535 under
+   every fixed set, at 715 under float, on a ~0.5 % difference in overflow. Any change to the arithmetic,
+   including a more accurate one, can move a design across it. It is a stop-rule property (#49).
+8. **Not measured:** phase 2 (sw_flat is phase 1 only). The bimodal fft_a
    choice needs more seeds to rule a bias in or out.
 
-## 7. Not done
-- **The 44-design suite** (single config vs float, legal-vs-legal): not run; about 4-6 h for two configs. Command:
-  `cd vck5000 && python3 tools/dse.py --placer sw_flat_device --designs all --grid 1024 --set sw_flat.wa_arith=float,fixed --set 'sw_flat.wa_widths=<R24 with ; separators>'`.
-  mms/* will hit the XPlace macro-LG crash above wherever macros are not already legal.
+## 7. The 44-design suite: float vs R24 (2026-11-12)
+
+**Basis.** As section 5 (`dse.py --placer sw_flat_device --grid 1024`, D6, device arithmetic, nets ≤ 96 pins,
+XPlace's per-design target density), one run per design and config at `init_gamma` = 4, seed 42, all 44
+designs; grid requested 1024, row-capped where shown. GP = chosen solution's masked HPWL; post-DP = after
+XPlace's LG+DP on the written DEF (exact, all nets); DP ratio = post-DP / XPlace's own post-DP. Sweep:
+`vck5000/results/DSE_20261112_112602` (worktree, gitignored; placement files deleted after scoring for disk).
+
+| suite | design | grid | iterations float/R24 | stop | GP R24 vs float | post-DP R24 vs float | DP ratio vs XPlace float / R24 | exact ovf float / R24 |
+|---|---|---|---|---|---|---|---|---|
+| ispd2005 | adaptec1 | 512 | 656 / 653 | converged | -0.02% | -0.00% | 1.0008 / 1.0008 | 0.1159 / 0.1176 |
+| ispd2005 | adaptec2 | 1024 | 684 / 693 | converged | +0.12% | +0.06% | 1.0054 / 1.0059 | 0.1047 / 0.0993 |
+| ispd2005 | adaptec3 | 1024 | 683 / 673 | converged | +0.12% | +0.07% | 0.9952 / 0.9959 | 0.1123 / 0.1121 |
+| ispd2005 | adaptec4 | 1024 | 720 / 718 | converged | +0.00% | +0.00% | 1.0108 / 1.0109 | 0.1110 / 0.1086 |
+| ispd2005 | bigblue1 | 512 | 698 / 698 | converged | -0.04% | -0.00% | 1.0037 / 1.0036 | 0.1232 / 0.1282 |
+| ispd2005 | bigblue2 | 1024 | 718 / 718 | converged | +0.02% | +0.03% | 1.0052 / 1.0055 | 0.1069 / 0.1069 |
+| ispd2005 | bigblue3 | 1024 | 699 / 700 | converged | -0.01% | -0.01% | 1.0140 / 1.0139 | 0.1282 / 0.1292 |
+| ispd2005 | bigblue4 | 1024 | 745 / 744 | converged | -0.01% | -0.02% | 1.0106 / 1.0103 | 0.1174 / 0.1166 |
+| ispd2015 | mgc_des_perf_1 | 128 | 710 / 709 | converged | +0.00% | +0.03% | 0.9992 / 0.9995 | 0.2179 / 0.2171 |
+| ispd2015 | mgc_des_perf_a | 256 | 670 / 670 | converged | -0.09% | -0.00% | 0.9967 / 0.9967 | 0.2009 / 0.2025 |
+| ispd2015 | mgc_des_perf_b | 256 | 764 / 764 | converged | +0.03% | -0.00% | 0.9935 / 0.9935 | 0.1907 / 0.1908 |
+| ispd2015 | mgc_edit_dist_a | 256 | 612 / 612 | converged | +0.01% | -0.13% | 1.0099 / 1.0087 | 0.1624 / 0.1603 |
+| ispd2015 | mgc_fft_1 | 128 | 600 / 599 | converged | -0.10% | -0.02% | 1.0136 / 1.0134 | 0.1805 / 0.1824 |
+| ispd2015 | mgc_fft_2 | 128 | 582 / 586 | converged | -0.16% | +0.01% | 1.0144 / 1.0145 | 0.2087 / 0.2177 |
+| ispd2015 | mgc_fft_a | 256 | 630 / 629 | converged | +0.44% | +0.39% | 1.0007 / 1.0046 | 0.2146 / 0.1826 |
+| ispd2015 | mgc_fft_b | 256 | 601 / 604 | converged | -0.01% | +0.04% | 0.9949 / 0.9953 | 0.1794 / 0.1773 |
+| ispd2015 | mgc_matrix_mult_1 | 256 | 677 / 675 | converged | +0.07% | +0.00% | 1.0087 / 1.0087 | 0.1867 / 0.1885 |
+| ispd2015 | mgc_matrix_mult_2 | 256 | 690 / 689 | converged | -0.03% | -0.01% | 1.0090 / 1.0089 | 0.1874 / 0.1883 |
+| ispd2015 | mgc_matrix_mult_a | 512 | 713 / 722 | converged | -0.08% | -0.08% | 1.0193 / 1.0185 | 0.1669 / 0.1652 |
+| ispd2015 | mgc_matrix_mult_b | 512 | 708 / 707 | converged | -0.02% | -0.03% | 1.0029 / 1.0027 | 0.1739 / 0.1728 |
+| ispd2015 | mgc_matrix_mult_c | 512 | 709 / 719 | converged | +0.01% | +0.04% | 1.0023 / 1.0027 | 0.1682 / 0.1649 |
+| ispd2015 | mgc_pci_bridge32_a | 128 | 665 / 662 | converged | -0.72% | -0.25% | 1.0248 / 1.0222 | 0.2169 / 0.2163 |
+| ispd2015 | mgc_pci_bridge32_b | 256 | 773 / 773 | divergence_guard | +3.48% | +0.43% | 0.9797 / 0.9839 | 0.2417 / 0.2385 |
+| ispd2015 | mgc_superblue11_a | 1024 | 711 / 708 | converged | -0.21% | -0.19% | 1.0146 / 1.0126 | 0.1233 / 0.1395 |
+| ispd2015 | mgc_superblue12 | 1024 | 835 / 837 | converged | +0.02% | +0.04% | 1.0499 / 1.0503 | 0.1298 / 0.1300 |
+| ispd2015 | mgc_superblue14 | 1024 | 697 / 693 | converged | +0.06% | +0.04% | 1.0190 / 1.0194 | 0.1560 / 0.1554 |
+| ispd2015 | mgc_superblue16_a | 1024 | 695 / 695 | converged | -0.00% | -0.01% | 1.0295 / 1.0294 | 0.1292 / 0.1294 |
+| ispd2015 | mgc_superblue19 | 1024 | 698 / 697 | converged | +0.10% | +0.20% | 1.0747 / 1.0769 | 0.1631 / 0.1628 |
+| mms | adaptec1 | 512 | 655 / 656 | converged | -0.12% | +0.81% | 0.9593 / 0.9670 | 0.0734 / 0.0758 |
+| mms | adaptec2 | 1024 | 709 / 709 | converged | -0.01% | no LG+DP ( / ) | exit1_nodp / exit1_nodp | 0.0793 / 0.0791 |
+| mms | adaptec3 | 1024 | 698 / 696 | converged | +0.39% | +0.34% | 1.0137 / 1.0171 | 0.0620 / 0.0590 |
+| mms | adaptec4 | 1024 | 726 / 726 | converged | +0.07% | +0.05% | 1.0041 / 1.0046 | 0.0736 / 0.0736 |
+| mms | adaptec5 | 1024 | 715 / 535 | converged / divergence_guard | -40.79% | +288.74% | 1.0550 / 4.1013 | 0.4047 / 0.6639 |
+| mms | bigblue1 | 512 | 679 / 679 | converged | +0.07% | +0.09% | 1.0006 / 1.0016 | 0.0964 / 0.0967 |
+| mms | bigblue2 | 1024 | 766 / 774 | converged | -0.06% | -0.14% | 1.0020 / 1.0006 | 0.0935 / 0.0953 |
+| mms | bigblue3 | 1024 | 645 / 649 | converged | -0.05% | -0.16% | 1.1121 / 1.1104 | 0.0799 / 0.0795 |
+| mms | bigblue4 | 1024 | 725 / 724 | converged | +0.04% | +0.05% | 1.0292 / 1.0297 | 0.0982 / 0.0966 |
+| mms | newblue1 | 512 | 719 / 719 | converged | +0.10% | +0.09% | 0.9941 / 0.9951 | 0.2039 / 0.2033 |
+| mms | newblue2 | 1024 | 501 / 501 | divergence_guard | +0.11% | -0.17% | 3.2085 / 3.2031 | 0.3248 / 0.3247 |
+| mms | newblue3 | 1024 | 370 / 370 | divergence_guard | -0.00% | -0.06% | 1.2565 / 1.2558 | 0.2469 / 0.2468 |
+| mms | newblue4 | 1024 | 772 / 772 | converged | +0.02% | +0.03% | 0.9935 / 0.9938 | 0.3396 / 0.3400 |
+| mms | newblue5 | 1024 | 779 / 777 | converged | -0.05% | -0.03% | 1.0288 / 1.0284 | 0.3480 / 0.3479 |
+| mms | newblue6 | 1024 | 741 / 742 | converged | +0.00% | +0.01% | 1.0048 / 1.0049 | 0.1550 / 0.1550 |
+| mms | newblue7 | 1024 | 742 / 742 | converged | -0.00% | -0.02% | 1.0252 / 1.0250 | 0.1868 / 0.1868 |
+
+**Summary.** GP R24/float: median +0.001 %, 42 of 44 within ±0.75 %; the other two are mms/adaptec5
+(below) and pci_bridge32_b (+3.5 % on GP, inside its 4-7 % `divergence_guard` band of section 5; +0.43 % post-DP). Post-DP R24/float over the 43 scored: median +0.003 %, **41 of 43
+within ±0.5 %**; the two outside are mms/adaptec1 (+0.81 %, its macro-LG bimodality, section 5) and
+mms/adaptec5. Iterations agree within ±10 everywhere except adaptec5. mms/adaptec2: XPlace's macro LG crash,
+as in section 5. mms/newblue2 and newblue3 stop on `divergence_guard` under **float too** (#49).
+
+**mms/adaptec5: the overflow-plateau stop, not the arithmetic.**
+- **Repeatable, not noise:** 7 `init_gamma` values each (4 ± up to 4 ULP; `DSE_20261112_141102`): float
+  converges 7/7 (712-716 iterations); R24 stops on `divergence_guard` 7/7, every time at 535 with the best at 376.
+- **Not width:** two near-exact 32-bit sets (die and gamma frame, `DSE_20261112_145459`) stop at the same 535/376.
+  Along float's path every fixed set's gradient is *closer* to the double reference than float's
+  (late rel_rms R24 3e-7 vs float 2e-5; `results/wa_fixed_quality/widths2/mms_adaptec5/`).
+- **The trajectories agree:** schedule traces of float and the 32-bit set (`DSE_20261112_151306`) stay within
+  ~1 % in HPWL, overflow, step and λ through iteration 535.
+- **The stop:** the guard's fine-divergence branch needs a converged best (overflow < 0.07), which phase 1 never
+  reaches here, so the only kill left is the overflow plateau: overflow ≥ threshold and the last 50 overflows
+  spanning < 5 % of their mean (sw_only's deliberate phase-1 exit; XPlace skips it while macros move,
+  `param_scheduler.py:470`, and hands off to macro LG instead). Around 535 adaptec5 crawls at overflow ≈ 0.23:
+  float's 50-iteration span bottoms at **5.77 %** and survives (overflow then falls to 0.18 by 600); the fixed
+  runs' at **4.71 %**, and phase 1 ends. sw_flat has no phase 2, so the run returns its rollback best
+  (iteration 376, overflow 0.33), hence post-DP 4.1× XPlace.
+- **Reading:** float sits 15 % above the rule's threshold on this design; any arithmetic change can cross it.
+  Belongs to #49 (MMS stop rules in phase-1-only sw_flat), not to the fixed-point decision.
+
+## 8. Not done
 - Registering the divergence from XPlace (CLAUDE.md's list) is Mark's call; nothing here registers it.
 
 Meow.

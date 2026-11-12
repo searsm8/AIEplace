@@ -1424,3 +1424,58 @@ Phases: 1 URAM budget, 2 density CU (+ force gather), 2b dataflow, 3 Geert's AIE
       +0.002%). Order-independent: fft_a's trace is
       byte-identical in name and slot order. Per-iteration exponent: not taken (Mark, 10-20).
 → [[_NEW_PLAN_48_density_onchip_20261014.md]]
+
+---
+
+## #49 — sw_flat phase-1 GP does not converge on mms/newblue2, newblue3, adaptec5 (opened 2026-11-12, Mark) — DEFERRED
+
+**Deferred (Mark, 2026-11-12):** no backtracking and the 1024 grid cap are deliberate simplifications
+for now; revisit when pl_algo is more mature. Do not work this before then.
+
+**What:** the 44-design suite of sw_flat with the device arithmetic (`dse.py --placer sw_flat_device
+--grid 1024`: phase 1 only, no backtracking, nets ≤ 96 pins) stops on `divergence_guard` on two MMS
+designs **in float as well as fixed**, so it is the algorithm on the device path, not the fixed-point WA:
+
+| design | iterations | stop | post-DP vs XPlace (float / R24) |
+|---|---|---|---|
+| mms/newblue2 | 501 | divergence_guard | 3.21× / 3.20× |
+| mms/newblue3 | 370 | divergence_guard | 1.26× / 1.26× |
+| mms/adaptec5 | 715 / 535 | converged / divergence_guard | 1.055× / 4.10× |
+
+XPlace places all three (`benchmarks.py` reference rows). Basis: `vck5000/results/DSE_20261112_112602`
+(worktree `wa-fixed-quality-8d5c35`, gitignored) and [[REPORT_45_wa_fixed_quality_20261110.md]] section 7.
+
+**adaptec5:** float converges 7/7 over an `init_gamma` noise band; every fixed set (R24 and near-exact
+32-bit) stops at 535 on the same rule, on a ~0.5 % overflow difference: a knife-edge, not the arithmetic
+([[REPORT_45_wa_fixed_quality_20261110.md]] section 7).
+
+**History (not the same configuration, so a lead, not an answer):** sw_only phase 1 with movable macros hit
+the same three before: adaptec5 `diverged_hpwl` and newblue3 `divergence_guard` in
+[[REPORT_phase2_mms_suite_20260802.md]] (memory "mms-hard-spreading-three-diseases": λ-starved /
+under-damped macro divergence); #11b fixed most of adaptec5. sw_only's newblue2 converged there.
+
+**Backtracking and the grid are RULED OUT (measured 2026-11-12).** sw_only, phase 1 only, XPlace grids
+(`results/DSE_20261112_143122`), and sw_flat float at 2048 (`DSE_20261112_142709`), both in the worktree:
+
+| design | grid | sw_only no backtracking | sw_only backtracking | sw_flat float |
+|---|---|---|---|---|
+| mms/newblue2 | 1024 | 501 it, DP 3.23× | 501 it, DP 3.24× | 501 it, 3.21× |
+| mms/newblue3 | 2048 | 378 it, DP 1.25× | 377 it, DP 1.23× | 379 it, 1.25× (1024: 370, 1.26×) |
+| mms/adaptec5 | 1024 | 716 it, converged, 1.075× | 708 it, converged, 1.091× | 715 it, converged, 1.055× |
+
+So the device path reproduces sw_only phase 1 faithfully, and sw_only phase 1 fails the same way.
+
+**Likely cause (2026-11-12, by elimination): the overflow-plateau kill is the phase-1 EXIT, and sw_flat has
+no phase 2.** The guard's fine-divergence branch needs a converged best (overflow < 0.07), which none of the
+three reaches in phase 1, so `divergence_guard` here can only be the plateau rule: overflow ≥ threshold and
+the last 50 overflows spanning < 5 % of their mean. sw_only keeps that kill in mixed-size on purpose
+(`Schedule.cpp:396-411`): it ends phase 1 where XPlace would hand off to macro LG (XPlace skips the kill
+while `include_macros`, `param_scheduler.py:470`, and continues after LG). sw_flat stops there and returns its
+rollback best (adaptec5: iteration 376, overflow 0.33), which LG+DP then scores badly. Consistent with
+sw_only's newblue2 converging *with* phase 2 in August. Not yet confirmed by a run with the kill disabled.
+
+**When revisited:** decide what phase-1-only should do at the plateau — continue (XPlace's mixed-size
+behaviour; sw_only measured runaway density weight on newblue4/5 when it tried that, 2026-07-31), or hand off
+to a macro LG / phase 2 on the device path. Note XPlace also doubles `stop_overflow` while macros move.
+
+**Done when:** each of the three converges, or the reason it cannot under D6 is measured and written down.
