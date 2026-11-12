@@ -27,31 +27,23 @@ namespace plalgo {
 constexpr int SLOT_CAPACITY    = PL_SLOT_CAPACITY;               // on-chip slots per array
 constexpr int ROWS_PER_BANK    = SLOT_CAPACITY / pinrec::BANKS;   // 32K
 
-// Slot-major DDR beat b holds slots 16b..16b+15 -> banks (b&1)*16 + j, row b>>1: sixteen distinct
-// banks, so a whole beat lands in one cycle. Shared by every array loaded or drained this way. Meow.
-//
-// Load pos_URAM, one beat (16 floats, half a row) per cycle, zeroing grad_URAM's movable slots in
-// the same cycle: separate arrays, so the zeroing costs no extra cycles. Meow.
-static void load_pos_zero_grad(const pinrec::SlotBeat* pos_DDR, int num_slot_beats, int movable_slot_beats,
-                               float pos_URAM[pinrec::BANKS][ROWS_PER_BANK],
-                               float grad_URAM[pinrec::BANKS][ROWS_PER_BANK] PL_MARKS_PARAM) {
-load_pos_zero_grad:
-    for (int b = 0; b < num_slot_beats; b++) {
+// A forced pipeline register (as Vitis's hls::reg, x_hls_utils.h, which plain g++ builds of this header
+// cannot include): one cycle of latency, no logic. Meow.
+template <typename T>
+#ifdef __SYNTHESIS__
+__attribute__((hls_preserve))
+#endif
+static T pipe_reg(T d) {
 #pragma HLS PIPELINE II=1
-        PL_MARK_LAST(b, num_slot_beats, MARK_LOAD)
-        const pinrec::SlotBeat beat = pos_DDR[b];
-        const bool movable = b < movable_slot_beats;
-        for (int j = 0; j < pinrec::LANES; j++) {
-            if (b & 1) {
-                pos_URAM[j + pinrec::LANES][b >> 1] = beat.v[j]; // load pos_URAM with chunk
-                if (movable) grad_URAM[j + pinrec::LANES][b >> 1] = 0.0f; // zero out all movable entries in grad_URAM
-            } else {
-                pos_URAM[j][b >> 1] = beat.v[j];
-                if (movable) grad_URAM[j][b >> 1] = 0.0f;
-            }
-        }
-    }
+#pragma HLS LATENCY min=1 max=1
+#pragma HLS INLINE off
+    return d;
 }
+
+// Slot-major DDR beat b holds slots 16b..16b+15 -> banks (b&1)*16 + j, row b>>1: sixteen distinct
+// banks, so a whole beat lands in one cycle. Shared by every array loaded or drained this way.
+// The load (load_pos_zero_grad) is in slot_passes.hpp: it uses hls::stream, and this header is also
+// built into plain g++ code (sw_flat's record_stream.cpp, for macro_pin_tree). Meow.
 
 static void drain_slot_array(const float src_URAM[pinrec::BANKS][ROWS_PER_BANK], int num_slot_beats,
                              pinrec::SlotBeat* dst_DDR PL_MARKS_PARAM) {
@@ -106,7 +98,7 @@ refresh_macros:   // reads macro slots, writes macro-pin slots: disjoint, so no 
             // shared, one adder's output fed every bank of pos, grad and acc, the worst routed
             // paths of 2026-09-23. The extra stage is free here (no carried dependence). Meow.
 #pragma HLS BIND_OP variable=lane_pos op=fadd impl=primitivedsp latency=2
-            pin_pos[lane] = lane_pos;
+            pin_pos[lane] = pipe_reg(lane_pos);   // DSP output -> register -> URAM: the adder sits far from the URAM columns. Meow.
         }
         // Bank-major write: bank b takes lane b % LANES when that lane's pin is in b's half, so each
         // bank sees a 2:1 choice, not a 16-way crossbar. Meow.
@@ -159,7 +151,8 @@ fold_macros:
         const int macro_bank = beat.macro_slot % pinrec::BANKS, macro_row = beat.macro_slot / pinrec::BANKS;
         const float acc_plus_beat = acc_URAM[macro_bank][macro_row] + beat_sum;
 #pragma HLS BIND_OP variable=acc_plus_beat op=fadd impl=primitivedsp latency=3
-        const float sum = (beat.flags & pinrec::MACRO_BEAT_FIRST) ? beat_sum : acc_plus_beat;
+        // Registered before the write ports, as refresh's pin_pos; the read-add-write still fits MACRO_FOLD_DISTANCE. Meow.
+        const float sum = pipe_reg((beat.flags & pinrec::MACRO_BEAT_FIRST) ? beat_sum : acc_plus_beat);
         if (beat.flags & pinrec::MACRO_BEAT_LAST) grad_URAM[macro_bank][macro_row] = sum;
         else                                       acc_URAM[macro_bank][macro_row] = sum;
     }
