@@ -3,7 +3,9 @@
 # D6 config (test/d6_config.py). Per design it runs both and requires:
 #   - schedule_trace.csv identical as text (every iteration's HPWL, overflow, BB norms, gamma, lambda,
 #     step, kappa at %.9e, which round-trips a float), and
-#   - the same final iteration, stop reason, and final HPWL / overflow as sw_only's run report.
+#   - the same final iteration, stop reason, and final HPWL / overflow as sw_only's run report, and
+#   - the same final positions: the COMPONENTS of the two written DEFs hash equal, sha256, once
+#     sw_only's LEF macro names are dropped (sw_flat's DEF has none; def_writer.cpp). Meow.
 #
 #   placer_check.sh [suite/name ...]       default: the two fast regress designs
 #
@@ -64,6 +66,20 @@ for design in "${DESIGNS[@]}"; do
         [[ "$(report "$label")" == "$(mine "$key")" ]] || mismatch+=" $key ($(report "$label") vs $(mine "$key"))"
     done
     if [[ -n "$mismatch" ]]; then echo "FAIL $design: trace identical but final report differs:$mismatch"; failed=1; continue; fi
-    echo "PASS $design: $rows iterations bit-identical, ${stop#\[STOP\] } (sw_only ${only_s}s, sw_flat ${flat_s}s)"
+
+    components() {   # components <def>: the COMPONENTS section, a component line cut to "- <name>"
+        awk '/^COMPONENTS/{on=1} on{ if ($1 == "-") print "-", $2; else print } /^END COMPONENTS/{exit}' "$1"
+    }
+    only_def=$(find "$run" -maxdepth 1 -name '*.def' | head -1)
+    flat_def=$(find "$dir/sw_flat" -maxdepth 1 -name '*.def' | head -1)
+    if [[ -z "$only_def" || -z "$flat_def" ]]; then echo "FAIL $design: missing DEF (sw_only '$only_def', sw_flat '$flat_def')"; failed=1; continue; fi
+    only_sha=$(components "$only_def" | sha256sum | cut -c1-12)
+    flat_sha=$(components "$flat_def" | sha256sum | cut -c1-12)
+    if [[ "$only_sha" != "$flat_sha" ]]; then
+        echo "FAIL $design: final positions differ (COMPONENTS sha256 $only_sha vs $flat_sha)"
+        diff <(components "$only_def") <(components "$flat_def") | head -4 | sed 's/^/      /'
+        failed=1; continue
+    fi
+    echo "PASS $design: $rows iterations bit-identical, ${stop#\[STOP\] }, positions sha $flat_sha (sw_only ${only_s}s, sw_flat ${flat_s}s)"
 done
 exit $failed
