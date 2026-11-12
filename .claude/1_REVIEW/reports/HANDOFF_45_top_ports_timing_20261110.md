@@ -96,6 +96,13 @@ warning. Placed kernel: baseline 281.8 K LUT / 554 BRAM, w1 287.8 K / 554, pw9 2
 9 bundles put every 512-bit stream through 6 adapters, concentrating the wiring; BRAM saved is only 29 tiles.
 (w1's ring halving saved no BRAM tile: Vivado had already dropped the never-read axis.)
 
+## Blocked 2026-11-12 09:24: build server Kerberos ticket expired
+`msears@D.ETHZ.CH` expired 06:57 (renewable to 11-18, but `kinit -R` refuses an expired ticket). `/pub/scratch`
+and the home NFS answer "Key has expired", so `tp_pn11` (impl_1, 7 h 21 min) and `tp_w2` cannot be read, and
+their Vivado processes, still alive, have had no write access since 06:57: expect them to fail at the next
+checkpoint. Needs Mark to `kinit` on build; then check `tp_pn11` / `tp_w2` for `link.done` or a failed impl_1
+and relaunch with `scratch_tp/remote.sh pn11|w2 link` if they died. Meow.
+
 ## In flight (build server, `/pub/scratch/msears/`)
 - `tp_w1/link.done`, `tp_pw9l/link.done` (started ~18:30 2026-11-11; the baseline top took ~4-7 h).
 - `tp_pw9/cosim.done` + `cosim_summary.txt`: RTL co-sim of pw9 (`ff1fdf0` + `51ac9d6`).
