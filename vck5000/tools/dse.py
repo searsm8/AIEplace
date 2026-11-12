@@ -11,6 +11,7 @@
     python3 tools/dse.py --resume results/DSE_<ts>
     python3 tools/dse.py --gp-only                         # GP only, skip the LG+DP score
     python3 tools/dse.py --designs tier1 --dry-run         # list the runs, launch nothing
+    python3 tools/dse.py --placer sw_flat_device --grid 1024 --set sw_flat.wa_arith=fixed
 
 Three ways to say what to run, and no others:
   --designs   a design list; grid and target_density come from tools/benchmarks.py (XPlace's
@@ -51,6 +52,11 @@ were measured — 9bea10e, 2026-07-31 — to give the same wall clock with more 
 each design's LG+DP is pipelined: it runs on a background worker (GPU, XPlace) while the NEXT
 design's GP runs (CPU, sw_only), hiding the GPU time. Designs run smallest-first so a bad config
 fails in seconds, not after bigblue4.
+
+--placer picks the GP binary (#45): sw_only (default), or host/sw_flat's sw_flat_place, phase 1 only. Its
+runs are D6 (enable_backtracking and enable_phase2 forced off), `sw_flat_device` adds the device-arithmetic
+[sw_flat] switches of host/sw_flat/test/sum_order_drift.py, and `--set sw_flat.<key>=...` sets any other.
+sw_flat writes no gp_only.csv, so dse.py appends its row from the run's final.txt (sw_flat_gp_row).
 """
 
 import argparse
@@ -73,6 +79,10 @@ import benchmarks  # master manifest: design list, XPlace grid + target_density
 import lgdp        # per-design legalization + detailed placement via XPlace (TODO #30)
 
 EXE_PATH = "build/hw/host/sw_only/aieplace_sw_only.exe"
+SW_FLAT_PATH = "../host/sw_flat/build/sw_flat_place"
+sys.path.insert(0, "../host/sw_flat/test")
+from sum_order_drift import VARIANTS as SW_FLAT_VARIANTS  # noqa: E402
+SW_FLAT_DEVICE = SW_FLAT_VARIANTS["pl+Bprime+fixed+mul+sep+axis"]   # the golden hpwl_gradient_CU etc. are checked against
 TEMPLATE_PATH = "../host/src/sw_only/default_config.toml"
 BENCH_ROOT = "../host/benchmarks"
 
@@ -166,9 +176,11 @@ def build_runs(args):
     # exe reads with value_or(default), so a misspelled --set produces a sweep whose arms are all
     # the same behaviour -- reported as a clean success. config_keys derives the readable set from
     # the sw_only sources, so it cannot drift from the code.
-    if sets:
+    # sw_flat's own [sw_flat] keys are not sw_only's; sw_flat_place rejects an unknown value itself. Meow.
+    checked = [k for k in sets if not k.startswith("sw_flat.")]
+    if checked:
         checker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config_keys.py")
-        if subprocess.run([sys.executable, checker, "--check", *sets]).returncode:
+        if subprocess.run([sys.executable, checker, "--check", *checked]).returncode:
             raise SystemExit("dse: refusing to launch -- see the unread --set key(s) above.")
 
     swept = [k for k, v in sets.items() if len(v) > 1]   # only these get a column / label suffix
@@ -185,6 +197,10 @@ def build_runs(args):
                              "random_seed": args.seed}
                 if grid is not None:
                     overrides["bins_per_row"] = grid
+                if args.placer != "sw_only":
+                    overrides.update(enable_backtracking=False, enable_phase2=False)
+                if args.placer == "sw_flat_device":
+                    overrides.update({f"sw_flat.{k}": v for k, v in SW_FLAT_DEVICE.items()})
                 overrides.update(zip(sets.keys(), combo))
 
                 columns = {"grid": grid if grid is not None else "auto"}
@@ -227,7 +243,7 @@ def write_config(template, overrides, columns, path, run_num, total):
         tomlkit.dump(config, f)
 
 
-def prepare(runs, col_keys, sweep_dir):
+def prepare(runs, col_keys, sweep_dir, exe=EXE_PATH):
     """Write configs/ + sweep.json. Returns the manifest entries, in launch order."""
     with open(TEMPLATE_PATH) as f:
         template = tomlkit.load(f)
@@ -248,7 +264,7 @@ def prepare(runs, col_keys, sweep_dir):
                          "overrides": overrides, "columns": columns})
     with open(os.path.join(sweep_dir, "sweep.json"), "w") as f:
         json.dump({"created": datetime.datetime.now().isoformat(timespec="seconds"),
-                   "exe": EXE_PATH, "col_keys": col_keys, "runs": manifest}, f, indent=2)
+                   "exe": exe, "col_keys": col_keys, "runs": manifest}, f, indent=2)
     return manifest
 
 
@@ -306,7 +322,35 @@ def legalize_run(sweep_dir, entry, gp_def, store):
           f"{('  ' + r['hint']) if 'hint' in r else ''}", flush=True)
 
 
-def run_all(entries, total, sweep_dir, gp_only, col_keys):
+def sw_flat_gp_row(sweep_dir, entry, col_keys, out_dir, seconds):
+    """Append sw_flat's run to gp_only.csv in the columns summarize() and --resume read, from final.txt:
+    Best GP HPWL is the chosen tracker's masked HPWL, the placement the run's DEF holds. Meow."""
+    import csv
+    values = {}
+    with open(os.path.join(out_dir, "final.txt")) as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) >= 2:
+                values[parts[0]] = parts[1:]
+    best = values.get("best", ["none"])
+    suite, design = entry["overrides"]["benchmark"].split("/")
+    row = {"Suite": suite, "Design": design, "Iters": values["iterations"][0],
+           "Best Iter": best[2] if len(best) > 2 else "N/A",
+           "Best OVFW": best[6] if len(best) > 6 else "N/A",
+           "Best GP HPWL": best[4] if len(best) > 4 else "N/A",
+           **{k: entry["columns"][k] for k in col_keys},
+           "Final HPWL Exact": values["final_hpwl_exact"][0], "Total Runtime (sec)": f"{seconds:.3f}",
+           "Output Dir": out_dir, "Stop Reason": values["stop_reason"][0]}
+    path = os.path.join(sweep_dir, "gp_only.csv")
+    new = not os.path.exists(path)
+    with open(path, "a", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(row))
+        if new:
+            w.writeheader()
+        w.writerow(row)
+
+
+def run_all(entries, total, sweep_dir, gp_only, col_keys, exe=EXE_PATH):
     # Legalization is decoupled from the GP loop: it legalizes any completed GP run not yet in
     # lgdp.json. On a fresh sweep gp_only.csv is empty so this backfill is a no-op; on --resume it
     # picks up runs whose GP finished but whose LG did not (an interruption between the two).
@@ -333,9 +377,14 @@ def run_all(entries, total, sweep_dir, gp_only, col_keys):
         pending = None
         for done, entry in enumerate(entries, 1):
             t_run = time.time()
+            sw_flat = exe == SW_FLAT_PATH
+            out_dir = os.path.join(sweep_dir, "gp", entry["label"])
             with open(entry["log"], "w") as log:
-                result = subprocess.run([EXE_PATH, entry["config"]], stdout=log, stderr=log)
+                command = [exe, entry["config"]] + ([out_dir] if sw_flat else [])
+                result = subprocess.run(command, stdout=log, stderr=log)
             ok = result.returncode == 0
+            if ok and sw_flat:
+                sw_flat_gp_row(sweep_dir, entry, col_keys, out_dir, time.time() - t_run)
             failed += not ok
             print(f"DSE: [{done}/{total}] {'DONE' if ok else 'FAIL'} "
                   f"{time.time() - t_run:7.1f}s  {entry['label']}"
@@ -380,11 +429,13 @@ def _our_exact_overflow(out_dir):
     read from run_summary.md here rather than adding an exe column."""
     if not out_dir:
         return None
-    for name in ("run_summary.md", "run.log"):
+    for name, pattern in (("run_summary.md", r"Final Overflow \(exact, no fillers\)\s*\|\s*([0-9.eE+-]+)"),
+                          ("run.log", r"Final Overflow \(exact, no fillers\)\s*\|\s*([0-9.eE+-]+)"),
+                          ("final.txt", r"^final_overflow ([0-9.eE+-]+)")):   # sw_flat
         path = os.path.join(out_dir, name)
         if os.path.exists(path):
             with open(path) as f:
-                m = re.search(r"Final Overflow \(exact, no fillers\)\s*\|\s*([0-9.eE+-]+)", f.read())
+                m = re.search(pattern, f.read(), re.M)
             if m:
                 return m.group(1)
     return None
@@ -398,11 +449,12 @@ def _effective_grid(out_dir):
     if not out_dir:
         return None
     for name, pattern in (("run_summary.md", r"bins_per_row\s*\|\s*(\d+)"),
-                          ("run.log", r"effective bins_per_row=(\d+)")):
+                          ("run.log", r"effective bins_per_row=(\d+)"),
+                          ("final.txt", r"^grid (\d+)")):   # sw_flat
         path = os.path.join(out_dir, name)
         if os.path.exists(path):
             with open(path) as f:
-                m = re.search(pattern, f.read())
+                m = re.search(pattern, f.read(), re.M)
             if m:
                 return m.group(1)
     return None
@@ -538,6 +590,8 @@ def main():
     ap.add_argument("--resume", metavar="DSE_DIR",
                     help="re-enter a sweep dir and run only what its gp_only.csv is missing")
     ap.add_argument("--dry-run", action="store_true", help="list the runs and exit")
+    ap.add_argument("--placer", choices=["sw_only", "sw_flat", "sw_flat_device"], default="sw_only",
+                    help="GP binary: sw_only, or sw_flat_place (phase 1); sw_flat_device adds the device arithmetic")
     args = ap.parse_args()
 
     if args.resume:
@@ -545,6 +599,7 @@ def main():
         with open(os.path.join(sweep_dir, "sweep.json")) as f:
             sweep = json.load(f)
         manifest, col_keys = sweep["runs"], sweep.get("col_keys", [])
+        exe = sweep.get("exe", EXE_PATH)
         # The manifest is the authority on resume, so --designs/--set cannot silently redefine a
         # run mid-sweep. A run is done when its identity (benchmark + column values) is in the CSV.
         done = {row_ident(r, col_keys) for r in read_gp(sweep_dir)}
@@ -568,7 +623,10 @@ def main():
                       f"{'  '.join(f'{k}={v}' for k, v in overrides.items())}")
             print(f"\nDSE: {len(runs)} run(s); --dry-run, nothing launched")
             return
-        entries = prepare(runs, col_keys, sweep_dir)
+        exe = EXE_PATH if args.placer == "sw_only" else SW_FLAT_PATH
+        if not os.path.exists(exe):
+            raise SystemExit(f"dse: no {exe} (make -C ../host/sw_flat placer, or make host)")
+        entries = prepare(runs, col_keys, sweep_dir, exe)
         print(f"DSE: {len(entries)} run(s) -> {sweep_dir}/")
 
     # Empty entries + not gp_only is a fully-GP'd resume: still fall through so run_all can
@@ -577,7 +635,7 @@ def main():
         print("DSE: nothing left to run")
         return
 
-    failed, elapsed = run_all(entries, len(entries), sweep_dir, args.gp_only, col_keys)
+    failed, elapsed = run_all(entries, len(entries), sweep_dir, args.gp_only, col_keys, exe)
     if entries:
         print(f"\n{'=' * 78}\n  DSE COMPLETE — {len(entries) - failed}/{len(entries)} succeeded, "
               f"{failed} failed  ({elapsed / 60:.1f} min)\n{'=' * 78}\n")

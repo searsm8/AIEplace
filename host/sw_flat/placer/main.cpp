@@ -3,7 +3,8 @@
 //   sw_flat_place <config.toml> <output_dir>
 //
 // Writes <output_dir>/schedule_trace.csv (when [output] dump_schedule_trace = true) in sw_only's exact
-// format, so the two runs compare as text, and <output_dir>/final.txt. Meow.
+// format, so the two runs compare as text, <output_dir>/final.txt, and the chosen placement as
+// <output_dir>/<design>.def (def_writer.cpp). Meow.
 
 #include "placer.hpp"
 
@@ -44,6 +45,7 @@ int main(int argc, char* argv[])
     const float final_hpwl_exact = placer.total_wirelength(1000000000, false);
     const float final_overflow = placer.compute_overflow(false);
     const float final_smoothed_overflow = placer.compute_overflow(true);
+    sw_flat::write_def(placer, cfg.output_dir);
 
     std::ofstream out(fs::path(cfg.output_dir) / "final.txt");
     static const char* SLOT_NAMES[] = {"primary", "aux", "rollback"};
