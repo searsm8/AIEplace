@@ -16,7 +16,8 @@ the quality study's R24/R22 (merged from `claude/wa-fixed-quality-8d5c35`) for s
 - **Bit-exact: 18/18** (fx, R24, R22 on 6 designs). R24/R22 equal the merged `wa_fixed.cpp`'s own integers.
 - **Routed alone at 250 MHz: R24 meets timing (WNS +0.015 ns), 0 routing errors, no congestion window above level 5**
   (placer and router), Rent 0.51 (normal). The worst path is stage A's record decode to the offset-table address,
-  82 % wire: control, not arithmetic. (Float routed under the same script: section 8b.)
+  82 % wire: control, not arithmetic. Float under the same script had level-5 placer congestion and had not
+  finished routing after 3 h (section 8b).
 - **R22: 256 DSP, 99.1 K LUT**: 32 DSP and 3.7 K LUT below R24 (w·u fits one slice at 22 bits). Not worth a quality
   risk on its own; the quality study prefers R24.
 - **Recommendation (hardware side): R24.** It is cheaper than fx24 in DSP, LUT, FF and carry, and has a shallower pipeline
@@ -343,7 +344,13 @@ Build server, same run dir, `routed/<variant>/`; reports (no .dcp) in `.claude/2
 | variant | DSP | LUT | FF | BRAM tiles | WNS @4.0 | routing errors | congestion (placer / router) | Rent |
 |---|---|---|---|---|---|---|---|---|
 | R24 | 288 | 95,197 | 57,224 | 182.5 | **+0.015** (0 failing) | 0 of 159,747 nets | none above level 5 / none above level 5 | 0.51 (normal) |
-| float | (routing; added when it finishes) |
+| float | 794 | — | — | — | **not finished** | rip-up/reroute stuck at 9 overlapping nodes after 3 h | **3 level-5 windows** (S/E/W, long) / — | — |
+
+- **Float under the same script did not finish routing.** It was still in rip-up and reroute after 3 h, holding at 9
+  overlapping nodes. R24 finished in about 30 min. Its placer already reported three level-5 long-wire congestion windows
+  (around CLE X10-31, Y249-287, cells in the float datapath), where R24's placer reported none. The build server's
+  Kerberos ticket then expired, so the final float result could not be read (run dir `routed/flt/`). Read this as
+  "float is harder to route alone than R24", not as a float timing number.
 
 - R24 meets 250 MHz, but by 15 ps, not the > 0.5 ns the 3.33 ns synthesis suggested. HLS at 4.0 ns builds shallower
   pipelines (stage C 25 cycles, not 30). The worst path is control: the record input's register slice to the
