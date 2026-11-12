@@ -1425,9 +1425,10 @@ Phases: 1 URAM budget, 2 density CU (+ force gather), 2b dataflow, 3 Geert's AIE
 
 ---
 
-## #49 — sw_flat phase-1 GP does not converge on mms/newblue2, newblue3, adaptec5 (opened 2026-11-12, Mark) — DEFERRED
+## #49 — sw_flat phase-1 GP does not converge on mms/newblue2, newblue3, adaptec5 (opened 2026-11-12, Mark) — PARKED
 
-**Deferred (Mark, 2026-11-12):** no backtracking and the 1024 grid cap are deliberate simplifications
+**PARKED by Mark, 2026-11-12, with all MMS work:** cause confirmed on adaptec5 (below); no further MMS
+work until pl_algo matures. Originally deferred because no backtracking and the 1024 grid cap are deliberate simplifications
 for now; revisit when pl_algo is more mature. Do not work this before then.
 
 **What:** the 44-design suite of sw_flat with the device arithmetic (`dse.py --placer sw_flat_device
@@ -1470,7 +1471,12 @@ the last 50 overflows spanning < 5 % of their mean. sw_only keeps that kill in m
 (`Schedule.cpp:396-411`): it ends phase 1 where XPlace would hand off to macro LG (XPlace skips the kill
 while `include_macros`, `param_scheduler.py:470`, and continues after LG). sw_flat stops there and returns its
 rollback best (adaptec5: iteration 376, overflow 0.33), which LG+DP then scores badly. Consistent with
-sw_only's newblue2 converging *with* phase 2 in August. Not yet confirmed by a run with the kill disabled.
+sw_only's newblue2 converging *with* phase 2 in August.
+
+**Confirmed on adaptec5 (2026-11-12, `vck5000/results/DSE_20261112_162836`, worktree):** R24 with the kill off
+(`[sw_flat] plateau_kill_span = 0`, a new knob; default 0.05 = the old constant, `check-placer` bit-identical)
+converges at 714 iterations (float 715), post-DP 1.062× XPlace (float 1.055×). Not run on newblue2/newblue3,
+which also stop under float: whether they converge past the plateau is the open question for the revisit.
 
 **When revisited:** decide what phase-1-only should do at the plateau — continue (XPlace's mixed-size
 behaviour; sw_only measured runaway density weight on newblue4/5 when it tried that, 2026-07-31), or hand off
