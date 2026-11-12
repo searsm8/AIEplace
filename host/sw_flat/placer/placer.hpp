@@ -64,6 +64,7 @@ struct PlacerConfig {
     int   min_iterations = 0, max_iterations = 0, convergence_iterations = 30;
     float overflow_threshold = 0, aux_select_hpwl_ratio = 1.005f;
     bool  dump_schedule_trace = false;
+    float plateau_kill_span = 0.05f;             // [sw_flat] plateau_kill_span: 0 disables the overflow-plateau kill (#49 probe). Meow.
 
     // [sw_flat] -- sw_flat-only knobs, all off by default: off, the run is bit-identical to sw_only.
     bool wa_exp_lut = false;              // wa_exp = "lut": the PL's exp table (hpwl_gradient_CU), not std::exp

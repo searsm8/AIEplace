@@ -108,6 +108,7 @@ PlacerConfig read_placer_config(const std::string& path)
     c.grad_merge_stream = pick("grad_merge", "file", "stream");
     c.hpwl_fixed = pick("hpwl", "float", "fixed");
     c.deposit_fixed = pick("deposit", "float", "fixed");
+    c.plateau_kill_span = cfg["sw_flat"]["plateau_kill_span"].value_or(c.plateau_kill_span);
     c.bin_index_multiply = pick("bin_index", "divide", "multiply");
     c.reductions_lanes = pick("reductions", "serial", "lanes");
     c.field_off = pick("field", "solve", "off");

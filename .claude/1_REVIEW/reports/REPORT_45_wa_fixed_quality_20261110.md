@@ -370,6 +370,11 @@ as in section 5. mms/newblue2 and newblue3 stop on `divergence_guard` under **fl
   (iteration 376, overflow 0.33), hence post-DP 4.1× XPlace.
 - **Reading:** float sits 15 % above the rule's threshold on this design; any arithmetic change can cross it.
   Belongs to #49 (MMS stop rules in phase-1-only sw_flat), not to the fixed-point decision.
+- **Confirmed (2026-11-12, `DSE_20261112_162836`):** the same R24 run with the plateau kill disabled
+  (`[sw_flat] plateau_kill_span = 0`; default 0.05 is the old hard-coded value, `make check-placer` still
+  bit-identical) converges at **714** iterations (float 715), best at 713, overflow 0.043 (float 0.045);
+  GP 3.354e8 vs float 3.314e8 (+1.2 %); post-DP **3.325e8 = 1.062× XPlace** (float 3.303e8 = 1.055×,
+  +0.67 %). The knife-edge is the whole story: past the plateau, R24 tracks float. MMS parked by Mark, 2026-11-12.
 
 ## 8. Not done
 - Registering the divergence from XPlace (CLAUDE.md's list) is Mark's call; nothing here registers it.

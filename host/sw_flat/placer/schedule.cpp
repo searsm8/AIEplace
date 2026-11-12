@@ -208,7 +208,7 @@ bool Placer::check_convergence()
             }
         }
         if (diverging) life -= 6;
-        if (overflow >= cfg.overflow_threshold && overflow_plateau(ovfw_history, 50, 0.05f)) life -= MAX_LIFE;
+        if (overflow >= cfg.overflow_threshold && overflow_plateau(ovfw_history, 50, cfg.plateau_kill_span)) life -= MAX_LIFE;
         if (life <= 0) { stop_reason = StopReason::DIVERGENCE_GUARD; return true; }
     }
 
