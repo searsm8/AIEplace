@@ -23,8 +23,8 @@ wiring hot spots, A/B one fix at a time, bit-exact throughout. Meow.*
 | V1 | load split (`slot_passes.hpp`) | −0.012 | 2 | **187** | 5 / 6 | 145,575 / 220,648 / 826 / 206.5 / 256 | `hcu_v1` |
 | V2 | V1 + free-running `wa_sums`/`wa_gradient` (V2b) | −0.019 | 3 | **34** | <5 / 6 | **140,032 / 198,544** / 826 / 202+9×18K / 256 | `hcu_v2` |
 | V3 | V2 + zero loop row/enable registered (V1b) = 6048a22 | −0.001 | 1 | 136 | **6** / 6 | 140,655 / 198,545 / 826 / 202+9×18K / 256 | `hcu_v3` |
-| V5 | 1dd1bac = V3 + LUT 256 (R1) + adder→URAM regs (V4) | running (launched 01:52) | | | | | `hcu_v5` |
-| V6 | c243c6e = V5 + refresh DATAFLOW | running (launched ~03:00) | | | | | `hcu_v6` |
+| V5 | 1dd1bac = V3 + LUT 256 (R1) + adder→URAM regs (V4) | running (relaunched 11-12 16:13; `hcu_v5` stalled mid-route, ticket loss) | | | | | `hcu_v5b` |
+| V6 | c243c6e = V5 + refresh DATAFLOW | running (relaunched 11-12 16:13; `hcu_v6` stalled in placement) | | | | | `hcu_v6b` |
 
 ## Variants
 - **V1 (committed 7a82382)**: load = DDR reader → FIFO → `read_nb` pos writer, + own grad zeroer. Bit-exact 3/3 checks,
@@ -66,4 +66,5 @@ wiring hot spots, A/B one fix at a time, bit-exact throughout. Meow.*
 refresh 1.2 K. RAMB36: beat loop 80, m_axi ~42, `lut_BRAM` ~64 (32 copies × 1024; production uses 242), offsets 16.
 
 ## In flight
-- `hcu_v5` link (1dd1bac), `hcu_v6` link (c243c6e), `hcu_v7_cs` co-sim (V7).
+- `hcu_v5b` link (1dd1bac), `hcu_v6b` link (c243c6e), `hcu_v7b_cs` co-sim (V7), all under `krenew -K 30` (send.sh): the
+  first launches stalled overnight when their Kerberos ticket (1 h, tied to the ssh session) expired.
