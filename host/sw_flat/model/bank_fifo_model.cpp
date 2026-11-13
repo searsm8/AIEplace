@@ -35,6 +35,9 @@ const Config CONFIGS[] = {
     {64, 8, 4, 4}, {64, 16, 4, 4},
 };
 constexpr int NUM_CONFIGS = sizeof(CONFIGS) / sizeof(CONFIGS[0]);
+constexpr int SLOW_II = 7;                       // deposit_slow's slow_rows today: one bin per 7 cycles (#48)
+const int TILE_RATES[] = {1, 2, 4, 8};           // macro tiles offered per cycle by the reader
+constexpr int NUM_TILE_RATES = sizeof(TILE_RATES) / sizeof(TILE_RATES[0]);
 
 struct Cell { uint16_t mask16; uint64_t mask64; };
 
@@ -103,6 +106,7 @@ int main(int argc, char** argv)
     }
     double total_single = 0, early_single = 0, updates = 0, cells_seen = 0;
     double cycles[NUM_CONFIGS] = {}, early_cycles[NUM_CONFIGS] = {};
+    double slow_bins = 0, num_tiles = 0, tile_cycles[NUM_TILE_RATES] = {};
     int simulated = 0;
     while (true) {
         if (placer.iteration % stride == 0) {
@@ -113,7 +117,7 @@ int main(int argc, char** argv)
                 const uint32_t idx = in.index[slot];
                 if (idx == densrec::NO_DEPOSIT) continue;
                 const Position& p = placer.next.probe_pos[slot];
-                const plalgo::Window w = plalgo::footprint_window(p.x, p.y, in.footprints[idx], bins, placer.bin_w, placer.bin_h);
+                const plalgo::Window w = plalgo::footprint_window(p.x, p.y, in.footprints[idx], bins, placer.inv_bin_w, placer.inv_bin_h);
                 Cell c{0, 0};
                 for (int row = w.row_lo; row <= w.row_hi; row++)
                     for (int col = w.col_lo; col <= w.col_hi; col++) {
@@ -125,6 +129,26 @@ int main(int argc, char** argv)
                 updates += __builtin_popcount(c.mask16);
                 cells_seen += 1;
             }
+            // Wide footprints (the slow list): today one bin per SLOW_II cycles; as macro tiles, one item per
+            // 4x4 block of the bank grid that the window touches, offered TILE_RATES[r] per cycle into the 64
+            // banks after the fast cells. Meow.
+            std::vector<uint64_t> tiles;
+            for (const densrec::SlowSlot& s : in.slow) {
+                const Position& p = placer.next.probe_pos[s.slot];
+                const plalgo::Window w = plalgo::footprint_window(p.x, p.y, in.footprints[s.footprint], bins, placer.inv_bin_w,
+                                                                  placer.inv_bin_h);
+                slow_bins += (double)(w.col_hi - w.col_lo + 1) * (w.row_hi - w.row_lo + 1);
+                for (int tc = w.col_lo / 4; tc <= w.col_hi / 4; tc++)
+                    for (int tr = w.row_lo / 4; tr <= w.row_hi / 4; tr++) {
+                        uint64_t m = 0;
+                        for (int col = std::max(w.col_lo, 4 * tc); col <= std::min(w.col_hi, 4 * tc + 3); col++)
+                            for (int row = std::max(w.row_lo, 4 * tr); row <= std::min(w.row_hi, 4 * tr + 3); row++)
+                                m |= 1ull << (8 * (col % 8) + row % 8);
+                        tiles.push_back(m);
+                    }
+            }
+            num_tiles += (double)tiles.size();
+            for (int r = 0; r < NUM_TILE_RATES; r++) tile_cycles[r] += simulate(tiles, 64, TILE_RATES[r], 1);
             for (int k = 0; k < NUM_CONFIGS; k++) {
                 const Config& c = CONFIGS[k];
                 double cyc = 0;
@@ -157,5 +181,12 @@ int main(int argc, char** argv)
     for (int k = 0; k < NUM_CONFIGS; k++)
         printf("  %5d %9d %6d %7d %8.2f %8.2f\n", CONFIGS[k].banks, CONFIGS[k].producers, CONFIGS[k].writes,
                CONFIGS[k].readers, total_single / cycles[k], early_single / early_cycles[k]);
+    const int cu = 5;   // {64, 8, 1, 1}: bin_density_CU as built
+    printf("wide footprints, per simulated iteration: %zu slots, %.0f window bins, %.0f tiles (%.1f bins/tile)\n",
+           in.slow.size(), slow_bins / simulated, num_tiles / simulated, num_tiles ? slow_bins / num_tiles : 0.0);
+    printf("  fast cells (CU, 64 banks x 8 producers): %.0f cycles\n", cycles[cu] / simulated);
+    printf("  slow path today (%d cycles per bin):     %.0f cycles\n", SLOW_II, SLOW_II * slow_bins / simulated);
+    for (int r = 0; r < NUM_TILE_RATES; r++)
+        printf("  macro tiles, %d per cycle:                %.0f cycles\n", TILE_RATES[r], tile_cycles[r] / simulated);
     return 0;
 }

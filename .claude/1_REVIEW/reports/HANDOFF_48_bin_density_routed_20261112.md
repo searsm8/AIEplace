@@ -28,13 +28,60 @@ producers + 512 FIFOs + 64 banks); quote Vivado's LUT, csynth's is ~1.75× it.
   `analyze.tcl` → `worst.txt` (+ `.util`, `.hier`, `.congestion`), `near.csv`; `group_near.py near.csv` folds it.
 - No NoC QoS overlay (the gradient CU's `noc_qos.tcl`): it changes bandwidth, not the route under study.
 
+## Status (2026-11-12, evening)
+- **No routed build yet: the build server tunnel was closed all session** (`ssh build` times out; Mark to run
+  `wsl ssh -fN build`). Everything below is local: gates, C-synthesis, co-simulation. The routed baseline is still
+  step 1 and must be launched first: `REV=5730eda bash pl/synth/bin_density_CU/route/send.sh bd_base` (5730eda =
+  the flow scripts, CU unchanged from pl_algo 16cd980).
+- The worktree had no benchmark data: `host/benchmarks/{ispd2005,ispd2015,mms,ispd2019}` are now symlinks to the
+  main checkout's (gitignored), which `check-bin-density` needs.
+
+## Where a producer's 81 DSP go (C-synth, 10-28 producer report, per producer)
+| ops | DSP | what |
+|---|---|---|
+| 32 fmul | 32 | the 16 amounts, `(ow * oh) * weight`, the golden's product order |
+| 8 fmul + 8 fadd | 16 | bin edges `col * bin_w`, `+ bin_w` (4 columns + 4 rows) |
+| 8 fsub (+ 32 fcmp, LUT) | 8 | the overlaps `min(...) - max(...)` |
+| 4 fmul | 4 | bin index `(int)(edge * inv_bin_w)` |
+| 2 fadd, 2 fsub, 2 fmadd | 6 | window corners `x + half_w - half_cw`, `xl + 2 * half_cw` |
+| 16 to_fixed | 16 (+ ~600 LUT each) | `(uint32)(u + 0.5f)`: the fadd is the DSP; HLS's generic float->int is two 79-bit barrel shifters, ~580 LUT |
+8 producers = 648 of the CU's 689 (C-synth) / 687 (Vivado).
+
+## Changes (local gates; none routed yet)
+| commit | change | gates |
+|---|---|---|
+| b6e401b | **edge tables**: the reader computes each bin's edges once per region (`deal_edges`, 2 fmul + 2 fadd), every producer keeps a per-axis copy, 4 banks × 256 in BRAM, and looks its 4 + 4 up: −16 DSP per producer, bit for bit the same floats. **`to_fixed_by_shift`**: the conversion as one 32-bit right shift of the mantissa; equal to the cast on every float in range (new `bin_density_CU_test` [9], exhaustive, 1.3 G values; negative control: off-by-one shift differs on 277 M) | pl test PASS, check-bin-density 44/44 |
+| e0ff005 | **3 m_axi ports instead of 7** (top wrapper only): one per stream `deal_beats` reads each cycle; the others share by phase | interface only |
+| (next) | **macro tiles** (step 3), below | pl test PASS, check-bin-density 44/44, negative control, co-sim pending |
+
+Expected, to be confirmed by C-synth then a route: DSP 687 → ~560; LUT −(16 × ~470 csynth) per producer.
+(The b6e401b + tiles C-synth is running locally; numbers go here.)
+
+## Macro tiles (step 3)
+- **Bit-exact by construction**: the bank adds are integers, so the order and grouping of a bin's amounts never
+  matter; each amount is the golden's own float expression (edges from the table, the same overlap, the same
+  product, `to_fixed`). `deposit_slow` (one bin per 7 cycles, its own 64-way bank select on the URAM ports) is gone.
+- **Reader** (`deal_slots`), after the cell beats: the wide slots of the phase in chunks of 256 — `find_wide`
+  (II = 2: `slow_slots` and `pos_y` share a port) reads position and footprint and windows it as the producer will;
+  `expand_wide` (II = 1) deals one vertical **tile pair** per cycle round robin over the 8 producers, with the next
+  entry read one cycle ahead so the BRAM read is not in the recurrence. Then `end` to every producer.
+- **Producer**: a tile clips its window to the tile's 4 × 4 bins (4 compares); the loop now ends on the reader's
+  `end` (it no longer knows its slot count, since the tile count depends on the positions).
+- Model (`bank-fifo-model`, now prints wide-footprint cycles: today at 7 per bin vs tiles at 1/2/4/8 per cycle):
+  running. Also fixed there: the cell windows were computed with `bin_w` passed as `inv_bin_w` since the
+  multiply index landed (10-27), so the model's masks had been wrong.
+- Negative control: tile rows clipped one bin low → `bin_density_CU_test` FAIL.
+
 ## Builds
 | run | change vs | WNS | failing | near < 0.1 | congestion | LUT | FF | DSP | URAM | BRAM |
 |---|---|---|---|---|---|---|---|---|---|---|
-| bd_base | — | pending | | | | | | | | |
+| bd_base | — | not launched (tunnel) | | | | | | | | |
 
-## Gates (baseline, 2026-11-12)
-- pending
+## Gates (baseline, 2026-11-12, pl_algo 16cd980)
+- `make -C pl test`: PASS (5/5). `make -C host/sw_flat check-bin-density`: 44/44 PASS.
 
 ## Questions for Mark
-- (none yet)
+1. **The amount's product order.** `(ow * oh) * weight` is 32 fmul per producer; `ow * (oh * weight)` with the
+   4 row factors shared would be 4 + 16 = 20: −12 DSP per producer, **−96 DSP** in all. It changes one rounding per
+   amount, so the golden (`sw_flat` `deposit = "fixed"`) would move with it and drift would need measuring.
+   Conservative option taken: not done.
