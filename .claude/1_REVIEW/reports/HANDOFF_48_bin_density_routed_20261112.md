@@ -40,6 +40,13 @@ producers + 512 FIFOs + 64 banks); quote Vivado's LUT, csynth's is ~1.75× it.
 - **What is expensive (routed Vivado, by structure, `hier_groups.py`):** the producers are 67 % of the kernel's LUT,
   21.7 K each; by hand count ~15 K of that is the fill (64 bank outputs × 49 bits × a 16:1 select), i.e. the
   producer half of the same crossbar. The C-synth "517 K LUT" is not real: routed it is 258 K (bd_diet), 250 K (tiles).
+- **Die view** (`.claude/2_ARTIFACTS/48_routed/place_map_bd_tiles_20261113.png`; `route/place_dump.tcl`,
+  `window_map.sh`, `window_tiles.tcl`, `place_map.py`): the 128 URAMs (64 banks) sit in **two thin columns**, at RPM
+  x ≈ 4,600 and x ≈ 6,200, each spanning nearly the full die height (y ≈ 3,500..23,000); 4 more near x ≈ 3,000.
+  `drain_banks` (green) hugs those columns; the producers (red, 350 K cells) spread over x ≈ 1,500..5,600. The three
+  level-7 router windows are wide horizontal bands, x ≈ 1,500..6,000 × y ≈ 4,500..17,000: the area the crossbar
+  crosses going east into the URAM columns. The device fixes where the banks are, so any all-to-all
+  producer -> bank scheme must funnel ~25 K signals into two narrow columns.
 - **Next (built, routing):** `bd_p4` = 4 producers (94143f0), the cheapest option that could plausibly reach 5.
   Step 4 (4-lane gather) is on hold until the deposit alone routes.
 - The worktree had no benchmark data: `host/benchmarks/{ispd2005,ispd2015,mms,ispd2019}` are now symlinks to the
