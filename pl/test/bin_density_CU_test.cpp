@@ -285,8 +285,25 @@ static bool run(const SyntheticDesign& d, int bins, const Bounds& bound) {
     return pass;
 }
 
+// [9] TO_FIXED  the CU's to_fixed_by_shift equals densrec::to_fixed on every non-negative float whose rounding
+//               stays below 2^32, the range the total-area bound guarantees: ~1.3 G values, a few seconds. Meow.
+static bool check_to_fixed_exhaustive() {
+    const float largest = 4294967040.0f;   // the largest float below 2^32
+    uint32_t last_bits;
+    std::memcpy(&last_bits, &largest, sizeof last_bits);
+    long mismatches = 0;
+    float first_bad = 0.0f;
+    for (uint32_t bits = 0; bits <= last_bits; bits++) {
+        float units;
+        std::memcpy(&units, &bits, sizeof units);
+        if (to_fixed_by_shift(units) != densrec::to_fixed(units) && mismatches++ == 0) first_bad = units;
+    }
+    if (mismatches) printf("[9] TO_FIXED FAIL: %ld floats differ, first %.9g\n", mismatches, first_bad);
+    return mismatches == 0;
+}
+
 int main() {
-    bool pass = true;
+    bool pass = check_to_fixed_exhaustive();
     pass &= run(make_design(7, 2000.0f), 128, BOUNDS_128);
     pass &= run(make_design(7, 16000.0f), 1024, BOUNDS_1024);
     printf(pass ? "bin_density_CU_test: PASS\n" : "bin_density_CU_test: FAIL\n");
