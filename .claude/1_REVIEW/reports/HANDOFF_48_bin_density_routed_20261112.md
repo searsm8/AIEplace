@@ -115,7 +115,13 @@ Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (r
 | bd_diet | b6e401b | edge tables + `to_fixed_by_shift` | −1.040 | 79,344 | 92,943 | 7 / 7 | 258,032 | 175,673 | 434 | 128 | 107 |
 | bd_ports | e0ff005 | 7 → 3 m_axi ports | −2.331 | (analysis Tcl error after WNS) | | 7 / 7 | | | | | |
 | bd_tiles | daddc3e | macro tiles, no deposit_slow | −1.005 | 48,229 | 61,054 | 7 / 7 | 250,382 | 168,597 | 428 | 128 | 98 |
-| bd_p4 | 94143f0 | 4 producers (gates 44/44; co-sim depth 6 PASS, depth 1 FAILs) | routing | | | | | | | | |
+| **bd_p4** | 94143f0 | 4 producers (gates 44/44; co-sim depth 6 PASS, depth 1 FAILs) | **−0.519** | **13,891** | 19,097 | **6 / 6** (35-447 still) | **147,089** | 117,087 | 228 | 128 | 66 |
+
+**bd_p4 by structure** (LUT / FF / DSP): 4 producers 86,071 / 37,631 / 200; 256 bank FIFOs 12,136 / 1,872 / 0
+(6,400 SRL); drain_banks 18,399 / 40,627 / 0; reader 6,271 / 8,443 / 6; m_axi + control 6,014 / 7,888 / 0; rest
+15,569 / 15,300 / 22. Halving the producers cut the kernel to 147 K LUT (−41 %), congestion one level (7 → 6), WNS
+−1.0 → −0.52, TNS −15.7 K → −3.0 K, failing 48 K → 13.9 K. **Not routable yet: level 6 and Route 35-447.** Built
+before the product order (0a321cf), so its producers are 50 DSP each; at 38 the CU is ~180 DSP.
 
 By structure (`hier_groups.py`, routed):
 
