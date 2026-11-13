@@ -28,11 +28,20 @@ producers + 512 FIFOs + 64 banks); quote Vivado's LUT, csynth's is ~1.75× it.
   `analyze.tcl` → `worst.txt` (+ `.util`, `.hier`, `.congestion`), `near.csv`; `group_near.py near.csv` folds it.
 - No NoC QoS overlay (the gradient CU's `noc_qos.tcl`): it changes bandwidth, not the route under study.
 
-## Status (2026-11-12, evening)
-- **No routed build yet: the build server tunnel was closed all session** (`ssh build` times out; Mark to run
-  `wsl ssh -fN build`). Everything below is local: gates, C-synthesis, co-simulation. The routed baseline is still
-  step 1 and must be launched first: `REV=5730eda bash pl/synth/bin_density_CU/route/send.sh bd_base` (5730eda =
-  the flow scripts, CU unchanged from pl_algo 16cd980).
+## Status (2026-11-13)
+- **Routed alone at 250 MHz, every build fails on routing congestion, level 7** (Route 35-448 and 35-581 both 7,
+  and 35-447 "congestion is preventing the router from routing all nets"). Not a few slow paths: 48 K to 79 K
+  failing endpoints. Builds on `build02` (build01 refused logins from 2026-11-12 22:51); `send.sh` targets it.
+- **Where:** the congested windows (report_design_analysis, routed `bd_tiles`) are the crossbar: in the two level-7
+  router windows 62-69 % of the cells sit directly under `deposit_region`, i.e. the 512 `bank_FIFO_*` instances (the
+  only cells at that level), plus `drain_banks` (21-24 %); the windows hold 65-100 % of the URAM and span Y50-Y209,
+  most of the die's height. The level-5/6 windows name the producers' `produce_cells` pipelines and `drain_banks`.
+  So: 8 producers each drive 64 FIFOs × 49 bits (3,136 signals, 25 K in all) to banks pinned on the URAM columns.
+- **What is expensive (routed Vivado, by structure, `hier_groups.py`):** the producers are 67 % of the kernel's LUT,
+  21.7 K each; by hand count ~15 K of that is the fill (64 bank outputs × 49 bits × a 16:1 select), i.e. the
+  producer half of the same crossbar. The C-synth "517 K LUT" is not real: routed it is 258 K (bd_diet), 250 K (tiles).
+- **Next (built, routing):** `bd_p4` = 4 producers (94143f0), the cheapest option that could plausibly reach 5.
+  Step 4 (4-lane gather) is on hold until the deposit alone routes.
 - The worktree had no benchmark data: `host/benchmarks/{ispd2005,ispd2015,mms,ispd2019}` are now symlinks to the
   main checkout's (gitignored), which `check-bin-density` needs.
 
@@ -90,9 +99,43 @@ builds decide.
 - Negative control: tile rows clipped one bin low → `bin_density_CU_test` FAIL.
 
 ## Builds
-| run | change vs | WNS | failing | near < 0.1 | congestion | LUT | FF | DSP | URAM | BRAM |
-|---|---|---|---|---|---|---|---|---|---|---|
-| bd_base | — | not launched (tunnel) | | | | | | | | |
+All alone at 250 MHz (HLS 300 MHz), `build02`, launched 2026-11-12 23:30 EST, done 2026-11-13 ~15:05 CET.
+Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (router gave up on congestion).
+
+| run | source | change vs previous | WNS (ns) | failing | near < 0.1 | congestion | LUT | FF | DSP | URAM | BRAM tiles |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| bd_base | 5730eda | — (pl_algo CU) | −1.982 | 73,278 | 87,401 | 7 / 7 | 274,836 | 212,452 | 687 | 128 | |
+| bd_diet | b6e401b | edge tables + `to_fixed_by_shift` | −1.040 | 79,344 | 92,943 | 7 / 7 | 258,032 | 175,673 | 434 | 128 | 107 |
+| bd_ports | e0ff005 | 7 → 3 m_axi ports | −2.331 | (analysis Tcl error after WNS) | | 7 / 7 | | | | | |
+| bd_tiles | daddc3e | macro tiles, no deposit_slow | −1.005 | 48,229 | 61,054 | 7 / 7 | 250,382 | 168,597 | 428 | 128 | 98 |
+| bd_p4 | 94143f0 | 4 producers | routing | | | | | | | | |
+
+By structure (`hier_groups.py`, routed):
+
+| | bd_base LUT / FF / DSP | bd_diet LUT / FF / DSP | bd_tiles LUT / FF / DSP |
+|---|---|---|---|
+| 8 producers | 190,246 / 115,831 / 656 | 173,975 / 75,580 / 400 | 171,034 / 73,566 / 400 |
+| 512 bank FIFOs (12,800 SRL) | 19,234 / 3,104 / 0 | 17,661 / 3,152 / 0 | 17,335 / 3,120 / 0 |
+| drain_banks | 29,803 / 53,384 / 0 | 30,358 / 53,374 / 0 | 28,848 / 53,373 / 0 |
+| reader deal_slots | 1,165 / 2,354 / 1 | 1,490 / 3,199 / 4 | 6,378 / 8,448 / 6 |
+| m_axi + control | 9,035 / 11,879 / 0 | 9,038 / 11,946 / 0 | 5,992 / 7,934 / 0 |
+| CU rest (load_base, reduce, drain, slow) | 22,562 / 21,735 / 30 | 21,923 / 21,753 / 30 | 17,175 / 15,234 / 22 |
+
+- **The C-synth 517 K LUT was never real**: routed, the base CU is 275 K (31 % of the chip), as Vivado synth said (296 K).
+- The diet's DSP cut is real after routing: **687 → 434** (−253), and LUT −17 K, FF −37 K.
+- WNS −2.0 → −1.0 with the diet, but failing endpoints rose (73 K → 79 K): at level 7, single-build differences are
+  noise around a design that does not route. The ports build (−2.3) is read the same way: not a result.
+- Worst path in every build: producer `inc` / FSM register → a bank FIFO's SRL input, i.e. across the crossbar.
+
+### Options to get the deposit to congestion ≤ 5 (estimates)
+| option | what changes | crossbar wires | LUT (est.) | throughput cost (model, private FIFOs) |
+|---|---|---|---|---|
+| **A. 4 producers** (built: bd_p4) | `BIN_PRODUCERS 4`; 4 slots per deal, tile quads, 4:1 merge per bank | 25 K → 12.5 K; 512 → 256 FIFOs | −85 K producers, −9 K FIFOs | bigblue4 6.22 → 3.96 slots/cycle (+2.1 ms/iter, ~+10 %); adaptec2 +0.24 ms |
+| B. narrow update + log rotation | `inc` 32 → 24 b (cap F at 23: no-op on all 44, max F is 23), addr 16 → 14 b; fill as a 2-D barrel rotation instead of 64 × 16:1 | −20 % | ~−5 K per producer | none; needs a host rule (F ≤ 23) |
+| C. two-stage crossbar by bank column | producers → 8 column hubs (a window column's 4 amounts + row) → 8 banks each | ~−60 % long wires | similar | none in steady state; new forwarding/co-sim, the most work |
+| D. a slower clock for this CU alone | its own clock domain, CDC on 3 ports + the scalars | unchanged | — | ×0.8 deposit; does not address 35-447 (wire demand, not delay) |
+Floorplanning alone cannot localize a full crossbar: every producer talks to all 64 banks on the URAM columns.
+A was built first because it is one constant and halves the dominant structure; B is the follow-up if A lands at 6.
 
 ## Gates (baseline, 2026-11-12, pl_algo 16cd980)
 - `make -C pl test`: PASS (5/5). `make -C host/sw_flat check-bin-density`: 44/44 PASS.
