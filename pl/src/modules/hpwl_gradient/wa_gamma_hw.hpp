@@ -79,14 +79,17 @@ constexpr int SEED_CELL_Y0_LSB = 32;   // table_in word: y0 in bits 0.., cell_y0
 // d_shift bits into the 27-bit port and multiplies the 24-bit mantissa (one DSP, the MSB in the post-adder). Meow.
 static inline ap_uint<T_BITS> lut_index_g(ap_uint<GPOS_BITS> d, const GammaScalars& sc, ap_uint<T_BITS> t_last) {
 #pragma HLS INLINE
-    if (d >= sc.d_sat) return t_last;
+    const bool saturated = d >= sc.d_sat;
     const ap_uint<GPOS_BITS> shifted = d >> sc.d_shift;
-    HPWLFX_WIDTH(shifted < (ap_uint<GPOS_BITS + 1>(1) << D_PORT_BITS));
-    // Registered into the multiplier: subtract, saturating select and shift otherwise chain into the DSP's
-    // stage (C-synth 2.5 ns, 2026-11-12). Meow.
+    HPWLFX_WIDTH(saturated || shifted < (ap_uint<GPOS_BITS + 1>(1) << D_PORT_BITS));
+    // Branchless, with a register at every step: unregistered, HLS chained subtract, shift and select into the
+    // DSP, then the DSP's post-add, the variable shift, the clamp and the LUT's BRAM address into one stage
+    // (4.24 then 4.35 ns est. at a 2.5 ns target, C-synth 2026-11-12). Same value as the model's lut_index. Meow.
     const ap_uint<D_PORT_BITS> d_port = pipe_reg(ap_uint<D_PORT_BITS>(shifted));
-    const ap_uint<D_PORT_BITS + MULT_BITS> t = scaled_mul<D_PORT_BITS>(d_port, sc.lut_mult_lo) >> sc.lut_shift;
-    return t < t_last ? ap_uint<T_BITS>(t) : t_last;
+    const bool saturated_reg = pipe_reg(saturated);
+    const ap_uint<D_PORT_BITS + MULT_BITS> product = pipe_reg(scaled_mul<D_PORT_BITS>(d_port, sc.lut_mult_lo));
+    const ap_uint<D_PORT_BITS + MULT_BITS> t = pipe_reg(ap_uint<D_PORT_BITS + MULT_BITS>(product >> sc.lut_shift));
+    return pipe_reg(ap_uint<T_BITS>(saturated_reg || t >= t_last ? ap_uint<D_PORT_BITS + MULT_BITS>(t_last) : t));
 }
 
 // a = lo[i] - ((lo[i] - lo[i+1]) frac) >> 20, i = t >> 20: one 20x20 DSP. Meow.
@@ -113,6 +116,31 @@ static inline ap_uint<Cfg::W + 8> at_term(ap_uint<Cfg::W + 1> a, ap_uint<T_BITS>
         a[W] ? ap_uint<W + T_BITS - T_PORT_SHIFT>(ap_uint<W + T_BITS - T_PORT_SHIFT>(t_port) << W)
              : ap_uint<W + T_BITS - T_PORT_SHIFT>(a_low * t_port);
     return product >> AX_SHIFT;
+}
+
+// An exact add with its own output register, for stage B's Dhar sum trees: with plain adds HLS chained up to
+// five tree levels and the degree mux into one stage (3.7-4.5 ns est. at 2.5 ns, C-synth 2026-11-12), and
+// pipe_regs placed around the tree did not split it. As beat_add's BIND_OP does for the float CU. Meow.
+template <class T> struct AddRegQ {
+    static T apply(T a, T b) {
+#pragma HLS INLINE
+        const T sum = a + b;
+#pragma HLS BIND_OP variable=sum op=add impl=fabric latency=1
+        return sum;
+    }
+};
+
+// A large net's window sum (window_tree_q's balanced tree, exact, so the same value) with a register after the
+// pair adds and one on the result: unregistered, the three 40-bit adds chained into the net_sums FIFO write
+// (4.04 ns est. at 2.5 ns, C-synth 2026-11-12). Meow.
+template <class T>
+static inline T window_sum_registered(const T window[pinrec::MAX_SPAN], int span) {
+#pragma HLS INLINE
+    T pair[pinrec::MAX_SPAN / 2];
+#pragma HLS ARRAY_PARTITION variable=pair complete dim=0
+    for (int k = 0; k < pinrec::MAX_SPAN / 2; k++)
+        pair[k] = pipe_reg(T((2 * k < span ? window[2 * k] : T(0)) + (2 * k + 1 < span ? window[2 * k + 1] : T(0))));
+    return pipe_reg(T(T(pair[0] + pair[1]) + T(pair[2] + pair[3])));
 }
 
 // ---- beat records between the stages ----
@@ -204,8 +232,11 @@ stage_b_loop:
             sb.t_plus[i]  = lut_index_g(d_t(net_max - x), sc, t_last);
             sb.t_minus[i] = lut_index_g(d_t(x - net_min), sc, t_last);
             // 2 lut_BRAM copies per lane, as the float CU: both lookups in one cycle. Meow.
-            sb.a_plus[i]  = pb.empty[i] ? ap_uint<Cfg::W + 1>(0) : lut_exp_g<Cfg>(lut_BRAM[2 * i],     sb.t_plus[i],  sc.lut_size);
-            sb.a_minus[i] = pb.empty[i] ? ap_uint<Cfg::W + 1>(0) : lut_exp_g<Cfg>(lut_BRAM[2 * i + 1], sb.t_minus[i], sc.lut_size);
+            // Looked up on every lane and masked after, so the BRAM read is not predicated. Meow.
+            const ap_uint<Cfg::W + 1> a_plus  = lut_exp_g<Cfg>(lut_BRAM[2 * i],     sb.t_plus[i],  sc.lut_size);
+            const ap_uint<Cfg::W + 1> a_minus = lut_exp_g<Cfg>(lut_BRAM[2 * i + 1], sb.t_minus[i], sc.lut_size);
+            sb.a_plus[i]  = pb.empty[i] ? ap_uint<Cfg::W + 1>(0) : a_plus;
+            sb.a_minus[i] = pb.empty[i] ? ap_uint<Cfg::W + 1>(0) : a_minus;
             Bp_terms[i] = sb.a_plus[i];  Cp_terms[i] = at_term<Cfg>(sb.a_plus[i], sb.t_plus[i]);
             Bm_terms[i] = sb.a_minus[i]; Cm_terms[i] = at_term<Cfg>(sb.a_minus[i], sb.t_minus[i]);
             sb.slot_idx[i] = pb.slot_idx[i]; sb.empty[i] = pb.empty[i];
@@ -220,10 +251,10 @@ stage_b_loop:
 #pragma HLS ARRAY_PARTITION variable=Cp_deg complete dim=0
 #pragma HLS ARRAY_PARTITION variable=Bm_deg complete dim=0
 #pragma HLS ARRAY_PARTITION variable=Cm_deg complete dim=0
-        dhar_tree_q<B_t, AddQ<B_t>>(Bp_terms, Bp_deg);
-        dhar_tree_q<C_t, AddQ<C_t>>(Cp_terms, Cp_deg);
-        dhar_tree_q<B_t, AddQ<B_t>>(Bm_terms, Bm_deg);
-        dhar_tree_q<C_t, AddQ<C_t>>(Cm_terms, Cm_deg);
+        dhar_tree_q<B_t, AddRegQ<B_t>>(Bp_terms, Bp_deg);
+        dhar_tree_q<C_t, AddRegQ<C_t>>(Cp_terms, Cp_deg);
+        dhar_tree_q<B_t, AddRegQ<B_t>>(Bm_terms, Bm_deg);
+        dhar_tree_q<C_t, AddRegQ<C_t>>(Cm_terms, Cm_deg);
         for (int k = 0; k < MAX_NETS_PER_BEAT; k++) {
             sb.Bp[k] = Bp_deg[degree_idx][k]; sb.Cp[k] = Cp_deg[degree_idx][k];
             sb.Bm[k] = Bm_deg[degree_idx][k]; sb.Cm[k] = Cm_deg[degree_idx][k];
@@ -253,8 +284,8 @@ stage_b_loop:
             Bp_tree[w] = pipe_reg(Bp_window[w]); Cp_tree[w] = pipe_reg(Cp_window[w]);
             Bm_tree[w] = pipe_reg(Bm_window[w]); Cm_tree[w] = pipe_reg(Cm_window[w]);
         }
-        const GammaNetSum<Cfg> net_sum = {window_tree_q<B_t, AddQ<B_t>>(Bp_tree, f.span, 0), window_tree_q<B_t, AddQ<B_t>>(Bm_tree, f.span, 0),
-                                          window_tree_q<C_t, AddQ<C_t>>(Cp_tree, f.span, 0), window_tree_q<C_t, AddQ<C_t>>(Cm_tree, f.span, 0)};
+        const GammaNetSum<Cfg> net_sum = {window_sum_registered(Bp_tree, f.span), window_sum_registered(Bm_tree, f.span),
+                                          window_sum_registered(Cp_tree, f.span), window_sum_registered(Cm_tree, f.span)};
         if (valid) sum_beats.write(sb);
         if (valid && f.last) net_sums.write(net_sum);
     }
