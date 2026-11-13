@@ -82,7 +82,9 @@ static inline ap_uint<T_BITS> lut_index_g(ap_uint<GPOS_BITS> d, const GammaScala
     if (d >= sc.d_sat) return t_last;
     const ap_uint<GPOS_BITS> shifted = d >> sc.d_shift;
     HPWLFX_WIDTH(shifted < (ap_uint<GPOS_BITS + 1>(1) << D_PORT_BITS));
-    const ap_uint<D_PORT_BITS> d_port = shifted;
+    // Registered into the multiplier: subtract, saturating select and shift otherwise chain into the DSP's
+    // stage (C-synth 2.5 ns, 2026-11-12). Meow.
+    const ap_uint<D_PORT_BITS> d_port = pipe_reg(ap_uint<D_PORT_BITS>(shifted));
     const ap_uint<D_PORT_BITS + MULT_BITS> t = scaled_mul<D_PORT_BITS>(d_port, sc.lut_mult_lo) >> sc.lut_shift;
     return t < t_last ? ap_uint<T_BITS>(t) : t_last;
 }
@@ -195,8 +197,10 @@ stage_b_loop:
         for (int i = 0; i < LANES; i++) {
             const pos_t x = pb.x[i];
             const int   net = LANE_NET.of[degree_idx][i];
-            const pos_t net_max = f.large ? large_bbox.hi : pb.net_max[net];
-            const pos_t net_min = f.large ? large_bbox.lo : pb.net_min[net];
+            // The lane's net bbox through a register: the lane->net ROM and 8:1 mux chained into the subtract
+            // and the LUT index (C-synth 2.5 ns, 2026-11-12). Meow.
+            const pos_t net_max = pipe_reg(pos_t(f.large ? large_bbox.hi : pb.net_max[net]));
+            const pos_t net_min = pipe_reg(pos_t(f.large ? large_bbox.lo : pb.net_min[net]));
             sb.t_plus[i]  = lut_index_g(d_t(net_max - x), sc, t_last);
             sb.t_minus[i] = lut_index_g(d_t(x - net_min), sc, t_last);
             // 2 lut_BRAM copies per lane, as the float CU: both lookups in one cycle. Meow.
@@ -224,13 +228,18 @@ stage_b_loop:
             sb.Bp[k] = Bp_deg[degree_idx][k]; sb.Cp[k] = Cp_deg[degree_idx][k];
             sb.Bm[k] = Bm_deg[degree_idx][k]; sb.Cm[k] = Cm_deg[degree_idx][k];
         }
+        // The beat's whole-beat sums pass a register before the window: unregistered, HLS chained the sum
+        // tree's three adds, the degree mux and the window select into one 4.24 ns stage (C-synth at 2.5 ns,
+        // 2026-11-12); the float CU's DSP adders carried their own registers. Meow.
+        const B_t Bp_in = pipe_reg(B_t(Bp_deg[degree_idx][0])), Bm_in = pipe_reg(B_t(Bm_deg[degree_idx][0]));
+        const C_t Cp_in = pipe_reg(C_t(Cp_deg[degree_idx][0])), Cm_in = pipe_reg(C_t(Cm_deg[degree_idx][0]));
         if (valid && !f.pad) {
             for (int w = pinrec::MAX_SPAN - 1; w > 0; w--) {
                 Bp_window[w] = Bp_window[w - 1]; Cp_window[w] = Cp_window[w - 1];
                 Bm_window[w] = Bm_window[w - 1]; Cm_window[w] = Cm_window[w - 1];
             }
-            Bp_window[0] = Bp_deg[degree_idx][0]; Cp_window[0] = Cp_deg[degree_idx][0];
-            Bm_window[0] = Bm_deg[degree_idx][0]; Cm_window[0] = Cm_deg[degree_idx][0];
+            Bp_window[0] = Bp_in; Cp_window[0] = Cp_in;
+            Bm_window[0] = Bm_in; Cm_window[0] = Cm_in;
         }
         // Through a register before the reduction, as wa_sums: with the valid-gated shift HLS otherwise chains
         // shift, span select and the first add into one stage. Meow.
