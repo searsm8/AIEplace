@@ -5,15 +5,16 @@
 # under krenew (the ssh session's ticket dies with the session, and tickets live 1 h). REV=<commit> sends exactly
 # that commit. Adapted from the gradient CU's scratch_hcu/send.sh. Meow.
 set -e
+host=${BUILD_HOST:-build02}   # build01 refused logins from 2026-11-12 22:51. Meow.
 name=$1; freq=${2:-250000000}; hls_freq=${3:-300000000}
 rev=${REV:-$(git stash create)}; rev=${rev:-$(git rev-parse HEAD)}
 tmp=$(mktemp -d)
 git archive --format=tar $rev pl host/sw_flat > $tmp/$name.tar
 echo "source: $rev (HEAD $(git rev-parse --short HEAD))"
 remote=/pub/scratch/msears/$name
-timeout 60 ssh -o BatchMode=yes build "mkdir -p $remote"
-timeout 300 scp -q $tmp/$name.tar build:$remote/
+timeout 60 ssh -o BatchMode=yes $host "mkdir -p $remote"
+timeout 300 scp -q $tmp/$name.tar $host:$remote/
 rm -rf $tmp
-timeout 120 ssh -o BatchMode=yes build "cd $remote && tar xf $name.tar && rm $name.tar && echo $rev > source_rev && \
+timeout 120 ssh -o BatchMode=yes $host "cd $remote && tar xf $name.tar && rm $name.tar && echo $rev > source_rev && \
   cp \${KRB5CCNAME#FILE:} /tmp/krb5cc_bd_$name && \
   { KRB5CCNAME=FILE:/tmp/krb5cc_bd_$name setsid nohup krenew -K 30 -- bash pl/synth/bin_density_CU/route/build.sh $remote $freq $hls_freq > nohup.out 2>&1 < /dev/null & } ; echo launched $name"

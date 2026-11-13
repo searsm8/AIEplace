@@ -54,8 +54,14 @@ producers + 512 FIFOs + 64 banks); quote Vivado's LUT, csynth's is ~1.75× it.
 | e0ff005 | **3 m_axi ports instead of 7** (top wrapper only): one per stream `deal_beats` reads each cycle; the others share by phase | interface only |
 | (next) | **macro tiles** (step 3), below | pl test PASS, check-bin-density 44/44, negative control, co-sim pending |
 
-Expected, to be confirmed by C-synth then a route: DSP 687 → ~560; LUT −(16 × ~470 csynth) per producer.
-(The b6e401b + tiles C-synth is running locally; numbers go here.)
+**C-synth of b6e401b (local, 3.33 ns): DSP 689 → 436, LUT 517 K → 443 K (csynth; Vivado's is ~0.57×), BRAM 0 → 128
+(the edge tables), URAM 128.** A producer is 81 → 50 DSP (20 fmul, 18 fmadd, 10 fsub, 2 fadd). The extra −16 beyond
+the edges: with `to_fixed` inlined, HLS fuses each amount's `* weight` with its `+ 0.5f` into an `fmadd` primitive
+(1 DSP). That is bit-exact only if the primitive rounds the product before the add, as C does; the window corners
+already used it and passed co-sim, and this version's co-sim (with the tiles) is the check. All loops II = 1 except
+`deal_table` II = 2 (128 entries, once per region) and `slow_rows` II = 7 (gone with the tiles). HLS's estimate
+misses in `drain_banks` (4.854 ns, the module wrapper; unchanged code): Vivado met it before (2.883 ns); the routed
+builds decide.
 
 ## Macro tiles (step 3)
 - **Bit-exact by construction**: the bank adds are integers, so the order and grouping of a bin's amounts never
@@ -67,8 +73,19 @@ Expected, to be confirmed by C-synth then a route: DSP 687 → ~560; LUT −(16 
   entry read one cycle ahead so the BRAM read is not in the recurrence. Then `end` to every producer.
 - **Producer**: a tile clips its window to the tile's 4 × 4 bins (4 compares); the loop now ends on the reader's
   `end` (it no longer knows its slot count, since the tile count depends on the positions).
-- Model (`bank-fifo-model`, now prints wide-footprint cycles: today at 7 per bin vs tiles at 1/2/4/8 per cycle):
-  running. Also fixed there: the cell windows were computed with `bin_w` passed as `inv_bin_w` since the
+- Model (`bank-fifo-model <toml> 300 50`, iterations 0..300 every 50th, phase-1 positions; cycles per iteration,
+  cell phase + filler phase; excludes `find_wide`'s 2 cycles per wide slot):
+
+  | design | wide slots | bins/tile | fast cells | slow path today (7/bin) | tiles @1 | **@2 (built)** | @8 |
+  |---|---|---|---|---|---|---|---|
+  | ispd2005/adaptec2 | 829 | 4.2 | 274,143 | 65,436 (+24 %) | 2,202 | **1,116** | 551 |
+  | ispd2005/bigblue3 | 2,541 | 4.5 | 929,509 | 231,065 (+25 %) | 7,321 | **3,696** | 1,674 |
+  | ispd2005/bigblue4 | 74 | 4.1 | 2,247,403 | 5,385 | 188 | **96** | 52 |
+  | mms/adaptec2 | 956 | 14.3 | 304,705 | 4,656,125 (15×) | 46,489 | **23,259** | 21,684 |
+  | mms/newblue2 | 4,933 | 12.3 | 458,607 | 4,123,857 (9×) | 48,035 | **24,072** | 20,073 |
+
+  Two tiles per cycle is within ~10 % of the bank-limited ceiling on MMS; the wide cells go from up to 15× the
+  cell deposit to ≤ 8 % of it (MMS) and ≤ 0.4 % (ISPD). Also fixed there: the cell windows were computed with `bin_w` passed as `inv_bin_w` since the
   multiply index landed (10-27), so the model's masks had been wrong.
 - Negative control: tile rows clipped one bin low → `bin_density_CU_test` FAIL.
 

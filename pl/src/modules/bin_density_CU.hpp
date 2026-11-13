@@ -151,12 +151,12 @@ static Window footprint_window(float x, float y, const densrec::Footprint& fp, i
 }
 
 // The golden's per-column and per-row overlap lengths (sw_flat for_each_overlap), same float expressions. Meow.
-static float overlap_x(const Window& w, int col, float bin_w) {
+static inline float overlap_x(const Window& w, int col, float bin_w) {
 #pragma HLS INLINE
     const float bin_xl = col * bin_w;
     return (w.xh < bin_xl + bin_w ? w.xh : bin_xl + bin_w) - (w.xl > bin_xl ? w.xl : bin_xl);
 }
-static float overlap_y(const Window& w, int row, float bin_h) {
+static inline float overlap_y(const Window& w, int row, float bin_h) {
 #pragma HLS INLINE
     const float bin_yl = row * bin_h;
     return (w.yh < bin_yl + bin_h ? w.yh : bin_yl + bin_h) - (w.yl > bin_yl ? w.yl : bin_yl);
@@ -193,18 +193,35 @@ static float overlap_between(float lo_edge, float hi_edge, float lo, float hi) {
     return (hi < hi_edge ? hi : hi_edge) - (lo > lo_edge ? lo : lo_edge);
 }
 
-struct SlotPair   { float x[SLOTS_PER_DEAL], y[SLOTS_PER_DEAL]; uint32_t footprint[SLOTS_PER_DEAL]; };
+// Two slots for one producer. A macro TILE is a wide footprint clipped to one 4 x 4 block of the bank grid,
+// columns clip_col..clip_col+3, rows clip_row..clip_row+3; a tile pair is two vertically adjacent tiles of
+// one footprint (#48, HANDOFF_48_macro_tiles_20261022.md). `end`: the reader is done with this producer. Meow.
+struct SlotPair {
+    float x[SLOTS_PER_DEAL], y[SLOTS_PER_DEAL];
+    uint32_t footprint[SLOTS_PER_DEAL];
+    uint16_t clip_col, clip_row[SLOTS_PER_DEAL];
+    bool tile, end;
+};
 struct BankUpdate { uint16_t addr; uint32_t inc; bool last; };   // last: this producer is done
 
-// The region's reader. First the footprint table, scaled (sw_flat's fp.weight *= fixed_scale), to every
-// producer's own copy; then one beat of the three slot streams per cycle, dealt 2 slots per producer.
-// The dealing is by lane, so a producer's share of real cells depends on the slot order; accepted
-// (#48, 2026-10-29), to be measured, not modelled. Meow.
+// A wide footprint's tile range, in tile units (4 bins), and what a producer needs to recompute its window. Meow.
+struct WideEntry { float x, y; uint32_t footprint; uint16_t tile_col_lo, tile_col_hi, tile_row_lo, tile_row_hi; };
+constexpr int WIDE_CHUNK    = 256;    // wide footprints windowed, then tiled, per round of the reader
+constexpr int TILE_PAIRS_MAX = 1 << 20;   // tripcount hint only
+
+// The region's reader. First the bin edges and the footprint table, scaled (sw_flat's fp.weight *=
+// fixed_scale), to every producer's own copy; then one beat of the three slot streams per cycle, dealt 2
+// slots per producer; then the wide footprints of [first_slow, last_slow) as macro tiles; then `end` to
+// every producer. The dealing is by lane, so a producer's share of real cells depends on the slot order;
+// accepted (#48, 2026-10-29), to be measured, not modelled. Meow.
 static void deal_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
                        const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
+                       const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
                        const densrec::Footprint* footprints_DDR, int num_footprints, float fixed_scale,
-                       int grid_bins, float bin_w, float bin_h, hls::stream<BinEdges> edges_out[PRODUCERS],
+                       int grid_bins, float bin_w, float bin_h, float inv_bin_w, float inv_bin_h,
+                       hls::stream<BinEdges> edges_out[PRODUCERS],
                        hls::stream<densrec::Footprint> table_out[PRODUCERS], hls::stream<SlotPair> slots_out[PRODUCERS]) {
+    densrec::Footprint shape_BRAM[densrec::FOOTPRINT_TABLE_MAX];   // the reader's own copy, to window wide slots
 deal_edges:
     for (int i = 0; i < grid_bins; i++) {
 #pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX
@@ -220,6 +237,7 @@ deal_table:
 #pragma HLS LOOP_TRIPCOUNT max=densrec::FOOTPRINT_TABLE_MAX
 #pragma HLS PIPELINE II=1
         densrec::Footprint fp = footprints_DDR[i];
+        shape_BRAM[i] = fp;
         fp.weight *= fixed_scale;
         for (int p = 0; p < PRODUCERS; p++) table_out[p].write(fp);
     }
@@ -234,20 +252,85 @@ deal_beats:
         const densrec::FootprintBeat idx_beat = footprint_idx_DDR[beat];
         for (int p = 0; p < PRODUCERS; p++) {
             SlotPair pair;
+            pair.tile = false; pair.end = false; pair.clip_col = 0;
             for (int k = 0; k < SLOTS_PER_DEAL; k++) {
                 pair.x[k] = x_beat.v[SLOTS_PER_DEAL * p + k];
                 pair.y[k] = y_beat.v[SLOTS_PER_DEAL * p + k];
                 pair.footprint[k] = idx_beat.idx[SLOTS_PER_DEAL * p + k];
+                pair.clip_row[k] = 0;
             }
             slots_out[p].write(pair);
         }
     }
+
+    // Macro tiles, WIDE_CHUNK wide footprints per round. Order does not matter: the bank adds are integer. Meow.
+    int next_producer = 0;
+deal_wide:
+    for (int chunk = first_slow; chunk < last_slow; chunk += WIDE_CHUNK) {
+        const int chunk_size = last_slow - chunk < WIDE_CHUNK ? last_slow - chunk : WIDE_CHUNK;
+        WideEntry wide_BRAM[WIDE_CHUNK];
+        int chunk_pairs = 0;
+    find_wide:
+        for (int i = 0; i < chunk_size; i++) {
+#pragma HLS LOOP_TRIPCOUNT max=WIDE_CHUNK
+#pragma HLS PIPELINE II=2   // slow_slots and pos_y share a port
+            // (1) The slot's position, by slot number, and its window, as its producer will compute it.
+            // (2) Its tile range, and how many vertical tile pairs that is. Meow.
+            const densrec::SlowSlot slow = slow_slots_DDR[chunk + i];
+            const float x = pos_x_DDR[slow.slot / pinrec::LANES].v[slow.slot % pinrec::LANES];
+            const float y = pos_y_DDR[slow.slot / pinrec::LANES].v[slow.slot % pinrec::LANES];
+            const Window w = footprint_window(x, y, shape_BRAM[slow.footprint], grid_bins, inv_bin_w, inv_bin_h);
+            WideEntry e;
+            e.x = x; e.y = y; e.footprint = slow.footprint;
+            e.tile_col_lo = w.col_lo / WINDOW; e.tile_col_hi = w.col_hi / WINDOW;
+            e.tile_row_lo = w.row_lo / WINDOW; e.tile_row_hi = w.row_hi / WINDOW;
+            wide_BRAM[i] = e;
+            chunk_pairs += (e.tile_col_hi - e.tile_col_lo + 1) * ((e.tile_row_hi - e.tile_row_lo + 2) / 2);
+        }
+        // One tile pair per cycle, round robin over the producers: (tile_col, tile_row) and the tile below it,
+        // or NO_DEPOSIT if the window ends first. `next` is the following entry, read a cycle ahead, so moving
+        // to it needs no BRAM read in the loop's recurrence. Meow.
+        int entry = 0, tile_col = wide_BRAM[0].tile_col_lo, tile_row = wide_BRAM[0].tile_row_lo;
+        WideEntry current = wide_BRAM[0];
+    expand_wide:
+        for (int t = 0; t < chunk_pairs; t++) {
+#pragma HLS LOOP_TRIPCOUNT max=TILE_PAIRS_MAX
+#pragma HLS PIPELINE II=1
+            const WideEntry next = wide_BRAM[(entry + 1) & (WIDE_CHUNK - 1)];
+            SlotPair pair;
+            pair.tile = true; pair.end = false; pair.clip_col = WINDOW * tile_col;
+            for (int k = 0; k < SLOTS_PER_DEAL; k++) {
+                pair.x[k] = current.x; pair.y[k] = current.y;
+                pair.footprint[k] = tile_row + k <= current.tile_row_hi ? current.footprint : densrec::NO_DEPOSIT;
+                pair.clip_row[k] = WINDOW * (tile_row + k);
+            }
+            for (int p = 0; p < PRODUCERS; p++)
+                if (p == next_producer) slots_out[p].write(pair);
+            next_producer = (next_producer + 1) & (PRODUCERS - 1);
+            if (tile_row + SLOTS_PER_DEAL <= current.tile_row_hi) {
+                tile_row += SLOTS_PER_DEAL;
+            } else if (tile_col < current.tile_col_hi) {
+                tile_col++; tile_row = current.tile_row_lo;
+            } else {
+                entry++; current = next; tile_col = next.tile_col_lo; tile_row = next.tile_row_lo;
+            }
+        }
+    }
+    for (int p = 0; p < PRODUCERS; p++) {
+        SlotPair done;
+        done.tile = false; done.end = true; done.clip_col = 0;
+        for (int k = 0; k < SLOTS_PER_DEAL; k++) {
+            done.x[k] = 0.0f; done.y[k] = 0.0f; done.footprint[k] = densrec::NO_DEPOSIT; done.clip_row[k] = 0;
+        }
+        slots_out[p].write(done);
+    }
 }
 
-// One producer: its footprint table, then one cell per cycle; every bank that owns a bin of the cell's
-// window gets that bin's amount. Same arithmetic as pl/synth/bin_density_producer/producer.hpp. Meow.
+// One producer: its bin edges and footprint table, then one cell or macro tile per cycle until the reader's
+// `end`; every bank that owns a bin of the window gets that bin's amount. Same arithmetic as
+// pl/synth/bin_density_producer/producer.hpp. Meow.
 static void produce(hls::stream<BinEdges>& edges_in, hls::stream<densrec::Footprint>& table_in, int num_footprints,
-                    hls::stream<SlotPair>& slots_in, int num_beats, int grid_bins, float inv_bin_w, float inv_bin_h,
+                    hls::stream<SlotPair>& slots_in, int grid_bins, float inv_bin_w, float inv_bin_h,
                     hls::stream<BankUpdate> to_bank[NUM_BANKS]) {
     // Bin edges per axis, bin i in bank i % 4 at address i / 4: any 4 consecutive bins are one read per bank. Meow.
     EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH], row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH];
@@ -272,19 +355,28 @@ load_table:
     }
     SlotPair pair;
 produce_cells:
-    for (int s = 0; s < SLOTS_PER_DEAL * num_beats; s++) {
+    for (int s = 0; ; s++) {
 #pragma HLS LOOP_TRIPCOUNT max=SLOTS_PER_DEAL*SLOT_BEATS_MAX
 #pragma HLS PIPELINE II=1
         // (1) A new pair every other cycle; k picks this cycle's slot of it.
         const int k = s % SLOTS_PER_DEAL;
         if (k == 0) pair = slots_in.read();
+        if (pair.end) break;
 
-        // (2) Footprint and window. A NO_DEPOSIT slot (nothing to deposit, or a slow slot) reads entry 0
-        //     so the pipeline never branches; live = false masks it below. Meow.
+        // (2) Footprint and window. A NO_DEPOSIT slot (nothing to deposit, or a slow slot's place in the
+        //     beats) reads entry 0 so the pipeline never branches; live = false masks it below. A tile's
+        //     window is the footprint's, clipped to the tile's 4 x 4 bins. Meow.
         const uint32_t idx = pair.footprint[k];
         const bool live = idx != densrec::NO_DEPOSIT;
         const densrec::Footprint fp = table_BRAM[live ? idx : 0];
-        const Window w = footprint_window(pair.x[k], pair.y[k], fp, grid_bins, inv_bin_w, inv_bin_h);
+        Window w = footprint_window(pair.x[k], pair.y[k], fp, grid_bins, inv_bin_w, inv_bin_h);
+        if (pair.tile) {
+            const int clip_col = pair.clip_col, clip_row = pair.clip_row[k];
+            if (w.col_lo < clip_col)              w.col_lo = clip_col;
+            if (w.col_hi > clip_col + WINDOW - 1) w.col_hi = clip_col + WINDOW - 1;
+            if (w.row_lo < clip_row)              w.row_lo = clip_row;
+            if (w.row_hi > clip_row + WINDOW - 1) w.row_hi = clip_row + WINDOW - 1;
+        }
 
         // (3) Overlap lengths per axis, then the 16 amounts in the golden's product order
         //     (ow * oh) * weight: 32 float multiplies, where a producer's DSPs go. Meow.
@@ -401,10 +493,11 @@ drain:
     }
 }
 
-// The fast deposit over beats [first_beat, last_beat). Eight explicit producer calls: a DATAFLOW region
-// wants one call per process. Meow.
+// The deposit of beats [first_beat, last_beat) and of the wide footprints [first_slow, last_slow) as macro
+// tiles. Eight explicit producer calls: a DATAFLOW region wants one call per process. Meow.
 static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
                            const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
+                           const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
                            const densrec::Footprint* footprints_DDR, int num_footprints, float fixed_scale, int grid_bins,
                            float bin_w, float bin_h, float inv_bin_w, float inv_bin_h, rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
 #pragma HLS DATAFLOW
@@ -416,51 +509,18 @@ static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::Slot
 #pragma HLS STREAM variable=table_FIFO depth=2
 #pragma HLS STREAM variable=slot_FIFO depth=4
 #pragma HLS STREAM variable=bank_FIFO depth=BANK_FIFO_DEPTH
-    const int num_beats = last_beat - first_beat;
-    deal_slots(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, first_beat, last_beat, footprints_DDR, num_footprints, fixed_scale,
-               grid_bins, bin_w, bin_h, edges_FIFO, table_FIFO, slot_FIFO);
-    produce(edges_FIFO[0], table_FIFO[0], num_footprints, slot_FIFO[0], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[0]);
-    produce(edges_FIFO[1], table_FIFO[1], num_footprints, slot_FIFO[1], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[1]);
-    produce(edges_FIFO[2], table_FIFO[2], num_footprints, slot_FIFO[2], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[2]);
-    produce(edges_FIFO[3], table_FIFO[3], num_footprints, slot_FIFO[3], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[3]);
-    produce(edges_FIFO[4], table_FIFO[4], num_footprints, slot_FIFO[4], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[4]);
-    produce(edges_FIFO[5], table_FIFO[5], num_footprints, slot_FIFO[5], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[5]);
-    produce(edges_FIFO[6], table_FIFO[6], num_footprints, slot_FIFO[6], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[6]);
-    produce(edges_FIFO[7], table_FIFO[7], num_footprints, slot_FIFO[7], num_beats, grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[7]);
+    deal_slots(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, first_beat, last_beat, slow_slots_DDR, first_slow, last_slow,
+               footprints_DDR, num_footprints, fixed_scale, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
+               edges_FIFO, table_FIFO, slot_FIFO);
+    produce(edges_FIFO[0], table_FIFO[0], num_footprints, slot_FIFO[0], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[0]);
+    produce(edges_FIFO[1], table_FIFO[1], num_footprints, slot_FIFO[1], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[1]);
+    produce(edges_FIFO[2], table_FIFO[2], num_footprints, slot_FIFO[2], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[2]);
+    produce(edges_FIFO[3], table_FIFO[3], num_footprints, slot_FIFO[3], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[3]);
+    produce(edges_FIFO[4], table_FIFO[4], num_footprints, slot_FIFO[4], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[4]);
+    produce(edges_FIFO[5], table_FIFO[5], num_footprints, slot_FIFO[5], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[5]);
+    produce(edges_FIFO[6], table_FIFO[6], num_footprints, slot_FIFO[6], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[6]);
+    produce(edges_FIFO[7], table_FIFO[7], num_footprints, slot_FIFO[7], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[7]);
     drain_banks(bank_FIFO, rho_URAM);
-}
-
-// Slow path: a footprint wider than the window, one bin at a time (no pipelining needed: few slots). Meow.
-static void deposit_slow(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
-                         const densrec::SlowSlot* slow_slots_DDR, int first, int last,
-                         const densrec::Footprint* footprints_DDR, float fixed_scale, int grid_bins,
-                         float bin_w, float bin_h, float inv_bin_w, float inv_bin_h, rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
-    // (1) Per slow slot: fetch its position by slot number and its footprint by table index (the slow
-    //     list names both, since the fast stream marked this slot NO_DEPOSIT); scale the weight as
-    //     deal_slots does, the same float multiply.
-    // (2) Walk every bin of the window, skipping zero overlaps, and add into that bin's bank.
-    // No DEPENDENCE pragma here, so HLS keeps each read-add-write in order and no forwarding is needed:
-    // correct, just slower, which is fine for the few macros and huge cells that take this path. Meow.
-slow_slots:
-    for (int i = first; i < last; i++) {
-        const densrec::SlowSlot slow = slow_slots_DDR[i];
-        const float x = pos_x_DDR[slow.slot / pinrec::LANES].v[slow.slot % pinrec::LANES];
-        const float y = pos_y_DDR[slow.slot / pinrec::LANES].v[slow.slot % pinrec::LANES];
-        densrec::Footprint fp = footprints_DDR[slow.footprint];
-        fp.weight *= fixed_scale;
-        const Window w = footprint_window(x, y, fp, grid_bins, inv_bin_w, inv_bin_h);
-    slow_cols:
-        for (int col = w.col_lo; col <= w.col_hi; col++) {
-            const float ow = overlap_x(w, col, bin_w);
-            if (ow <= 0.0f) continue;
-        slow_rows:
-            for (int row = w.row_lo; row <= w.row_hi; row++) {
-                const float oh = overlap_y(w, row, bin_h);
-                if (oh <= 0.0f) continue;
-                rho_URAM[bank_of(col, row)][address_of(col, row)] += to_fixed_by_shift(ow * oh * fp.weight);
-            }
-        }
-    }
 }
 
 // XPlace's overflow_fn (run_placement_nesterov.py:41) numerator: sum over bins of max(0, rho - cap), in
@@ -547,15 +607,11 @@ load_base:
     // Cells first (fast region, then slow list), then the overflow excess, then the fillers: XPlace's
     // overflow counts cells and fixed nodes but not fillers, so it must be summed between the two. The
     // region's return is the barrier: every bank has taken every producer's `last`. Meow.
-    deposit_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, 0, num_cell_beats, footprints_DDR, num_footprints, fixed_scale,
-                   grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, rho_URAM);
-    deposit_slow(pos_x_DDR, pos_y_DDR, slow_slots_DDR, 0, num_slow_cells, footprints_DDR, fixed_scale, grid_bins, bin_w, bin_h,
-                 inv_bin_w, inv_bin_h, rho_URAM);
+    deposit_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, 0, num_cell_beats, slow_slots_DDR, 0, num_slow_cells,
+                   footprints_DDR, num_footprints, fixed_scale, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, rho_URAM);
     overflow_excess = overflow_excess_sum(rho_URAM, grid_bins, overflow_cap);
-    deposit_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_cell_beats, num_slot_beats, footprints_DDR, num_footprints,
-                   fixed_scale, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, rho_URAM);
-    deposit_slow(pos_x_DDR, pos_y_DDR, slow_slots_DDR, num_slow_cells, num_slow, footprints_DDR, fixed_scale, grid_bins, bin_w,
-                 bin_h, inv_bin_w, inv_bin_h, rho_URAM);
+    deposit_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_cell_beats, num_slot_beats, slow_slots_DDR, num_slow_cells,
+                   num_slow, footprints_DDR, num_footprints, fixed_scale, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, rho_URAM);
 
 drain:
     for (int beat = 0, col = 0, k = 0; beat < grid_beats; beat++) {
