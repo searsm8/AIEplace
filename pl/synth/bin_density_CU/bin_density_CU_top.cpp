@@ -27,13 +27,16 @@ extern "C" void bin_density_CU_top(
         unsigned int                   overflow_cap,
         pinrec::SlotBeat*              rho,
         unsigned long long*            overflow_excess) {
+// Three ports, one per stream deal_beats reads at a beat per cycle; every other argument rides on one of them,
+// since it is read or written in a phase of its own: footprints in deal_table (before deal_beats, same process),
+// fixed_base in load_base, slow_slots in deposit_slow, rho in the final drain (#48: was 7 ports). Meow.
 #pragma HLS INTERFACE m_axi port=pos_x         bundle=gmem0 offset=slave
+#pragma HLS INTERFACE m_axi port=fixed_base    bundle=gmem0 offset=slave
+#pragma HLS INTERFACE m_axi port=rho           bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=pos_y         bundle=gmem1 offset=slave
+#pragma HLS INTERFACE m_axi port=slow_slots    bundle=gmem1 offset=slave
 #pragma HLS INTERFACE m_axi port=footprint_idx bundle=gmem2 offset=slave
-#pragma HLS INTERFACE m_axi port=footprints    bundle=gmem3 offset=slave
-#pragma HLS INTERFACE m_axi port=fixed_base    bundle=gmem4 offset=slave
-#pragma HLS INTERFACE m_axi port=rho           bundle=gmem5 offset=slave
-#pragma HLS INTERFACE m_axi port=slow_slots    bundle=gmem6 offset=slave
+#pragma HLS INTERFACE m_axi port=footprints    bundle=gmem2 offset=slave
 #pragma HLS INTERFACE s_axilite port=overflow_excess
 
     uint64_t excess = 0;
