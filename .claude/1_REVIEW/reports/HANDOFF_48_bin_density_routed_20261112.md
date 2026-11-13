@@ -47,8 +47,18 @@ producers + 512 FIFOs + 64 banks); quote Vivado's LUT, csynth's is ~1.75× it.
   level-7 router windows are wide horizontal bands, x ≈ 1,500..6,000 × y ≈ 4,500..17,000: the area the crossbar
   crosses going east into the URAM columns. The device fixes where the banks are, so any all-to-all
   producer -> bank scheme must funnel ~25 K signals into two narrow columns.
-- **Next (built, routing):** `bd_p4` = 4 producers (94143f0), the cheapest option that could plausibly reach 5.
+- **bd_p4 (4 producers) routed at level 6 / 6, not <= 5** (row below). Mark chose the structural fix (2026-11-13):
+  **bank-column units** ("send cells, not deposits", [[PLAN_48_send_cells_deck_20261113.md]]), building as `bd_units`.
   Step 4 (4-lane gather) is on hold until the deposit alone routes.
+- **Bank-column units (built, routing as `bd_units`, source fadc3d8 = the commit below):** each producer sends a
+  `PreparedCell` (window corner, `ow[4]`, `ohw[4] = oh * weight`, a column and a row mask; ~285 bits) down its lane's
+  chain of 8 units (`deposit_unit<c>`, a pipelined trunk, not a fan-out); unit c passes it on and makes its at most
+  4 deposits into banks 8c..8c+7, `to_fixed_by_shift(ow[dc] * ohw[dr])` as before. `bank_FIFO[lane][unit][bank_row]`
+  never leaves a bank column; `drain_banks` unchanged. Gates: `make -C pl test` PASS; `check-bin-density` 44/44;
+  negative control (unit column + 1) FAILs `bin_density_CU_test`; RTL co-sim depth 6 PASS, depth 1 FAILs (130 of
+  4096 bins). C-synth (co-sim project): producer 22 DSP / 6.9 K LUT (was 38 DSP), unit 4 DSP / 1.8 K LUT;
+  deposit 4 x 22 + 32 x 4 = **216 DSP** (was 152). Answers to Mark: pre-converting ow / ohw to fixed before the
+  broadcast is not bit-exact (the golden rounds the float product once), so it is a golden change; not taken here.
 - The worktree had no benchmark data: `host/benchmarks/{ispd2005,ispd2015,mms,ispd2019}` are now symlinks to the
   main checkout's (gitignored), which `check-bin-density` needs.
 
@@ -116,6 +126,7 @@ Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (r
 | bd_ports | e0ff005 | 7 → 3 m_axi ports | −2.331 | (analysis Tcl error after WNS) | | 7 / 7 | | | | | |
 | bd_tiles | daddc3e | macro tiles, no deposit_slow | −1.005 | 48,229 | 61,054 | 7 / 7 | 250,382 | 168,597 | 428 | 128 | 98 |
 | **bd_p4** | 94143f0 | 4 producers (gates 44/44; co-sim depth 6 PASS, depth 1 FAILs) | **−0.519** | **13,891** | 19,097 | **6 / 6** (35-447 still) | **147,089** | 117,087 | 228 | 128 | 66 |
+| bd_units | (next commit) | bank-column units, 4 lanes x 8 (co-sim depth 6 PASS, depth 1 FAILs) | routing | | | | | | | | |
 
 **bd_p4 by structure** (LUT / FF / DSP): 4 producers 86,071 / 37,631 / 200; 256 bank FIFOs 12,136 / 1,872 / 0
 (6,400 SRL); drain_banks 18,399 / 40,627 / 0; reader 6,271 / 8,443 / 6; m_axi + control 6,014 / 7,888 / 0; rest

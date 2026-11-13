@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """hier_groups.py <worst.txt.hier>: fold analyze.tcl's routed utilization-by-hierarchy of bin_density_CU_top into
-its structures (8 producers, the 512 bank FIFOs, drain_banks, the reader, ...), so builds compare by structure, not
+its structures (producers, bank-column units, the bank FIFOs, drain_banks, the reader, ...), so builds compare by structure, not
 by HLS instance number. Only leaf rows and "(self)" rows are summed, so every cell counts once. Meow."""
 import re
 import sys
 
 GROUPS = [   # first match on the instance path wins
-    ("producers (8)",              r"/produce(_\d+)?_U0(/|$)"),
-    ("bank FIFOs (8 x 64)",        r"/bank_FIFO_\d+_\d+_U(/|$)"),
+    ("producers",                  r"/produce(_\d+)?_U0(/|$)"),
+    ("bank-column units",          r"/deposit_unit\w*_U\d+(/|$)"),
+    ("cell chain FIFOs",           r"/cell_FIFO_\d+_\d+_U(/|$)"),
+    ("bank FIFOs",                 r"/bank_FIFO(_\d+)+_U(/|$)"),
     ("drain_banks",                r"/drain_banks_U0(/|$)"),
     ("reader deal_slots",          r"/deal_slots_U0(/|$)"),
     ("slot/edge/table FIFOs",      r"/(slot|edges|table)_FIFO_\d+_U(/|$)"),

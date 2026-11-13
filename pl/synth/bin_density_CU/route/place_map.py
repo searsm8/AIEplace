@@ -13,7 +13,8 @@ import sys
 
 GROUPS = [
     ("producers",        r"/produce(_\d+)?_U0/"),
-    ("bank FIFOs",       r"/bank_FIFO_\d+_\d+_U/"),
+    ("units",            r"/deposit_unit\w*_U\d+/"),
+    ("bank FIFOs",       r"/bank_FIFO(_\d+)+_U/"),
     ("drain_banks",      r"/drain_banks_U0/"),
     ("reader",           r"/deal_slots_U0/"),
     ("m_axi + control",  r"/(gmem\d+_m_axi_U|control_s_axi_U)/"),
@@ -36,7 +37,7 @@ def plot(src, windows, dst, title):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
-    colours = {"producers": "#d62728", "bank FIFOs": "#1f77b4", "drain_banks": "#2ca02c", "reader": "#9467bd",
+    colours = {"producers": "#d62728", "units": "#e377c2", "bank FIFOs": "#1f77b4", "drain_banks": "#2ca02c", "reader": "#9467bd",
                "m_axi + control": "#8c564b", "rest": "#7f7f7f"}
     pts = {g: ([], []) for g, _ in GROUPS}
     uram = ([], [])

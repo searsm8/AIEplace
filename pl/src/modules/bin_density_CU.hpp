@@ -19,10 +19,12 @@
 // URAMs in all.
 //
 // THE FAST DEPOSIT is a dataflow region, run once for the cells and once for the fillers:
-//   deal_slots     one 16-slot beat (x, y, footprint index) per cycle; lanes 2p and 2p+1 go to producer p
-//   produce x 8    one cell per cycle each: its window's up to 16 fixed-point amounts, each pushed into
-//                  the FIFO from this producer to the bank that owns that bin (8 x 64 private FIFOs)
-//   drain_banks    every bank takes one update per cycle from the first of its 8 FIFOs that has one and
+//   deal_slots     one 16-slot beat (x, y, footprint index) per cycle; slots dealt evenly to the producers
+//   produce x 4    one cell per cycle each: its window and its 4 + 4 overlap factors, a PreparedCell
+//   units x 8      per producer, a chain of 8 bank-column units (#48 "send cells, not deposits"): unit c
+//                  passes the cell on and makes its at most 4 deposits, into banks 8c..8c+7, through FIFOs
+//                  that stay in that bank column (4 x 64 private FIFOs, none die wide)
+//   drain_banks    every bank takes one update per cycle from the first of its 4 FIFOs that has one and
 //                  does its read-add-write, with forwarding (below)
 // The region ends when every bank has seen every producer's `last`: that is the overflow barrier.
 //
@@ -210,6 +212,16 @@ struct SlotPair {
 };
 struct BankUpdate { uint16_t addr; uint32_t inc; bool last; };   // last: this producer is done
 
+// A producer's cell as the bank-column units take it (#48 "send cells, not deposits"): the amounts are the
+// outer product ow[dc] * ohw[dr], so the 4 + 4 factors and the window corner are enough. col_mask bit dc:
+// the cell is live and ow[dc] > 0; row_mask bit dr: oh[dr] > 0, the golden's own test (not ohw > 0). Meow.
+struct PreparedCell {
+    float ow[WINDOW], ohw[WINDOW];
+    uint16_t col_lo, row_lo;
+    uint8_t col_mask, row_mask;
+    bool end;
+};
+
 // A wide footprint's tile range, in tile units (4 bins), and what a producer needs to recompute its window. Meow.
 struct WideEntry { float x, y; uint32_t footprint; uint16_t tile_col_lo, tile_col_hi, tile_row_lo, tile_row_hi; };
 constexpr int WIDE_CHUNK    = 256;    // wide footprints windowed, then tiled, per round of the reader
@@ -333,11 +345,10 @@ deal_wide:
 }
 
 // One producer: its bin edges and footprint table, then one cell or macro tile per cycle until the reader's
-// `end`; every bank that owns a bin of the window gets that bin's amount. Same arithmetic as
-// pl/synth/bin_density_producer/producer.hpp. Meow.
+// `end`; each cell goes to its lane's chain of bank-column units as a PreparedCell. Meow.
 static void produce(hls::stream<BinEdges>& edges_in, hls::stream<densrec::Footprint>& table_in, int num_footprints,
                     hls::stream<SlotPair>& slots_in, int grid_bins, float inv_bin_w, float inv_bin_h,
-                    hls::stream<BankUpdate> to_bank[NUM_BANKS]) {
+                    hls::stream<PreparedCell>& to_units) {
     // Bin edges per axis, bin i in bank i % 4 at address i / 4: any 4 consecutive bins are one read per bank. Meow.
     EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH], row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH];
 #pragma HLS ARRAY_PARTITION variable=col_edges_BRAM complete dim=1
@@ -384,7 +395,7 @@ produce_cells:
             if (w.row_hi > clip_row + WINDOW - 1) w.row_hi = clip_row + WINDOW - 1;
         }
 
-        // (3) Overlap lengths per axis, then the 16 amounts, ow * (oh * weight): 20 float multiplies. Meow.
+        // (3) Overlap lengths per axis, and the row factors oh * weight: the units form ow * (oh * weight). Meow.
         float ow[WINDOW], oh[WINDOW];
 #pragma HLS ARRAY_PARTITION variable=ow complete
 #pragma HLS ARRAY_PARTITION variable=oh complete
@@ -407,40 +418,82 @@ produce_cells:
         }
         //     The weight folds into the 4 row factors once: ow * (oh * weight), 4 + 16 multiplies, not 32
         //     (sw_flat for_each_overlap<WEIGHT_ON_ROWS>, Mark 2026-11-13). Meow.
-        float oh_weighted[WINDOW];
-#pragma HLS ARRAY_PARTITION variable=oh_weighted complete
-        for (int dr = 0; dr < WINDOW; dr++) oh_weighted[dr] = oh[dr] * fp.weight;
-        uint32_t inc[WINDOW * WINDOW];
-        bool valid[WINDOW * WINDOW];
-#pragma HLS ARRAY_PARTITION variable=inc complete
-#pragma HLS ARRAY_PARTITION variable=valid complete
-        for (int dc = 0; dc < WINDOW; dc++)
-            for (int dr = 0; dr < WINDOW; dr++) {
-                valid[dc * WINDOW + dr] = live && ow[dc] > 0.0f && oh[dr] > 0.0f;
-                inc[dc * WINDOW + dr] = to_fixed_by_shift(ow[dc] * oh_weighted[dr]);
-            }
-
-        // (4) Fill: bank b owns the window column whose col % 8 is b / 8 (and likewise the row), if the
-        //     window reaches it; a 16:1 select per bank, then a write into this producer's FIFO to it. Meow.
-    fill:
-        for (int b = 0; b < NUM_BANKS; b++) {
-#pragma HLS UNROLL
-            const int dc = (b / BANK_SIDE - w.col_lo) & (BANK_SIDE - 1);
-            const int dr = (b % BANK_SIDE - w.row_lo) & (BANK_SIDE - 1);
-            if (dc < WINDOW && dr < WINDOW && valid[dc * WINDOW + dr])
-                to_bank[b].write(BankUpdate{(uint16_t)address_of(w.col_lo + dc, w.row_lo + dr), inc[dc * WINDOW + dr], false});
+        PreparedCell cell;
+        cell.col_lo = w.col_lo; cell.row_lo = w.row_lo; cell.col_mask = 0; cell.row_mask = 0; cell.end = false;
+        for (int j = 0; j < WINDOW; j++) {
+            cell.ow[j] = ow[j];
+            cell.ohw[j] = oh[j] * fp.weight;
+            if (live && ow[j] > 0.0f) cell.col_mask |= 1 << j;
+            if (oh[j] > 0.0f)         cell.row_mask |= 1 << j;
         }
+        if (cell.col_mask != 0 && cell.row_mask != 0) to_units.write(cell);
     }
-done:
-    for (int b = 0; b < NUM_BANKS; b++) {
-#pragma HLS UNROLL
-        to_bank[b].write(BankUpdate{0, 0, true});
+    PreparedCell done;
+    done.col_lo = 0; done.row_lo = 0; done.col_mask = 0; done.row_mask = 0; done.end = true;
+    for (int j = 0; j < WINDOW; j++) { done.ow[j] = 0.0f; done.ohw[j] = 0.0f; }
+    to_units.write(done);
+}
+
+// Bank-column unit UNIT of one lane: banks 8 * UNIT .. 8 * UNIT + 7, every bin whose col % 8 is UNIT. A 4-wide
+// window holds at most one such column, so a cell gives this unit at most 4 deposits, in 4 different banks. Same
+// float product and rounding as the golden, ow * (oh * weight) (sw_flat for_each_overlap<true>). Meow.
+template <int UNIT>
+static void unit_deposits(const PreparedCell& cell, hls::stream<BankUpdate> to_bank[BANK_SIDE]) {
+#pragma HLS INLINE
+    const int dc = (UNIT - cell.col_lo) & (BANK_SIDE - 1);
+    const bool has_column = dc < WINDOW && ((cell.col_mask >> dc) & 1);
+    const float ow = cell.ow[dc & (WINDOW - 1)];
+    const int column_base = ((cell.col_lo + dc) / BANK_SIDE) * BANK_PITCH;
+    uint32_t inc[WINDOW];
+#pragma HLS ARRAY_PARTITION variable=inc complete
+    for (int dr = 0; dr < WINDOW; dr++) inc[dr] = to_fixed_by_shift(ow * cell.ohw[dr]);
+    for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
+        const int dr = (bank_row - cell.row_lo) & (BANK_SIDE - 1);
+        if (has_column && dr < WINDOW && ((cell.row_mask >> dr) & 1))
+            to_bank[bank_row].write(BankUpdate{(uint16_t)(column_base + (cell.row_lo + dr) / BANK_SIDE), inc[dr], false});
     }
 }
 
-// The 64 banks: each takes one update per cycle and adds it in, until all 8 producers have said `last`.
+// A unit in the middle of its lane's chain: pass every cell on, then deposit its own bins. The chain, not a
+// fan-out from the producer, keeps each lane one ~290-bit trunk past the URAM columns. Meow.
+template <int UNIT>
+static void deposit_unit(hls::stream<PreparedCell>& cells_in, hls::stream<PreparedCell>& cells_next,
+                         hls::stream<BankUpdate> to_bank[BANK_SIDE]) {
+unit_cells:
+    for (;;) {
+#pragma HLS LOOP_TRIPCOUNT max=SLOTS_PER_DEAL*SLOT_BEATS_MAX
+#pragma HLS PIPELINE II=1
+        const PreparedCell cell = cells_in.read();
+        cells_next.write(cell);
+        if (cell.end) break;
+        unit_deposits<UNIT>(cell, to_bank);
+    }
+    for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
+#pragma HLS UNROLL
+        to_bank[bank_row].write(BankUpdate{0, 0, true});
+    }
+}
+
+// The last unit of a chain: nothing to pass on. Meow.
+template <int UNIT>
+static void deposit_unit_tail(hls::stream<PreparedCell>& cells_in, hls::stream<BankUpdate> to_bank[BANK_SIDE]) {
+unit_cells:
+    for (;;) {
+#pragma HLS LOOP_TRIPCOUNT max=SLOTS_PER_DEAL*SLOT_BEATS_MAX
+#pragma HLS PIPELINE II=1
+        const PreparedCell cell = cells_in.read();
+        if (cell.end) break;
+        unit_deposits<UNIT>(cell, to_bank);
+    }
+    for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
+#pragma HLS UNROLL
+        to_bank[bank_row].write(BankUpdate{0, 0, true});
+    }
+}
+
+// The 64 banks: each takes one update per cycle from its lanes' units and adds it in, until every lane has said `last`.
 // From banked_top.cpp, where Vivado closed it at 2.928 ns (#48). Meow.
-static void drain_banks(hls::stream<BankUpdate> from[PRODUCERS][NUM_BANKS], rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
+static void drain_banks(hls::stream<BankUpdate> from[PRODUCERS][BANK_SIDE][BANK_SIDE], rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
     uint8_t  finished[NUM_BANKS];
     uint16_t fwd_addr[NUM_BANKS][FORWARD_DEPTH + 1];   // +1: FORWARD_DEPTH = 0 must still compile
     rho_word fwd_value[NUM_BANKS][FORWARD_DEPTH + 1];
@@ -478,7 +531,7 @@ drain:
             bool got = false;
             for (int p = 0; p < PRODUCERS; p++) {
                 BankUpdate r;
-                const bool take = !got && from[p][b].read_nb(r);
+                const bool take = !got && from[p][b / BANK_SIDE][b % BANK_SIDE].read_nb(r);
                 got |= take;
                 if (take) { u.addr |= r.addr; u.inc |= r.inc; u.last |= r.last; }
             }
@@ -504,7 +557,19 @@ drain:
 }
 
 // The deposit of beats [first_beat, last_beat) and of the wide footprints [first_slow, last_slow) as macro
-// tiles. Eight explicit producer calls: a DATAFLOW region wants one call per process. Meow.
+// tiles. Explicit calls, one per process, as a DATAFLOW region wants: the producers, then each lane's chain of
+// 8 bank-column units, then the banks. bank_FIFO[lane][unit][bank_row] stays inside one unit's bank column. Meow.
+#define BIN_DENSITY_LANE(l)                                                                                   \
+    produce(edges_FIFO[l], table_FIFO[l], num_footprints, slot_FIFO[l], grid_bins, inv_bin_w, inv_bin_h,       \
+            cell_FIFO[l][0]);                                                                                 \
+    deposit_unit<0>(cell_FIFO[l][0], cell_FIFO[l][1], bank_FIFO[l][0]);                                       \
+    deposit_unit<1>(cell_FIFO[l][1], cell_FIFO[l][2], bank_FIFO[l][1]);                                       \
+    deposit_unit<2>(cell_FIFO[l][2], cell_FIFO[l][3], bank_FIFO[l][2]);                                       \
+    deposit_unit<3>(cell_FIFO[l][3], cell_FIFO[l][4], bank_FIFO[l][3]);                                       \
+    deposit_unit<4>(cell_FIFO[l][4], cell_FIFO[l][5], bank_FIFO[l][4]);                                       \
+    deposit_unit<5>(cell_FIFO[l][5], cell_FIFO[l][6], bank_FIFO[l][5]);                                       \
+    deposit_unit<6>(cell_FIFO[l][6], cell_FIFO[l][7], bank_FIFO[l][6]);                                       \
+    deposit_unit_tail<7>(cell_FIFO[l][7], bank_FIFO[l][7]);
 static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
                            const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
                            const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
@@ -514,26 +579,29 @@ static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::Slot
     hls::stream<BinEdges> edges_FIFO[PRODUCERS];
     hls::stream<densrec::Footprint> table_FIFO[PRODUCERS];
     hls::stream<SlotPair> slot_FIFO[PRODUCERS];
-    hls::stream<BankUpdate> bank_FIFO[PRODUCERS][NUM_BANKS];
+    hls::stream<PreparedCell> cell_FIFO[PRODUCERS][BANK_SIDE];
+    hls::stream<BankUpdate> bank_FIFO[PRODUCERS][BANK_SIDE][BANK_SIDE];
 #pragma HLS STREAM variable=edges_FIFO depth=2
 #pragma HLS STREAM variable=table_FIFO depth=2
 #pragma HLS STREAM variable=slot_FIFO depth=4
+#pragma HLS STREAM variable=cell_FIFO depth=2
 #pragma HLS STREAM variable=bank_FIFO depth=BANK_FIFO_DEPTH
     deal_slots(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, first_beat, last_beat, slow_slots_DDR, first_slow, last_slow,
                footprints_DDR, num_footprints, fixed_scale, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
                edges_FIFO, table_FIFO, slot_FIFO);
-    produce(edges_FIFO[0], table_FIFO[0], num_footprints, slot_FIFO[0], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[0]);
-    produce(edges_FIFO[1], table_FIFO[1], num_footprints, slot_FIFO[1], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[1]);
-    produce(edges_FIFO[2], table_FIFO[2], num_footprints, slot_FIFO[2], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[2]);
-    produce(edges_FIFO[3], table_FIFO[3], num_footprints, slot_FIFO[3], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[3]);
+    BIN_DENSITY_LANE(0)
+    BIN_DENSITY_LANE(1)
+    BIN_DENSITY_LANE(2)
+    BIN_DENSITY_LANE(3)
 #if BIN_PRODUCERS > 4
-    produce(edges_FIFO[4], table_FIFO[4], num_footprints, slot_FIFO[4], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[4]);
-    produce(edges_FIFO[5], table_FIFO[5], num_footprints, slot_FIFO[5], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[5]);
-    produce(edges_FIFO[6], table_FIFO[6], num_footprints, slot_FIFO[6], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[6]);
-    produce(edges_FIFO[7], table_FIFO[7], num_footprints, slot_FIFO[7], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[7]);
+    BIN_DENSITY_LANE(4)
+    BIN_DENSITY_LANE(5)
+    BIN_DENSITY_LANE(6)
+    BIN_DENSITY_LANE(7)
 #endif
     drain_banks(bank_FIFO, rho_URAM);
 }
+#undef BIN_DENSITY_LANE
 
 // XPlace's overflow_fn (run_placement_nesterov.py:41) numerator: sum over bins of max(0, rho - cap), in
 // fixed units. One address in every bank is one aligned 8x8 tile: 64 bins per cycle, one per bank.
