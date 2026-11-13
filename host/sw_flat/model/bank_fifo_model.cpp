@@ -33,6 +33,7 @@ const Config CONFIGS[] = {
     {16, 4, 4, 1},
     {64, 4, 1, 1}, {64, 8, 1, 1}, {64, 8, 2, 1}, {64, 16, 2, 1}, {64, 8, 2, 4}, {64, 16, 2, 4},
     {64, 8, 4, 4}, {64, 16, 4, 4},
+    {64, 4, 4, 1}, {64, 8, 8, 1},   // private FIFOs per producer, as bin_density_CU: 4 vs 8 producers. Meow.
 };
 constexpr int NUM_CONFIGS = sizeof(CONFIGS) / sizeof(CONFIGS[0]);
 constexpr int SLOW_II = 7;                       // deposit_slow's slow_rows today: one bin per 7 cycles (#48)

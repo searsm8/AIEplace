@@ -110,8 +110,13 @@ typedef uint64_t rho_word;
 #endif
 
 constexpr int WINDOW         = densrec::WINDOW_BINS;           // 4: bins per axis a fast footprint spans
-constexpr int PRODUCERS      = 8;
-constexpr int SLOTS_PER_DEAL = pinrec::LANES / PRODUCERS;      // 2: slots of a beat each producer gets
+#ifndef BIN_PRODUCERS
+// 4, not 8 (#48, 2026-11-13): at 8 the producer -> bank crossbar (8 x 64 FIFOs, 49 bits each, to banks pinned on
+// the URAM columns) routed at congestion level 7 and WNS -1.0 ns alone at 250 MHz. Meow.
+#define BIN_PRODUCERS 4
+#endif
+constexpr int PRODUCERS      = BIN_PRODUCERS;
+constexpr int SLOTS_PER_DEAL = pinrec::LANES / PRODUCERS;      // slots of a beat each producer gets
 constexpr int BANK_SIDE      = 8;                              // banks per axis
 constexpr int NUM_BANKS      = BANK_SIDE * BANK_SIDE;          // 64
 constexpr int BANK_PITCH     = densrec::GRID_MAX / BANK_SIDE;  // words per bank column, at every grid size
@@ -121,6 +126,7 @@ constexpr int BANK_FIFO_DEPTH = 8;
 constexpr int SLOT_BEATS_MAX = 1 << 20;                        // tripcount hint only
 static_assert(WINDOW <= BANK_SIDE, "a window must land in distinct banks");
 static_assert(SLOTS_PER_DEAL * PRODUCERS == pinrec::LANES, "a beat must deal evenly");
+static_assert(PRODUCERS == 4 || PRODUCERS == 8, "deposit_region calls 4 or 8 producers");
 static_assert(BANK_WORDS <= 65536, "BankUpdate.addr is 16 bits");
 // One beat is 16 rows of one column: rows 16k..16k+7 at address 2k and rows 16k+8..16k+15 at 2k+1 of
 // the same 8 banks, so load_base and drain move a beat per cycle with two accesses per bank. Meow.
@@ -285,7 +291,7 @@ deal_wide:
             e.tile_col_lo = w.col_lo / WINDOW; e.tile_col_hi = w.col_hi / WINDOW;
             e.tile_row_lo = w.row_lo / WINDOW; e.tile_row_hi = w.row_hi / WINDOW;
             wide_BRAM[i] = e;
-            chunk_pairs += (e.tile_col_hi - e.tile_col_lo + 1) * ((e.tile_row_hi - e.tile_row_lo + 2) / 2);
+            chunk_pairs += (e.tile_col_hi - e.tile_col_lo + 1) * ((e.tile_row_hi - e.tile_row_lo + SLOTS_PER_DEAL) / SLOTS_PER_DEAL);
         }
         // One tile pair per cycle, round robin over the producers: (tile_col, tile_row) and the tile below it,
         // or NO_DEPOSIT if the window ends first. `next` is the following entry, read a cycle ahead, so moving
@@ -516,10 +522,12 @@ static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::Slot
     produce(edges_FIFO[1], table_FIFO[1], num_footprints, slot_FIFO[1], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[1]);
     produce(edges_FIFO[2], table_FIFO[2], num_footprints, slot_FIFO[2], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[2]);
     produce(edges_FIFO[3], table_FIFO[3], num_footprints, slot_FIFO[3], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[3]);
+#if BIN_PRODUCERS > 4
     produce(edges_FIFO[4], table_FIFO[4], num_footprints, slot_FIFO[4], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[4]);
     produce(edges_FIFO[5], table_FIFO[5], num_footprints, slot_FIFO[5], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[5]);
     produce(edges_FIFO[6], table_FIFO[6], num_footprints, slot_FIFO[6], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[6]);
     produce(edges_FIFO[7], table_FIFO[7], num_footprints, slot_FIFO[7], grid_bins, inv_bin_w, inv_bin_h, bank_FIFO[7]);
+#endif
     drain_banks(bank_FIFO, rho_URAM);
 }
 
