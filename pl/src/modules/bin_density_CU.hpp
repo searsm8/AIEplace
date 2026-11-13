@@ -384,8 +384,7 @@ produce_cells:
             if (w.row_hi > clip_row + WINDOW - 1) w.row_hi = clip_row + WINDOW - 1;
         }
 
-        // (3) Overlap lengths per axis, then the 16 amounts in the golden's product order
-        //     (ow * oh) * weight: 32 float multiplies, where a producer's DSPs go. Meow.
+        // (3) Overlap lengths per axis, then the 16 amounts, ow * (oh * weight): 20 float multiplies. Meow.
         float ow[WINDOW], oh[WINDOW];
 #pragma HLS ARRAY_PARTITION variable=ow complete
 #pragma HLS ARRAY_PARTITION variable=oh complete
@@ -406,6 +405,11 @@ produce_cells:
             ow[j] = w.col_lo + j <= w.col_hi ? overlap_between(ce.lo, ce.hi, w.xl, w.xh) : 0.0f;
             oh[j] = w.row_lo + j <= w.row_hi ? overlap_between(re.lo, re.hi, w.yl, w.yh) : 0.0f;
         }
+        //     The weight folds into the 4 row factors once: ow * (oh * weight), 4 + 16 multiplies, not 32
+        //     (sw_flat for_each_overlap<WEIGHT_ON_ROWS>, Mark 2026-11-13). Meow.
+        float oh_weighted[WINDOW];
+#pragma HLS ARRAY_PARTITION variable=oh_weighted complete
+        for (int dr = 0; dr < WINDOW; dr++) oh_weighted[dr] = oh[dr] * fp.weight;
         uint32_t inc[WINDOW * WINDOW];
         bool valid[WINDOW * WINDOW];
 #pragma HLS ARRAY_PARTITION variable=inc complete
@@ -413,7 +417,7 @@ produce_cells:
         for (int dc = 0; dc < WINDOW; dc++)
             for (int dr = 0; dr < WINDOW; dr++) {
                 valid[dc * WINDOW + dr] = live && ow[dc] > 0.0f && oh[dr] > 0.0f;
-                inc[dc * WINDOW + dr] = to_fixed_by_shift(ow[dc] * oh[dr] * fp.weight);
+                inc[dc * WINDOW + dr] = to_fixed_by_shift(ow[dc] * oh_weighted[dr]);
             }
 
         // (4) Fill: bank b owns the window column whose col % 8 is b / 8 (and likewise the row), if the

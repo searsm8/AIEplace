@@ -122,7 +122,7 @@ static int check_grid(int grid, std::mt19937& rng) {
             if (ow <= 0.0f) continue;
             for (int row = w.row_lo; row <= w.row_hi; row++) {
                 const float oh = overlap_y(w, row, BIN_H);
-                if (oh > 0.0f) golden[(size_t)col * grid + row] += densrec::to_fixed(ow * oh * fp.weight);
+                if (oh > 0.0f) golden[(size_t)col * grid + row] += densrec::to_fixed(ow * (oh * fp.weight));   // the CU's order (#48). Meow.
             }
         }
     }

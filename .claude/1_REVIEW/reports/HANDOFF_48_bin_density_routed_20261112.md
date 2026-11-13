@@ -108,7 +108,7 @@ Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (r
 | bd_diet | b6e401b | edge tables + `to_fixed_by_shift` | −1.040 | 79,344 | 92,943 | 7 / 7 | 258,032 | 175,673 | 434 | 128 | 107 |
 | bd_ports | e0ff005 | 7 → 3 m_axi ports | −2.331 | (analysis Tcl error after WNS) | | 7 / 7 | | | | | |
 | bd_tiles | daddc3e | macro tiles, no deposit_slow | −1.005 | 48,229 | 61,054 | 7 / 7 | 250,382 | 168,597 | 428 | 128 | 98 |
-| bd_p4 | 94143f0 | 4 producers | routing | | | | | | | | |
+| bd_p4 | 94143f0 | 4 producers (gates 44/44; co-sim depth 6 PASS, depth 1 FAILs) | routing | | | | | | | | |
 
 By structure (`hier_groups.py`, routed):
 
@@ -140,8 +140,24 @@ A was built first because it is one constant and halves the dominant structure; 
 ## Gates (baseline, 2026-11-12, pl_algo 16cd980)
 - `make -C pl test`: PASS (5/5). `make -C host/sw_flat check-bin-density`: 44/44 PASS.
 
+## Product order `ow * (oh * weight)` (Mark, 2026-11-13: yes)
+- The weight folds into the 4 row factors once: 4 + 16 multiplies per cell instead of 32. Golden: sw_flat
+  `for_each_overlap<WEIGHT_ON_ROWS = true>`, used ONLY by `deposit_fixed_point` (deposit = "fixed"); the float
+  deposit, the fixed base and the force gather keep sw_only's `(ow * oh) * weight`.
+- Gates: pl test PASS; check-bin-density 44/44; check-placer bit-identical to sw_only (fft_a, pci_bridge32_b);
+  check-overflow-map 44/44; RTL co-sim (4 producers) depth 6 PASS, depth 1 FAILs.
+- C-synth (co-sim project): a producer is **38 DSP** (8 fmul, 18 fmadd, 10 fsub, 2 fadd), was 50: −12 per producer.
+- Drift, `sum_order_drift.py ... --variants pl+Bprime+fixed+mul`, D6, vs base; **in noise on 4/4**
+  (`.claude/2_ARTIFACTS/48_routed/drift_weight_on_rows_20261113.md`):
+
+  | design | new order | noise band | old order (10-27 report) |
+  |---|---|---|---|
+  | ispd2015/mgc_fft_a | −0.043 % | −0.451..+0.038 % | +0.011 % |
+  | ispd2015/mgc_pci_bridge32_b | +0.423 % | −0.312..+1.760 % | −0.017 % |
+  | ispd2005/adaptec1 | −0.003 % | −0.026..+0.023 % | +0.004 % |
+  | ispd2005/bigblue4 | −0.004 % | −0.010..+0.007 % | −0.002 % |
+
+  base rows identical to 10-27's, so the old-order column is the same code path's measurement.
+
 ## Questions for Mark
-1. **The amount's product order.** `(ow * oh) * weight` is 32 fmul per producer; `ow * (oh * weight)` with the
-   4 row factors shared would be 4 + 16 = 20: −12 DSP per producer, **−96 DSP** in all. It changes one rounding per
-   amount, so the golden (`sw_flat` `deposit = "fixed"`) would move with it and drift would need measuring.
-   Conservative option taken: not done.
+- (none open; the product order was answered 2026-11-13)
