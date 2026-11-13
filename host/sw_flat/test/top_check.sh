@@ -13,8 +13,8 @@ WORK=$HERE/../build/top_runs
 EXTRA=
 if [[ ${WA_ARITH:-float} == fixed ]]; then
     CHECK=("$HERE/../build/top_check_fixed"); WORK=$HERE/../build/top_fixed_runs
-    R24=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import wa_fixed_quality as q; print(q.RECOMMENDED)" 2>/dev/null)
-    [[ $R24 == name=R24,* ]] || { echo "FAIL: could not read the R24 widths from wa_fixed_quality.py"; exit 1; }
+    R24=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import wa_fixed_quality as q; print(q.R24N36)" 2>/dev/null)
+    [[ $R24 == name=R24n36,* ]] || { echo "FAIL: could not read the R24n36 widths from wa_fixed_quality.py"; exit 1; }
     EXTRA=$(printf 'wa_arith = "fixed"\nwa_widths = "%s"\n' "$R24")
     (( $# )) || set -- ispd2015/mgc_fft_a ispd2015/mgc_pci_bridge32_b ispd2005/adaptec1 ispd2005/bigblue3 ispd2005/bigblue4   # MMS parked
 fi

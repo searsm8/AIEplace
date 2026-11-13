@@ -50,10 +50,13 @@ constexpr int RECIP_TABLE_BITS = 10;   // recip_table_bits
 constexpr unsigned STEP_MULT_LO = 13421773u - (1u << 23);
 constexpr int      STEP_SHIFT   = 28;
 
-template <int W_>
+// GRAD_BITS_: the slot word. W + 24 never overflows; narrower (R24n36: 36, so two words pack per URAM row)
+// saturates every write into the slot arrays, the model's node_bits. Meow.
+template <int W_, int GRAD_BITS_ = W_ + 24>
 struct GammaCfg {
     static constexpr int W = W_, V = W_;          // V: LutPairQ's value bits
-    static constexpr int GRAD_BITS = W + 24;
+    static constexpr int GRAD_BITS = GRAD_BITS_;
+    static constexpr bool SATURATE = GRAD_BITS_ < W_ + 24;
     static constexpr int F = W + 4;                // the Newton step's fraction bits (model: recip_bits + 4)
     static constexpr int LEAD = W + 6;             // B shifted so its leading one sits here (B < 2^(W+7))
     static constexpr int EPS_BITS = W - 4;         // m y0 - 1 in Q.F: |eps| < 2^(F-11) + 2, checked over every cell
@@ -448,7 +451,7 @@ stage_c_loop:
             g[i] = g_plus - g_minus;
         }
 
-        merge_scatter<Cfg::GRAD_BITS>(g, sb.slot_idx, sb.empty, grad_URAM, first_fixed_slot, valid);
+        merge_scatter<Cfg::GRAD_BITS, g_t, Cfg::SATURATE>(g, sb.slot_idx, sb.empty, grad_URAM, first_fixed_slot, valid);
     }
 }
 

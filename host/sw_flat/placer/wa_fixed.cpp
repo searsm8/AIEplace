@@ -77,6 +77,8 @@ struct WaWidths {
     bool gamma_frame = false;   // frame=gamma: C, wa and u in the net's own frame, in LUT steps (below)
     int d_bits = 0;             // d's signed port width in t = d * lut_mult: d saturated at the table's end
                                 // and shifted to fit (a per-iteration shift); 0 = d at full width
+    int node_bits = 0;          // the per-slot gradient word (Q.mul_frac, the CU's slot arrays): each slot's sum
+                                // saturated at its signed limits; 0 = unbounded (R24). R24n36 = R24 + node_bits=36
 };
 
 WaWidths parse_widths(const std::string& spec)
@@ -110,6 +112,7 @@ WaWidths parse_widths(const std::string& spec)
         else if (key == "mul_frac") w.mul_frac = number();
         else if (key == "gamma_bits") w.gamma_bits = number();
         else if (key == "d_bits") w.d_bits = number();
+        else if (key == "node_bits") w.node_bits = number();
         else if (key == "frame") {
             if (value != "die" && value != "gamma") { fprintf(stderr, "sw_flat: wa widths: frame must be die or gamma\n"); exit(1); }
             w.gamma_frame = value == "gamma";
@@ -120,7 +123,8 @@ WaWidths parse_widths(const std::string& spec)
                     w.exp_frac <= 32 && w.sum_frac >= 8 && w.sum_frac <= 32 && w.recip_bits >= 8 && w.recip_bits <= 32 &&
                     w.recip_table_bits >= 2 && w.recip_table_bits <= 16 && w.mul_frac >= 8 && w.mul_frac <= 32 &&
                     w.gamma_bits >= 8 && w.gamma_bits <= 32 && (w.ax_a_bits == 0 || w.ax_a_bits >= 8) &&
-                    (w.ax_x_bits == 0 || (w.ax_x_bits >= 8 && w.ax_x_bits <= w.pos_bits)) && (w.d_bits == 0 || w.d_bits >= 12);
+                    (w.ax_x_bits == 0 || (w.ax_x_bits >= 8 && w.ax_x_bits <= w.pos_bits)) && (w.d_bits == 0 || w.d_bits >= 12) &&
+                    (w.node_bits == 0 || (w.node_bits >= w.mul_frac + 2 && w.node_bits <= 64));
     if (!ok) { fprintf(stderr, "sw_flat: wa widths \"%s\": a width out of range\n", spec.c_str()); exit(1); }
     return w;
 }
@@ -150,8 +154,9 @@ Scaled scaled(double value, int bits)
 wide apply(wide value, Scaled s) { return shift_right(value * s.mult, s.shift); }
 
 // The intermediates whose words the format table sizes, with the bits each is given. Meow.
-enum Quantity { Q_X, Q_D, Q_D_PORT, Q_A, Q_A_PORT, Q_X_PORT, Q_AX, Q_B, Q_C, Q_RM, Q_WA, Q_U, Q_W, Q_WU, Q_G, Q_NODE, NUM_Q };
-const char* QUANTITY_NAMES[NUM_Q] = {"x", "d", "d_port", "a", "a_port", "x_port", "a_x", "B", "C", "rm", "wa", "u", "w", "w_u", "g", "node"};
+// node_abs: a slot's sum of |lane gradient| (a macro's over its pins): no partial sum, in any order, exceeds it. Meow.
+enum Quantity { Q_X, Q_D, Q_D_PORT, Q_A, Q_A_PORT, Q_X_PORT, Q_AX, Q_B, Q_C, Q_RM, Q_WA, Q_U, Q_W, Q_WU, Q_G, Q_NODE, Q_NODE_ABS, NUM_Q };
+const char* QUANTITY_NAMES[NUM_Q] = {"x", "d", "d_port", "a", "a_port", "x_port", "a_x", "B", "C", "rm", "wa", "u", "w", "w_u", "g", "node", "node_abs"};
 
 std::array<int, NUM_Q> declared_bits(const WaWidths& w, int pos_frac)
 {
@@ -175,7 +180,8 @@ std::array<int, NUM_Q> declared_bits(const WaWidths& w, int pos_frac)
     bits[Q_W] = w.mul_frac + 2;
     bits[Q_WU] = bits[Q_W] + bits[Q_U];
     bits[Q_G] = w.mul_frac + 3;
-    bits[Q_NODE] = w.mul_frac + 16;
+    bits[Q_NODE] = w.node_bits ? w.node_bits : w.mul_frac + 16;
+    bits[Q_NODE_ABS] = bits[Q_NODE];
     return bits;
 }
 
@@ -188,6 +194,7 @@ int bits_needed(wide magnitude)   // signed bits that hold +-magnitude
 
 // Largest magnitude per quantity, per thread, merged after the pass. Meow.
 struct Headroom {
+    long saturated = 0, at_risk = 0;   // node_bits: slot words saturated, and slots whose |lane| sum reaches the limit
     std::vector<std::array<wide, NUM_Q>> per_thread;
     Headroom() : per_thread(omp_get_max_threads()) { for (auto& t : per_thread) t.fill(0); }
     void note(Quantity q, wide value)
@@ -418,6 +425,26 @@ void fixed_gradient(const Placer& p, const WaWidths& w, std::vector<wide> grad[2
     scatter_fold(p, lane_g, grad);
     for (long slot : p.movable_slots)
         for (int axis = 0; axis < 2; axis++) headroom.note(Q_NODE, grad[axis][slot]);
+    if (!w.node_bits) return;
+
+    // node_bits: every slot word saturates at its signed limits, as the CU's slot arrays do on each write. The CU
+    // saturates partial sums in its own order, so it equals this only while no partial reaches a limit: a slot is
+    // "at risk" when its sum of |lane| does, which bounds every partial in every order. Gates assert both
+    // counts are 0. Meow.
+    std::vector<wide> abs_lane[2], abs_grad[2];
+    for (int axis = 0; axis < 2; axis++) {
+        abs_lane[axis].resize(lane_g[axis].size());
+        for (size_t lane = 0; lane < lane_g[axis].size(); lane++) abs_lane[axis][lane] = lane_g[axis][lane] < 0 ? -lane_g[axis][lane] : lane_g[axis][lane];
+    }
+    scatter_fold(p, abs_lane, abs_grad);
+    const wide word_max = (wide(1) << (w.node_bits - 1)) - 1, word_min = -(wide(1) << (w.node_bits - 1));
+    for (int axis = 0; axis < 2; axis++)
+        for (size_t slot = 0; slot < grad[axis].size(); slot++) {
+            headroom.note(Q_NODE_ABS, abs_grad[axis][slot]);
+            headroom.at_risk += abs_grad[axis][slot] > word_max;
+            wide& g = grad[axis][slot];
+            if (g > word_max || g < word_min) { headroom.saturated++; g = g > word_max ? word_max : word_min; }
+        }
 }
 
 // Checks every quantity against its word and writes each width set's largest-so-far needed bits and
@@ -437,7 +464,8 @@ bool check_headroom(const Placer& p, const WaWidths& w, const Headroom& headroom
     bool fits = true;
     for (int q = 0; q < NUM_Q; q++) {
         run.needed[q] = std::max(run.needed[q], bits_needed(largest[q]));
-        if (run.needed[q] > run.declared[q]) {
+        const bool saturates = w.node_bits && (q == Q_NODE || q == Q_NODE_ABS);   // defined: counted, not fatal. Meow.
+        if (run.needed[q] > run.declared[q] && !saturates) {
             fprintf(stderr, "sw_flat: wa_fixed [%s] iteration %d: %s needs %d bits, its word has %d\n",
                     w.name.c_str(), p.iteration, QUANTITY_NAMES[q], run.needed[q], run.declared[q]);
             fits = false;
@@ -464,6 +492,14 @@ void Placer::compute_fixed_gradient(std::vector<Gradient>& out)
     std::vector<wide> grad[2];
     fixed_gradient(*this, widths, grad, headroom);
     if (!check_headroom(*this, widths, headroom, cfg.output_dir + "/wa_fixed_headroom.csv")) exit(1);
+    wa_saturated_words += headroom.saturated;
+    wa_at_risk_words += headroom.at_risk;
+    if (widths.node_bits) {
+        FILE* sat = std::fopen((cfg.output_dir + "/wa_fixed_saturation.txt").c_str(), "w");
+        std::fprintf(sat, "node_bits %d iteration %d saturated_words %ld at_risk_words %ld\n", widths.node_bits, iteration,
+                     wa_saturated_words, wa_at_risk_words);
+        std::fclose(sat);
+    }
     for (int k = 0; k < chunked.num_chunks; k++)
         for (long slot = layout.chunk_first_slot[k]; slot < stream.chunk_movable_end[k]; slot++)
             out[slot] = Gradient((float)std::ldexp((double)grad[0][slot], -widths.mul_frac),

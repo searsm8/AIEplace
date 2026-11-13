@@ -18,12 +18,15 @@
 
 namespace plalgo {
 
-using R24Cfg      = hpwlfx::GammaCfg<24>;
+// R24n36: R24 with every slot word saturated at 36 bits (the model's node_bits = 36). At 48 bits (R24 unbounded)
+// a 32K-row bank could not pack two words per 72-bit URAM row: 330 URAM + 592 RAMB36 routed (build B, 2026-11-13);
+// at 36 it packs as float's 32-bit words do. Meow.
+using R24Cfg      = hpwlfx::GammaCfg<24, 36>;
 using pos_q_t     = ap_int<hpwlfx::GPOS_BITS>;   // a pin or node position, Q.P
 // pos_URAM and grad_URAM words. pos_URAM holds Q.P positions sign-extended, and the fold's running sums
-// once the beat loop is done (as the float CU reuses it), so it needs the gradient's width. Same URAM count:
-// a bank is 8 URAM288 deep at 1 M slots whatever its width up to 72. Meow.
+// once the beat loop is done (as the float CU reuses it), so it takes the gradient's width. Meow.
 using slot_word_t = ap_int<R24Cfg::GRAD_BITS>;
+static_assert(R24Cfg::GRAD_BITS >= hpwlfx::GPOS_BITS, "pos_URAM's word must hold a position");
 constexpr int RECIP_CELLS = 1 << hpwlfx::RECIP_TABLE_BITS;
 constexpr int RECIP_COPIES = 2 * pinrec::MAX_NETS_PER_BEAT;   // one per reciprocal: 8 nets x 2 sides per beat
 
@@ -248,17 +251,21 @@ fold_macros_fixed:
 #pragma HLS ARRAY_PARTITION variable=bank_grad complete
         for (int bank = 0; bank < pinrec::BANKS; bank++)
             bank_grad[bank] = grad_URAM[bank][beat.pin_row[bank % pinrec::LANES] & pinrec::MACRO_ROW_MASK];
-        slot_word_t level[pinrec::LANES];
+        // The 16 pins summed 4 bits wider than a slot word, so the tree never wraps; the sum then saturates into
+        // the word, as every slot-array write does (the model's node_bits). Meow.
+        using tree_t = ap_int<R24Cfg::GRAD_BITS + 4>;
+        tree_t level[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=level complete
         for (int lane = 0; lane < pinrec::LANES; lane++) {
             const bool upper = (beat.pin_row[lane] & pinrec::MACRO_ROW_UPPER) != 0;
-            level[lane] = !(beat.lane_valid >> lane & 1) ? slot_word_t(0) : bank_grad[upper ? lane + pinrec::LANES : lane];
+            level[lane] = !(beat.lane_valid >> lane & 1) ? tree_t(0) : tree_t(bank_grad[upper ? lane + pinrec::LANES : lane]);
         }
         for (int width = pinrec::LANES / 2; width >= 1; width /= 2)
             for (int i = 0; i < width; i++) level[i] = level[2 * i] + level[2 * i + 1];
         const int macro_bank = beat.macro_slot % pinrec::BANKS, macro_row = beat.macro_slot / pinrec::BANKS;
-        const slot_word_t acc_plus_beat = acc_URAM[macro_bank][macro_row] + level[0];
-        const slot_word_t sum = pipe_reg((beat.flags & pinrec::MACRO_BEAT_FIRST) ? level[0] : acc_plus_beat);
+        const slot_word_t beat_sum = hpwlfx::saturate_add<R24Cfg::GRAD_BITS>(level[0], ap_int<1>(0));
+        const slot_word_t acc_plus_beat = hpwlfx::saturate_add<R24Cfg::GRAD_BITS>(acc_URAM[macro_bank][macro_row], level[0]);
+        const slot_word_t sum = pipe_reg((beat.flags & pinrec::MACRO_BEAT_FIRST) ? beat_sum : acc_plus_beat);
         if (beat.flags & pinrec::MACRO_BEAT_LAST) grad_URAM[macro_bank][macro_row] = sum;
         else                                       acc_URAM[macro_bank][macro_row] = sum;
     }

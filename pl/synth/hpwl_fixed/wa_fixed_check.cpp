@@ -38,7 +38,7 @@ namespace wa_capture { extern std::vector<int64_t>* sink; extern int frac; }
 namespace {
 
 template <class Cfg> struct IsGamma : std::false_type {};
-template <int W> struct IsGamma<hpwlfx::GammaCfg<W>> : std::true_type {};
+template <int W, int G> struct IsGamma<hpwlfx::GammaCfg<W, G>> : std::true_type {};
 
 int bits_needed(int64_t magnitude)   // the model's: signed bits that hold +-magnitude
 {

@@ -192,9 +192,20 @@ stage_a_loop:
     hpwl_sum_q = hpwl_sum;
 }
 
+// a + b clamped to a signed BITS-bit word, the model's node_bits saturation. Meow.
+template <int BITS, int AB, int BB>
+static inline ap_int<BITS> saturate_add(ap_int<AB> a, ap_int<BB> b) {
+#pragma HLS INLINE
+    constexpr int SUM_BITS = (AB > BB ? AB : BB) + 1;
+    const ap_int<SUM_BITS> sum = ap_int<SUM_BITS>(a) + ap_int<SUM_BITS>(b);
+    const ap_int<SUM_BITS> word_max = (ap_int<SUM_BITS>(1) << (BITS - 1)) - 1, word_min = -(ap_int<SUM_BITS>(1) << (BITS - 1));
+    return sum > word_max ? ap_int<BITS>(word_max) : sum < word_min ? ap_int<BITS>(word_min) : ap_int<BITS>(sum);
+}
+
 // ---- merge + scatter (wa_gradient.hpp), shared by every variant's stage C ----
-// valid: false on a free-running stage's bubble cycle, which must write nothing. Meow.
-template <int GRAD_BITS, class G>
+// valid: false on a free-running stage's bubble cycle, which must write nothing. SATURATE: the slot word is
+// narrower than a sum can grow (R24n36), so each read-add-write clamps at the word's signed limits. Meow.
+template <int GRAD_BITS, class G, bool SATURATE = false>
 static inline void merge_scatter(const G g[LANES], const uint32_t slot_idx[LANES], const bool empty[LANES],
                                  ap_int<GRAD_BITS> grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot,
                                  bool valid = true) {
@@ -229,7 +240,7 @@ static inline void merge_scatter(const G g[LANES], const uint32_t slot_idx[LANES
                 hit = true; row = slot_idx[i] / pinrec::BANKS; add = merged[i];
             }
         }
-        if (valid && hit) grad_URAM[b][row] = grad_URAM[b][row] + add;
+        if (valid && hit) grad_URAM[b][row] = SATURATE ? saturate_add<GRAD_BITS>(grad_URAM[b][row], add) : grad_t(grad_URAM[b][row] + add);
     }
 }
 

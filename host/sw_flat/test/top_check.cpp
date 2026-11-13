@@ -104,8 +104,8 @@ int main(int argc, char** argv)
     sw_flat::Placer p;
     sw_flat::PlacerConfig cfg = sw_flat::read_placer_config(argv[1]);
 #ifdef PL_WA_FIXED
-    if (!cfg.wa_fixed || cfg.wa_widths.find("name=R24,") != 0) {
-        fprintf(stderr, "top_check_fixed: the config must set wa_arith = \"fixed\" and the R24 wa_widths\n");
+    if (!cfg.wa_fixed || cfg.wa_widths.find("name=R24n36,") != 0) {
+        fprintf(stderr, "top_check_fixed: the config must set wa_arith = \"fixed\" and the R24n36 wa_widths\n");
         return 2;
     }
     cfg.output_dir = std::string(argv[1]) + ".out";   // the model writes its headroom CSV there. Meow.
@@ -363,6 +363,10 @@ int main(int argc, char** argv)
     printf("%s [W] %ld values outside the R24 CU's narrowed words (need 0)\n", hpwlfx::width_violations() ? "FAIL" : "ok  ",
            hpwlfx::width_violations());
     ok &= hpwlfx::width_violations() == 0;
+    // The model's 36-bit slot words: none saturated, and none could in any add order (wa_fixed.cpp node_bits). Meow.
+    const bool unsaturated = p.wa_saturated_words == 0 && p.wa_at_risk_words == 0;
+    printf("%s [S] slot words saturated %ld, at risk %ld (need 0, 0)\n", unsaturated ? "ok  " : "FAIL", p.wa_saturated_words, p.wa_at_risk_words);
+    ok &= unsaturated;
 #endif
     printf(ok ? "PASS: top bit-exact vs sw_flat (field off)\n" : "FAIL: top vs sw_flat (field off)\n");
     return ok ? 0 : 1;
