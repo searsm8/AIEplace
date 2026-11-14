@@ -50,15 +50,8 @@ producers + 512 FIFOs + 64 banks); quote Vivado's LUT, csynth's is ~1.75× it.
 - **bd_p4 (4 producers) routed at level 6 / 6, not <= 5** (row below). Mark chose the structural fix (2026-11-13):
   **bank-column units** ("send cells, not deposits", [[PLAN_48_send_cells_deck_20261113.md]]), building as `bd_units`.
   Step 4 (4-lane gather) is on hold until the deposit alone routes.
-- **Bank-column units (built, routing as `bd_units`, source fadc3d8 = the commit below):** each producer sends a
-  `PreparedCell` (window corner, `ow[4]`, `ohw[4] = oh * weight`, a column and a row mask; ~285 bits) down its lane's
-  chain of 8 units (`deposit_unit<c>`, a pipelined trunk, not a fan-out); unit c passes it on and makes its at most
-  4 deposits into banks 8c..8c+7, `to_fixed_by_shift(ow[dc] * ohw[dr])` as before. `bank_FIFO[lane][unit][bank_row]`
-  never leaves a bank column; `drain_banks` unchanged. Gates: `make -C pl test` PASS; `check-bin-density` 44/44;
-  negative control (unit column + 1) FAILs `bin_density_CU_test`; RTL co-sim depth 6 PASS, depth 1 FAILs (130 of
-  4096 bins). C-synth (co-sim project): producer 22 DSP / 6.9 K LUT (was 38 DSP), unit 4 DSP / 1.8 K LUT;
-  deposit 4 x 22 + 32 x 4 = **216 DSP** (was 152). Answers to Mark: pre-converting ow / ohw to fixed before the
-  broadcast is not bit-exact (the golden rounds the float product once), so it is a golden change; not taken here.
+- **TARGET MET (bd_units2, 2026-11-14): the deposit routes alone at 250 MHz, WNS +0.121 ns, 0 failing, congestion level 4** (was 6 at bd_p4, 7 at baseline), **113 K LUT (baseline 275 K), 244 DSP (baseline 687)**. The structure: bank-column units ("send cells, not deposits", [[PLAN_48_send_cells_deck_20261113.md]], Mark 2026-11-13): each producer sends a `PreparedCell` (window corner, `ow[4]`, `ohw[4] = oh * weight`, column and row masks; ~285 bits) down its lane's chain of 8 units (`deposit_unit<c>`); unit c passes it on and makes its at most 4 deposits into banks 8c..8c+7, `to_fixed_by_shift(ow[dc] * ohw[dr])` as before. `bank_FIFO[lane][unit][bank_row]` never leaves a bank column; `drain_banks` unchanged. Gates (4588cce): `make -C pl test` PASS; `check-bin-density` 44/44; negative control (unit column + 1) FAILs; RTL co-sim depth 6 PASS, depth 1 FAILs (130 of 4096 bins). Routed DSP 244 vs bd_p4 228 (+16, not the +64 C-synth suggested: bd_p4 predates the product order). Pre-converting ow / ohw to fixed before the broadcast is not bit-exact (the golden rounds the float product once): a golden change, not taken.
+- **Next:** step 4 (4-lane force gather folded into the CU), held until the deposit routed alone: that condition is now met.
 - The worktree had no benchmark data: `host/benchmarks/{ispd2005,ispd2015,mms,ispd2019}` are now symlinks to the
   main checkout's (gitignored), which `check-bin-density` needs.
 
@@ -126,7 +119,10 @@ Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (r
 | bd_ports | e0ff005 | 7 → 3 m_axi ports | −2.331 | (analysis Tcl error after WNS) | | 7 / 7 | | | | | |
 | bd_tiles | daddc3e | macro tiles, no deposit_slow | −1.005 | 48,229 | 61,054 | 7 / 7 | 250,382 | 168,597 | 428 | 128 | 98 |
 | **bd_p4** | 94143f0 | 4 producers (gates 44/44; co-sim depth 6 PASS, depth 1 FAILs) | **−0.519** | **13,891** | 19,097 | **6 / 6** (35-447 still) | **147,089** | 117,087 | 228 | 128 | 66 |
-| bd_units | (next commit) | bank-column units, 4 lanes x 8 (co-sim depth 6 PASS, depth 1 FAILs) | routing | | | | | | | | |
+| **bd_units2** | 4588cce (+ e660025 license) | bank-column units, 4 lanes x 8 (co-sim depth 6 PASS, depth 1 FAILs) | **+0.121** | **0** | **0** | **level 4** (router: global 8x8, long 16x16; no 35-448/581/447) | **113,438** | 135,716 | 244 | 128 | 66 |
+| bd_units | 4588cce | same; link died: no Synthesis license (non-login shell lacked XILINXD_LICENSE_FILE) | | | | | | | | | |
+
+**bd_units2 by structure** (LUT / FF / DSP, `hier_groups.py`): producers 20,889 / 21,104 / 88; bank-column units 23,541 / 16,539 / 128; cell chain FIFOs 6,667 / 18,941 / 0; bank FIFOs 13,701 / 1,536 / 0; drain_banks 18,361 / 40,629 / 0; reader 6,269 / 8,443 / 6; slot/edge/table FIFOs 2,062 / 4,224 / 0; m_axi + control 5,990 / 7,874 / 0; CU other 15,762 / 15,192 / 22. Worst path: `load_base` address register -> rho_URAM (+0.121 ns), not the deposit.
 
 **bd_p4 by structure** (LUT / FF / DSP): 4 producers 86,071 / 37,631 / 200; 256 bank FIFOs 12,136 / 1,872 / 0
 (6,400 SRL); drain_banks 18,399 / 40,627 / 0; reader 6,271 / 8,443 / 6; m_axi + control 6,014 / 7,888 / 0; rest
