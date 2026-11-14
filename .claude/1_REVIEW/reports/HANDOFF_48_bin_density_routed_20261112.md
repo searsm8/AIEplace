@@ -179,5 +179,62 @@ A was built first because it is one constant and halves the dominant structure; 
 
   base rows identical to 10-27's, so the old-order column is the same code path's measurement.
 
+## Step 4: the force gather folded in (started 2026-11-14)
+
+### (1) What 4 deposit lanes cost against 8 (bank-fifo-model, private FIFOs `{64,4,4,1}` vs `{64,8,8,1}`, FIFO depth 32, whole run every 4th iteration)
+| design | slots per iteration | 4 lanes: slots/cycle, cycles | 8 lanes: slots/cycle, cycles | 4 lanes cost per iteration |
+|---|---|---|---|---|
+| adaptec1 (grid 512) | 388,896 | 3.70, 105 K | 5.86, 66 K | +39 K cycles, **+0.16 ms** at 250 MHz |
+| bigblue4 (grid 1024) | 5,502,432 | 3.96, 1.39 M | 6.22, 0.88 M | +0.51 M cycles, **+2.0 ms** (10-22 model, rerun pending) |
+
+The deposit runs once per iteration (cells and fillers), so this is per iteration. (The model's "fast cells (CU, 64 banks x
+8 producers)" line prints config index `{64,8,1,1}`, a stale label; the table above is slots / speedup.) Meow.
+
+**8 lanes x 8 units: plausible, not likely at <= 5 without a build.** What the units removed is the die-wide crossbar; what is
+left sits beside the URAM columns and scales with the lanes: bank FIFOs 4 x 64 -> 8 x 64 (13.7 K -> ~27 K LUT), drain_banks'
+per-bank pick 4:1 -> 8:1 (18 K -> ~25 K), 32 -> 64 units (23.5 K -> 47 K), 4 -> 8 trunks of ~285 bits along each column. That
+is ~+60 K LUT, most of it in the band next to the two URAM columns, where bd_tiles' level-7 windows were (then the FIFOs were
+62-69 % of those windows' cells). bd_units2 is at level 4 with 4 lanes; doubling the column-side logic is a guess of 5-6.
+DSP +128 (units) + 88 (producers). Recommendation: stay at 4 lanes unless the deposit's +2 ms on bigblue4 becomes the
+iteration's bottleneck; if it is tried, build it alone first.
+
+### (2) The gather, kept inside a bank column (design, before building)
+Today's 2-lane gather reads all 64 banks per lane and picks each window position with a 64:1 select (172 K LUT C-synth): the
+same all-to-all as the deposit's old fill. The banks must stay in one process (a shared URAM in a dataflow region, and a
+per-bank arbiter that blocks on one lane's full FIFO, deadlocks the others), so the structure is:
+- `slow_feeder` -> per-lane slow streams (lane = (slot % 16) / 4), ascending, a sentinel at the end: a lane compares its
+  slot against one registered candidate. **This is the slow_BRAM fix**: no BRAM read in the walk's loop recurrence.
+- `gather_prepare`: COMBINE's walk, one quad per cycle (lane l takes slots 4l..4l+3 of each beat, one per cycle): per lane
+  the window, `ow`/`oh` from per-lane bin-edge tables (the deposit's `window_overlaps`), `lambda * weight` from a per-lane
+  table copy pre-multiplied (same product, once per entry), masks `ow > 0`, `oh > 0`, and the quad's conflict flag (some bank
+  read by 3-4 of its lanes).
+- `gather_columns` (owns the field URAM): a quad takes 1 cycle, or 2 (lanes 0-1, then 2-3) on a conflict. Per bank, its two
+  ports go to the first two lanes that read it (a 4:2 address pick, local). Per lane per bank column u: the column sum
+  `s = 0; for dr: s += oh[dr] * E[(row_lo + dr) % 8]` over that column's own 8 banks. Only 8 column sums x 32 bits per lane
+  leave the columns.
+- `gather_finish`: `total = 0; for dc: total += ow[dc] * s[(col_lo + dc) % 8]; force = (lambda * weight) * total`: the
+  golden's chain term for term (`separable_force`); skipped terms are the padding's +-0, exact as before. One beat per 4 quads.
+- `slow_forces` (before the walk, unchanged order) reads aligned 4 x 4 tiles: a tile always hits the same 16 banks, picked by
+  tile-column and tile-row parity (2:1), not 64:1.
+
+**Throughput (gather_read_model `quad`, iteration 30, every slot of every beat):** 3.02-3.21 cells/cycle, **1.55-1.73x
+today's 2 lanes**; bigblue4 1.59 M cycles per axis (6.3 ms at 250 MHz) vs 2.75 M. Ideal in-order issue would be 3.4-3.7: the
+1-or-2-cycle rule gives ~15 % of that up for a scheduler with no recurrence.
+
+**Size, 4 lanes (estimates before C-synth):**
+| part | DSP | LUT |
+|---|---|---|
+| column chains, 4 lanes x 8 columns x 4 multiply-adds | 128 | ~15 K (row 8:1 selects, port 2:1) |
+| prepare, 4 lanes (window + 8 overlap subtracts each) | ~60 | ~20 K |
+| finish, 4 lanes (4 multiply-adds + 1 multiply) | ~20 | ~4 K |
+| per-bank port picks, FIFOs, slow tiles, walk | ~10 | ~15 K |
+| **gather** | **~220** | **~55 K** |
+| + deposit (bd_units2, routed) | 244 | 113 K |
+| **combined kernel** | **~460** | **~170 K** |
+
+Today's 2-lane gather alone was 118 DSP / 172 K LUT (C-synth). The column-local chains cost +64 DSP over the same
+4 lanes done with one 8:1 select into a 16-deep chain per lane (~130 DSP, but 4 x 576 bits from the columns into each lane):
+the deposit's trade again, locality over DSP. Meow.
+
 ## Questions for Mark
 - (none open; the product order was answered 2026-11-13)
