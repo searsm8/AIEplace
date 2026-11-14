@@ -201,6 +201,30 @@ static float overlap_between(float lo_edge, float hi_edge, float lo, float hi) {
     return (hi < hi_edge ? hi : hi_edge) - (lo > lo_edge ? lo : lo_edge);
 }
 
+// A window's overlap lengths per column (ow) and per row (oh), from the bin-edge tables: bank m holds the window
+// column (row) that is m mod 4; the address wraps by mask, since a column past the grid is read but never used (it
+// is beyond col_hi). Beyond col_hi / row_hi the length is 0; inside it may be <= 0, which callers mask. Shared by
+// the deposit's producers and the force gather's lanes, so both see the golden's floats. Meow.
+static void window_overlaps(const Window& w, const EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH],
+                            const EdgePair row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH], float ow[WINDOW], float oh[WINDOW]) {
+#pragma HLS INLINE
+    EdgePair col_edge[EDGE_BANKS], row_edge[EDGE_BANKS];
+#pragma HLS ARRAY_PARTITION variable=col_edge complete
+#pragma HLS ARRAY_PARTITION variable=row_edge complete
+    for (int m = 0; m < EDGE_BANKS; m++) {
+        const int col = w.col_lo + ((m - w.col_lo) & (EDGE_BANKS - 1));
+        const int row = w.row_lo + ((m - w.row_lo) & (EDGE_BANKS - 1));
+        col_edge[m] = col_edges_BRAM[m][(col / EDGE_BANKS) & (EDGE_DEPTH - 1)];
+        row_edge[m] = row_edges_BRAM[m][(row / EDGE_BANKS) & (EDGE_DEPTH - 1)];
+    }
+    for (int j = 0; j < WINDOW; j++) {
+        const EdgePair ce = col_edge[(w.col_lo + j) & (EDGE_BANKS - 1)];
+        const EdgePair re = row_edge[(w.row_lo + j) & (EDGE_BANKS - 1)];
+        ow[j] = w.col_lo + j <= w.col_hi ? overlap_between(ce.lo, ce.hi, w.xl, w.xh) : 0.0f;
+        oh[j] = w.row_lo + j <= w.row_hi ? overlap_between(re.lo, re.hi, w.yl, w.yh) : 0.0f;
+    }
+}
+
 // Two slots for one producer. A macro TILE is a wide footprint clipped to one 4 x 4 block of the bank grid,
 // columns clip_col..clip_col+3, rows clip_row..clip_row+3; a tile pair is two vertically adjacent tiles of
 // one footprint (#48, HANDOFF_48_macro_tiles_20261022.md). `end`: the reader is done with this producer. Meow.
@@ -399,23 +423,7 @@ produce_cells:
         float ow[WINDOW], oh[WINDOW];
 #pragma HLS ARRAY_PARTITION variable=ow complete
 #pragma HLS ARRAY_PARTITION variable=oh complete
-        //     The edges: bank m holds the window column (row) that is m mod 4; the address wraps by mask, since
-        //     a column past the grid is read but never used (it is beyond col_hi). Meow.
-        EdgePair col_edge[EDGE_BANKS], row_edge[EDGE_BANKS];
-#pragma HLS ARRAY_PARTITION variable=col_edge complete
-#pragma HLS ARRAY_PARTITION variable=row_edge complete
-        for (int m = 0; m < EDGE_BANKS; m++) {
-            const int col = w.col_lo + ((m - w.col_lo) & (EDGE_BANKS - 1));
-            const int row = w.row_lo + ((m - w.row_lo) & (EDGE_BANKS - 1));
-            col_edge[m] = col_edges_BRAM[m][(col / EDGE_BANKS) & (EDGE_DEPTH - 1)];
-            row_edge[m] = row_edges_BRAM[m][(row / EDGE_BANKS) & (EDGE_DEPTH - 1)];
-        }
-        for (int j = 0; j < WINDOW; j++) {
-            const EdgePair ce = col_edge[(w.col_lo + j) & (EDGE_BANKS - 1)];
-            const EdgePair re = row_edge[(w.row_lo + j) & (EDGE_BANKS - 1)];
-            ow[j] = w.col_lo + j <= w.col_hi ? overlap_between(ce.lo, ce.hi, w.xl, w.xh) : 0.0f;
-            oh[j] = w.row_lo + j <= w.row_hi ? overlap_between(re.lo, re.hi, w.yl, w.yh) : 0.0f;
-        }
+        window_overlaps(w, col_edges_BRAM, row_edges_BRAM, ow, oh);
         //     The weight folds into the 4 row factors once: ow * (oh * weight), 4 + 16 multiplies, not 32
         //     (sw_flat for_each_overlap<WEIGHT_ON_ROWS>, Mark 2026-11-13). Meow.
         PreparedCell cell;
@@ -634,7 +642,8 @@ reduce:
     return excess_sum;
 }
 
-static void bin_density_CU(
+// The deposit on the caller's banks, so the combined kernel can share them with the force gather. Meow.
+static void bin_density(
         const pinrec::SlotBeat*        pos_x_DDR,        // [num_slot_beats] slot-major, lower-left x, die frame
         const pinrec::SlotBeat*        pos_y_DDR,        // [num_slot_beats] same for y
         const densrec::FootprintBeat*  footprint_idx_DDR, // [num_slot_beats] per slot: table index, or NO_DEPOSIT
@@ -656,12 +665,8 @@ static void bin_density_CU(
         float                          rho_unit,         // 2^-F: bin areas per fixed unit
         uint32_t                       overflow_cap,     // to_fixed(bin_w * bin_h * td * fixed_scale): XPlace's uniform cap
         pinrec::SlotBeat*              rho_DDR,          // [bins*bins/16] out: bin density, in bin areas
-        uint64_t&                      overflow_excess) { // out: fixed base + cells excess, before the fillers
-    // ram_t2p: URAM is natively true dual port, so load_base and drain take two words per bank per cycle
-    // (a whole beat); drain_banks uses one port to read and the other to write. Meow.
-    ONCHIP_ARRAY rho_word rho_URAM[NUM_BANKS][BANK_WORDS];
-#pragma HLS ARRAY_PARTITION variable=rho_URAM complete dim=1
-#pragma HLS BIND_STORAGE variable=rho_URAM type=ram_t2p impl=uram latency=3   // registered read: forwarding covers it
+        uint64_t&                      overflow_excess,  // out: fixed base + cells excess, before the fillers
+        rho_word                       rho_URAM[NUM_BANKS][BANK_WORDS]) {
 
     const int grid_beats = grid_bins * grid_bins / pinrec::LANES;
     const int beats_per_col = grid_bins / pinrec::LANES;
@@ -716,6 +721,39 @@ drain:
         rho_DDR[beat] = out;
         if (++k == beats_per_col) { k = 0; col++; }
     }
+}
+
+static void bin_density_CU(
+        const pinrec::SlotBeat*        pos_x_DDR,        // [num_slot_beats] slot-major, lower-left x, die frame
+        const pinrec::SlotBeat*        pos_y_DDR,        // [num_slot_beats] same for y
+        const densrec::FootprintBeat*  footprint_idx_DDR, // [num_slot_beats] per slot: table index, or NO_DEPOSIT
+                                                         // (nothing to deposit, or a slow slot)
+        int                            num_slot_beats,   // the whole slot range: every chunk, then the fillers
+        int                            num_cell_beats,   // beats before the filler tail: first_filler_slot / 16
+        const densrec::SlowSlot*       slow_slots_DDR,   // [num_slow] slots too wide for the window, ascending
+        int                            num_slow_cells,   // slow slots before the filler tail
+        int                            num_slow,
+        const densrec::Footprint*      footprints_DDR,   // [num_footprints] the distinct footprints, weight unscaled
+        int                            num_footprints,   // <= FOOTPRINT_TABLE_MAX
+        const densrec::FixedBeat*      fixed_base_DDR,   // [bins*bins/16] fixed overlap, capped, in fixed units
+        int                            grid_bins,        // bins per row, <= GRID_MAX, a multiple of 16
+        float                          bin_w,            // bin size, die frame
+        float                          bin_h,
+        float                          inv_bin_w,        // 1.0f / bin_w, as the host's float divide gives it: the bin index
+        float                          inv_bin_h,
+        float                          fixed_scale,      // 2^F / bin_area[0]: die-frame area -> fixed units
+        float                          rho_unit,         // 2^-F: bin areas per fixed unit
+        uint32_t                       overflow_cap,     // to_fixed(bin_w * bin_h * td * fixed_scale): XPlace's uniform cap
+        pinrec::SlotBeat*              rho_DDR,          // [bins*bins/16] out: bin density, in bin areas
+        uint64_t&                      overflow_excess) { // out: fixed base + cells excess, before the fillers
+    // ram_t2p: URAM is natively true dual port, so load_base and drain take two words per bank per cycle
+    // (a whole beat); drain_banks uses one port to read and the other to write. Meow.
+    ONCHIP_ARRAY rho_word rho_URAM[NUM_BANKS][BANK_WORDS];
+#pragma HLS ARRAY_PARTITION variable=rho_URAM complete dim=1
+#pragma HLS BIND_STORAGE variable=rho_URAM type=ram_t2p impl=uram latency=3   // registered read: forwarding covers it
+    bin_density(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_slot_beats, num_cell_beats, slow_slots_DDR, num_slow_cells,
+                num_slow, footprints_DDR, num_footprints, fixed_base_DDR, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
+                fixed_scale, rho_unit, overflow_cap, rho_DDR, overflow_excess, rho_URAM);
 }
 
 } // namespace plalgo

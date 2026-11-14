@@ -1,11 +1,17 @@
-// bin_density_CU_top.cpp -- standalone kernel top for bin_density_CU's C-synthesis check (#48). One
-// m_axi bundle per sequential DDR stream; scalars and the overflow excess on control. Meow.
+// bin_density_CU_top.cpp -- standalone kernel top for the density CU (#48): the deposit (bin_density_CU) and,
+// on the same 64 URAM banks, one axis of the force gather (density_force_CU), selected by `mode`. On the device
+// the two run in turn each iteration on one set of banks; this kernel is how they are routed together, alone.
+// Scalars and the overflow excess on control. Meow.
 
-#include "modules/bin_density_CU.hpp"
+#include "modules/density_force_CU.hpp"
 
 using namespace plalgo;
 
+constexpr int MODE_DEPOSIT = 0;   // rho and the overflow excess from the positions
+constexpr int MODE_GATHER  = 1;   // one axis's forces from that axis's field
+
 extern "C" void bin_density_CU_top(
+        int                            mode,
         const pinrec::SlotBeat*        pos_x,
         const pinrec::SlotBeat*        pos_y,
         const densrec::FootprintBeat*  footprint_idx,
@@ -26,21 +32,45 @@ extern "C" void bin_density_CU_top(
         float                          rho_unit,
         unsigned int                   overflow_cap,
         pinrec::SlotBeat*              rho,
-        unsigned long long*            overflow_excess) {
-// Three ports, one per stream deal_beats reads at a beat per cycle; every other argument rides on one of them,
-// since it is read or written in a phase of its own: footprints in deal_table (before deal_beats, same process),
-// fixed_base in load_base, slow_slots in deposit_slow, rho in the final drain (#48: was 7 ports). Meow.
+        unsigned long long*            overflow_excess,
+        const pinrec::SlotBeat*        field,             // gather: this axis's E, col-major
+        float                          lambda,
+        int                            num_chunks,
+        const pinrec::ChunkDesc*       chunks,
+        int                            filler_beat_offset,
+        int                            num_filler_beats,
+        pinrec::SlotBeat*              force,             // gather out: one beat per owned / filler beat
+        int                            num_force_beats) {
+// Three read ports, one per stream a walk reads at a beat per cycle (the deposit's deal_beats, the gather's
+// gather_prepare); every other input rides on one of them, read in a phase of its own (#48: was 7 ports). The
+// forces get the fourth: they are written while the walk reads. Meow.
 #pragma HLS INTERFACE m_axi port=pos_x         bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=fixed_base    bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=rho           bundle=gmem0 offset=slave
+#pragma HLS INTERFACE m_axi port=field         bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=pos_y         bundle=gmem1 offset=slave
 #pragma HLS INTERFACE m_axi port=slow_slots    bundle=gmem1 offset=slave
 #pragma HLS INTERFACE m_axi port=footprint_idx bundle=gmem2 offset=slave
 #pragma HLS INTERFACE m_axi port=footprints    bundle=gmem2 offset=slave
+#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem2 offset=slave
+#pragma HLS INTERFACE m_axi port=force         bundle=gmem3 offset=slave
 #pragma HLS INTERFACE s_axilite port=overflow_excess
 
-    uint64_t excess = 0;
-    bin_density_CU(pos_x, pos_y, footprint_idx, num_slot_beats, num_cell_beats, slow_slots, num_slow_cells, num_slow,
-                   footprints, num_footprints, fixed_base, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, fixed_scale, rho_unit, overflow_cap, rho, excess);
-    *overflow_excess = excess;
+    // The banks both modes share. ram_t2p: two words per bank per cycle for the loads and the drain, read and
+    // write for drain_banks, two reads for gather_columns. Static: one set of URAMs for both branches. Meow.
+    static rho_word rho_URAM[NUM_BANKS][BANK_WORDS];
+#pragma HLS ARRAY_PARTITION variable=rho_URAM complete dim=1
+#pragma HLS BIND_STORAGE variable=rho_URAM type=ram_t2p impl=uram latency=3
+
+    if (mode == MODE_DEPOSIT) {
+        uint64_t excess = 0;
+        bin_density(pos_x, pos_y, footprint_idx, num_slot_beats, num_cell_beats, slow_slots, num_slow_cells, num_slow,
+                    footprints, num_footprints, fixed_base, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, fixed_scale,
+                    rho_unit, overflow_cap, rho, excess, rho_URAM);
+        *overflow_excess = excess;
+    } else {
+        density_force_DDR(pos_x, pos_y, footprint_idx, slow_slots, num_slow, footprints, num_footprints, field, grid_bins,
+                          bin_w, bin_h, inv_bin_w, inv_bin_h, lambda, num_chunks, chunks, filler_beat_offset, num_filler_beats,
+                          rho_URAM, force, num_force_beats);
+    }
 }

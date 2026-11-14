@@ -181,11 +181,11 @@ A was built first because it is one constant and halves the dominant structure; 
 
 ## Step 4: the force gather folded in (started 2026-11-14)
 
-### (1) What 4 deposit lanes cost against 8 (bank-fifo-model, private FIFOs `{64,4,4,1}` vs `{64,8,8,1}`, FIFO depth 32, whole run every 4th iteration)
+### (1) What 4 deposit lanes cost against 8 (bank-fifo-model, private FIFOs `{64,4,4,1}` vs `{64,8,8,1}`, FIFO depth 32, whole run every 4th iteration; `.claude/2_ARTIFACTS/48_routed/bank_model_lanes_*_20261114.txt`)
 | design | slots per iteration | 4 lanes: slots/cycle, cycles | 8 lanes: slots/cycle, cycles | 4 lanes cost per iteration |
 |---|---|---|---|---|
 | adaptec1 (grid 512) | 388,896 | 3.70, 105 K | 5.86, 66 K | +39 K cycles, **+0.16 ms** at 250 MHz |
-| bigblue4 (grid 1024) | 5,502,432 | 3.96, 1.39 M | 6.22, 0.88 M | +0.51 M cycles, **+2.0 ms** (10-22 model, rerun pending) |
+| bigblue4 (grid 1024) | 5,502,432 | 4.23, 1.30 M | 7.48, 0.74 M | +0.57 M cycles, **+2.3 ms** at 250 MHz |
 
 The deposit runs once per iteration (cells and fillers), so this is per iteration. (The model's "fast cells (CU, 64 banks x
 8 producers)" line prints config index `{64,8,1,1}`, a stale label; the table above is slots / speedup.) Meow.
@@ -195,7 +195,7 @@ left sits beside the URAM columns and scales with the lanes: bank FIFOs 4 x 64 -
 per-bank pick 4:1 -> 8:1 (18 K -> ~25 K), 32 -> 64 units (23.5 K -> 47 K), 4 -> 8 trunks of ~285 bits along each column. That
 is ~+60 K LUT, most of it in the band next to the two URAM columns, where bd_tiles' level-7 windows were (then the FIFOs were
 62-69 % of those windows' cells). bd_units2 is at level 4 with 4 lanes; doubling the column-side logic is a guess of 5-6.
-DSP +128 (units) + 88 (producers). Recommendation: stay at 4 lanes unless the deposit's +2 ms on bigblue4 becomes the
+DSP +128 (units) + 88 (producers). Recommendation: stay at 4 lanes unless the deposit's +2.3 ms on bigblue4 becomes the
 iteration's bottleneck; if it is tried, build it alone first.
 
 ### (2) The gather, kept inside a bank column (design, before building)
@@ -235,6 +235,29 @@ today's 2 lanes**; bigblue4 1.59 M cycles per axis (6.3 ms at 250 MHz) vs 2.75 M
 Today's 2-lane gather alone was 118 DSP / 172 K LUT (C-synth). The column-local chains cost +64 DSP over the same
 4 lanes done with one 8:1 select into a 16-deep chain per lane (~130 DSP, but 4 x 576 bits from the columns into each lane):
 the deposit's trade again, locality over DSP. Meow.
+
+
+### (3) Built (2026-11-14, local; route waiting on build02)
+`pl/src/modules/density_force_CU.hpp` rewritten as above (`slow_feeder`, `gather_prepare`, `gather_columns`, `gather_finish`,
+`tile_sum`; `window_sum` kept as the reference); the deposit's overlap code is now `window_overlaps`, shared; `bin_density` and
+`density_force` take the caller's banks. **Combined kernel:** `bin_density_CU_top` gets `mode` (0 deposit, 1 gather one axis),
+one static `rho_URAM` for both, the gather's inputs on the deposit's three read ports and the forces on a fourth (`gmem3`).
+Gates: `make -C pl test` PASS; `check-bin-density` 44/44; `check-density-force` **44/44** (its E and slow-drop mutants caught);
+`check-separable-force` PASS; code negative control (the two ports' lanes swapped) FAILs adaptec1, 348,530 of 370,971 forces.
+**RTL co-sim** (`pl/synth/density_force_CU/cosim/gather_cosim.tcl`, grid 64: 32 walked beats of 36 (borrowed beats skipped),
+45 conflicting quads and 83 clean, 4 slow slots incl. two in one lane on consecutive quads, random mixed-sign field): **0 of 512
+forces differ, PASS** (so no multiply-add fused into one rounding). C-synth (co-sim project), every loop II = 1:
+
+| part | DSP | LUT | FF |
+|---|---|---|---|
+| gather_columns | 128 | 44,916 | 22,380 |
+| gather_prepare | 72 | 37,939 | 51,661 |
+| gather_finish | 20 | 4,646 | 8,189 |
+| slow_forces (tiles) | 45 | 21,214 | 13,464 |
+| **gather, total** | **269** | **147,870** | 121,134 |
+
+C-synth LUT ran ~2x routed on the deposit (517 K vs 275 K). The estimate missed slow_forces (45 DSP: its own overlaps and chain)
+and prepare (72 vs ~60). Next: route the combined kernel alone at 250 MHz (`send.sh bd_gather`) once build02 answers. Meow.
 
 ## Questions for Mark
 - (none open; the product order was answered 2026-11-13)
