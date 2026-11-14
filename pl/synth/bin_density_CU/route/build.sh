@@ -12,6 +12,9 @@ hls_freq=${3:-300000000}
 cd $dir || exit 1
 export HOME=$dir
 export PLATFORM_REPO_PATHS=/opt/xilinx/platforms
+# /etc/profile.d/vivado.sh's value: a non-login ssh shell does not read it, and bd_units' link died on
+# "no license for Synthesis" (2026-11-13). Meow.
+export XILINXD_LICENSE_FILE=${XILINXD_LICENSE_FILE:-2100@hacc-lic-01.inf.ethz.ch}
 source /tools/Xilinx/Vitis/2022.2/settings64.sh
 [ -f /opt/xilinx/xrt/setup.sh ] && source /opt/xilinx/xrt/setup.sh
 syn=$dir/pl/synth/bin_density_CU
