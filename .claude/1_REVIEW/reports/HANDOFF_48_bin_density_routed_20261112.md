@@ -120,6 +120,7 @@ Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (r
 | bd_tiles | daddc3e | macro tiles, no deposit_slow | −1.005 | 48,229 | 61,054 | 7 / 7 | 250,382 | 168,597 | 428 | 128 | 98 |
 | **bd_p4** | 94143f0 | 4 producers (gates 44/44; co-sim depth 6 PASS, depth 1 FAILs) | **−0.519** | **13,891** | 19,097 | **6 / 6** (35-447 still) | **147,089** | 117,087 | 228 | 128 | 66 |
 | **bd_units2** | 4588cce (+ e660025 license) | bank-column units, 4 lanes x 8 (co-sim depth 6 PASS, depth 1 FAILs) | **+0.121** | **0** | **0** | **level 4** (router: global 8x8, long 16x16; no 35-448/581/447) | **113,438** | 135,716 | 244 | 128 | 66 |
+| bd_gather | ac96348 | + 4-lane bank-column gather, mode arg, one rho_URAM (gates 44/44, gather co-sim PASS) | −0.172 | 6,576 | 12,585 | **6 / 6** (35-447 back) | 186,813 | 218,200 | 501 | 128 | 134 |
 | bd_units | 4588cce | same; link died: no Synthesis license (non-login shell lacked XILINXD_LICENSE_FILE) | | | | | | | | | |
 
 **bd_units2 by structure** (LUT / FF / DSP, `hier_groups.py`): producers 20,889 / 21,104 / 88; bank-column units 23,541 / 16,539 / 128; cell chain FIFOs 6,667 / 18,941 / 0; bank FIFOs 13,701 / 1,536 / 0; drain_banks 18,361 / 40,629 / 0; reader 6,269 / 8,443 / 6; slot/edge/table FIFOs 2,062 / 4,224 / 0; m_axi + control 5,990 / 7,874 / 0; CU other 15,762 / 15,192 / 22. Worst path: `load_base` address register -> rho_URAM (+0.121 ns), not the deposit.
@@ -258,6 +259,31 @@ forces differ, PASS** (so no multiply-add fused into one rounding). C-synth (co-
 
 C-synth LUT ran ~2x routed on the deposit (517 K vs 275 K). The estimate missed slow_forces (45 DSP: its own overlaps and chain)
 and prepare (72 vs ~60). Next: route the combined kernel alone at 250 MHz (`send.sh bd_gather`) once build02 answers. Meow.
+
+
+### (4) bd_gather routed (2026-11-15): congestion 6, WNS −0.172 ns, 6,576 failing -- the gather's column process
+Combined kernel alone at 250 MHz, ac96348: LUT 187 K (deposit 107 K + gather 58 K + slow tiles 8.6 K + rest), DSP 501
+(deposit 233, gather region 220, slow tiles 37), BRAM 134 tiles, URAM 128 (shared, as planned). Router 35-447 is back.
+By hierarchy: `gather_columns` 28.6 K LUT / 128 DSP, `gather_prepare` 23.8 K / 72, `gather_finish` 4.0 K / 20, slow tiles
+8.6 K / 37; the deposit's rows are bd_units2's to within 1 %.
+**Where:** every level-5/6 router window names `gather_columns`' pipeline first (45-73 % of the window's cells; then
+`gather_prepare` 7-18 %, `drain_banks` 16-17 %). The two level-6 windows (North, global and long) are X17-49 x Y39-230:
+the full height of the URAM columns. Worst path: the deposit's `load_base` pipeline enable -> rho_URAM (an enable fanned
+out to every bank; it was the worst path, +0.121, in bd_units2 too).
+**Why (reading, not measured):** the reads stay in a bank column, but `gather_columns` is ONE pipeline (the URAM must have
+one owner in a dataflow region), so each lane's request (corner, masks, oh: ~4 x 156 bits) fans out from one register
+to all 8 column chains and 64 port pickers, and 4 x 8 x 32 bits of column sums come back -- with no register on the
+way. A bank column's 8 banks are not one place: they are 16 URAMs somewhere along two die-height columns. The deposit
+crossed the same distance through a chain of FIFO hops (one register per unit); the gather crosses it in one wire.
+**Options:**
+- **A. Per-column processes with their own banks:** split rho_URAM into 8 arrays (one per bank column), so 8 gather
+  units (and the deposit's drain) can each own theirs, chained like the deposit's units (registered hops). Needs a small
+  HLS feasibility test first (a dataflow process per sub-array of one partitioned array, or 8 separate arrays threaded
+  through load_base / overflow / drain / load_field / slow tiles). The structural fix; the most work.
+- **B. Pblocks:** pin each bank column's 16 URAMs and its logic into one region. No code change; a new floorplan
+  constraint in the link (the deck's risk); may not suffice while one pipeline spans 8 regions.
+- **C. Accept ~240 MHz for this kernel** (WNS −0.172 ns ≈ 4.17 ns): the cheapest; congestion 6 still risks the full design.
+Meow.
 
 ## Questions for Mark
 - (none open; the product order was answered 2026-11-13)
