@@ -23,11 +23,40 @@ proc bank_instance {b} {
     if {$b < 10} { return rho_URAM_[expr {27 + $b}]_U }
     return p_ZZ18bin_density_CU_topE8rho_URAM_${b}_U
 }
+# A nested Pblock must lie inside the dynamic region's Pblock (HDPR-23), and a whole clock region does not (the
+# static shell owns some of its sites). So each child is the parent's own ranges cut to the clock region's box, per
+# site type: a range "TYPE_XaYb:TYPE_XcYd" and the region's TYPE sites' bounding box, intersected. Meow.
+proc site_xy {site} {
+    regexp {^(.*)_X(\d+)Y(\d+)$} $site -> type x y
+    return [list $type $x $y]
+}
+proc region_ranges {parent region} {
+    array set lo_x {}; array set hi_x {}; array set lo_y {}; array set hi_y {}
+    foreach site [get_sites -of_objects [get_clock_regions $region]] {
+        lassign [site_xy $site] type x y
+        if {![info exists lo_x($type)]} { set lo_x($type) $x; set hi_x($type) $x; set lo_y($type) $y; set hi_y($type) $y; continue }
+        if {$x < $lo_x($type)} { set lo_x($type) $x }
+        if {$x > $hi_x($type)} { set hi_x($type) $x }
+        if {$y < $lo_y($type)} { set lo_y($type) $y }
+        if {$y > $hi_y($type)} { set hi_y($type) $y }
+    }
+    set ranges {}
+    foreach range [get_property GRID_RANGES $parent] {
+        if {![regexp {^(.*)_X(\d+)Y(\d+):(.*)_X(\d+)Y(\d+)$} $range -> type x0 y0 type1 x1 y1]} continue
+        if {![info exists lo_x($type)]} continue
+        set ax [expr {max($x0, $lo_x($type))}]; set bx [expr {min($x1, $hi_x($type))}]
+        set ay [expr {max($y0, $lo_y($type))}]; set by [expr {min($y1, $hi_y($type))}]
+        if {$ax <= $bx && $ay <= $by} { lappend ranges ${type}_X${ax}Y${ay}:${type}_X${bx}Y${by} }
+    }
+    return $ranges
+}
 set parent [get_pblocks -quiet pblock_dynamic_region]
 foreach {region bank_cols} $groups {
     set pb [create_pblock pblock_bank_cols_$region]
-    resize_pblock $pb -add CLOCKREGION_${region}:CLOCKREGION_${region}
-    if {$parent ne ""} { set_property PARENT $parent $pb }
+    set ranges [region_ranges $parent $region]
+    resize_pblock $pb -add $ranges
+    set_property PARENT $parent $pb
+    puts "pblocks.tcl: $pb: [llength $ranges] site ranges from the dynamic region inside clock region $region"
     set urams 0
     set units 0
     foreach u $bank_cols {
