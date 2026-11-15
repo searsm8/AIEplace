@@ -21,6 +21,8 @@ syn=$dir/pl/synth/bin_density_CU
 # skipTimingCheck: report the routed WNS as it is, rather than let v++ rescale the kernel clock. Meow.
 link_opts="--vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$syn/no_bufg.tcl"
 link_opts="$link_opts --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1"
+# PBLOCKS=1: bank columns held to clock regions before placement (pblocks.tcl). Meow.
+[ "${PBLOCKS:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$syn/pblocks.tcl"
 hw=build/hw_bin_density
 make -C pl xclbin TARGET=hw SAVE_TEMPS=1 KERNEL=bin_density_CU_top \
      KERNEL_SRC=synth/bin_density_CU/bin_density_CU_top.cpp HW_DIR=$hw \

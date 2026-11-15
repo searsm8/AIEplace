@@ -1,0 +1,46 @@
+# pblocks.tcl -- pre-place_design hook (build.sh, PBLOCKS=1): one Pblock per clock region holding whole bank
+# columns of the density kernel, so a bank column's 8 banks (16 URAMs) and its 4 deposit units sit together
+# instead of scattered along the die-height URAM columns (bd_gather, 2026-11-15: bank column 3's banks landed at
+# Y16, Y24-29 and Y65-67). Regions: a compact 2 x 3 block of clock regions; X1Y2 and X1Y3 also hold URAM column 0,
+# so they take two bank columns each (36 and 48 URAM sites). Gather and drain logic is left to the placer: it
+# follows the banks. Whole instances are added (their contents follow), and collections are never turned into
+# Tcl lists (Vivado truncates those at 500). Meow.
+set kernel top_i/ulp/bin_density_CU_top_1/inst
+set groups {
+    X1Y3 {0 1}
+    X1Y2 {2 3}
+    X3Y2 {4}
+    X3Y3 {5}
+    X3Y1 {6}
+    X1Y1 {7}
+}
+# The HLS instance of bank b (bd_gather, ac96348): banks 0..9 keep the plain name, numbered oddly (0 -> rho_URAM_U,
+# 1..9 -> rho_URAM_28_U..rho_URAM_36_U), banks 10..63 the static's mangled one. Read off the order of the banks'
+# ports on the bin_density module in the HLS Verilog; an inference, which only placement depends on (a wrong bank in a
+# Pblock is slower, never wrong). The count check below stops the build if a rebuild renames them. Meow.
+proc bank_instance {b} {
+    if {$b == 0} { return rho_URAM_U }
+    if {$b < 10} { return rho_URAM_[expr {27 + $b}]_U }
+    return p_ZZ18bin_density_CU_topE8rho_URAM_${b}_U
+}
+set parent [get_pblocks -quiet pblock_dynamic_region]
+foreach {region bank_cols} $groups {
+    set pb [create_pblock pblock_bank_cols_$region]
+    resize_pblock $pb -add CLOCKREGION_${region}:CLOCKREGION_${region}
+    if {$parent ne ""} { set_property PARENT $parent $pb }
+    set urams 0
+    set units 0
+    foreach u $bank_cols {
+        for {set r 0} {$r < 8} {incr r} {
+            set b [expr {8 * $u + $r}]
+            set uram [get_cells -quiet $kernel/[bank_instance $b]]
+            if {[llength $uram]} { add_cells_to_pblock $pb $uram; incr urams }
+        }
+        set unit_cells [get_cells -quiet -hierarchical -regexp -filter "!IS_PRIMITIVE" ".*/deposit_unit_(tail_)?${u}(_\[0-9\]+)?_U0"]
+        if {[llength $unit_cells]} { add_cells_to_pblock $pb $unit_cells; incr units [llength $unit_cells] }
+    }
+    puts "pblocks.tcl: $pb (bank columns $bank_cols): $urams banks, $units unit instances"
+    if {$urams != 8 * [llength $bank_cols] || $units != 4 * [llength $bank_cols]} {
+        error "pblocks.tcl: $pb found $urams banks and $units units, want [expr {8 * [llength $bank_cols]}] and [expr {4 * [llength $bank_cols]}]: the HLS names moved"
+    }
+}
