@@ -1,10 +1,12 @@
 # pblocks.tcl -- pre-place_design hook (build.sh, PBLOCKS=1): one Pblock per clock region holding whole bank
-# columns of the density kernel, so a bank column's 8 banks (16 URAMs) and its 4 deposit units sit together
+# columns of the density kernel, so a bank column's 8 banks (16 URAMs) sit together
 # instead of scattered along the die-height URAM columns (bd_gather, 2026-11-15: bank column 3's banks landed at
 # Y16, Y24-29 and Y65-67). Regions: a compact 2 x 3 block of clock regions; X1Y2 and X1Y3 also hold URAM column 0,
-# so they take two bank columns each (36 and 48 URAM sites). Gather and drain logic is left to the placer: it
-# follows the banks. Whole instances are added (their contents follow), and collections are never turned into
-# Tcl lists (Vivado truncates those at 500). Meow.
+# so they take two bank columns each (36 and 48 URAM sites). Only the URAMs: the logic is left to the placer, which
+# pulls it after its banks. Adding the deposit units too failed placement (bd_gather_pb2: opt_design merged their
+# FIFOs' shift registers into carry chains that straddle a Pblock edge, Place 30-305 x 100, "failed to commit all
+# instances"). Whole instances are added, and collections are never turned into Tcl lists (Vivado truncates those
+# at 500). Meow.
 set kernel top_i/ulp/bin_density_CU_top_1/inst
 set groups {
     X1Y3 {0 1}
@@ -58,18 +60,15 @@ foreach {region bank_cols} $groups {
     set_property PARENT $parent $pb
     puts "pblocks.tcl: $pb: [llength $ranges] site ranges from the dynamic region inside clock region $region"
     set urams 0
-    set units 0
     foreach u $bank_cols {
         for {set r 0} {$r < 8} {incr r} {
             set b [expr {8 * $u + $r}]
             set uram [get_cells -quiet $kernel/[bank_instance $b]]
             if {[llength $uram]} { add_cells_to_pblock $pb $uram; incr urams }
         }
-        set unit_cells [get_cells -quiet -hierarchical -regexp -filter "!IS_PRIMITIVE" ".*/deposit_unit_(tail_)?${u}(_\[0-9\]+)?_U0"]
-        if {[llength $unit_cells]} { add_cells_to_pblock $pb $unit_cells; incr units [llength $unit_cells] }
     }
-    puts "pblocks.tcl: $pb (bank columns $bank_cols): $urams banks, $units unit instances"
-    if {$urams != 8 * [llength $bank_cols] || $units != 4 * [llength $bank_cols]} {
-        error "pblocks.tcl: $pb found $urams banks and $units units, want [expr {8 * [llength $bank_cols]}] and [expr {4 * [llength $bank_cols]}]: the HLS names moved"
+    puts "pblocks.tcl: $pb (bank columns $bank_cols): $urams banks"
+    if {$urams != 8 * [llength $bank_cols]} {
+        error "pblocks.tcl: $pb found $urams banks, want [expr {8 * [llength $bank_cols]}]: the HLS names moved"
     }
 }
