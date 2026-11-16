@@ -121,6 +121,9 @@ Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (r
 | **bd_p4** | 94143f0 | 4 producers (gates 44/44; co-sim depth 6 PASS, depth 1 FAILs) | **−0.519** | **13,891** | 19,097 | **6 / 6** (35-447 still) | **147,089** | 117,087 | 228 | 128 | 66 |
 | **bd_units2** | 4588cce (+ e660025 license) | bank-column units, 4 lanes x 8 (co-sim depth 6 PASS, depth 1 FAILs) | **+0.121** | **0** | **0** | **level 4** (router: global 8x8, long 16x16; no 35-448/581/447) | **113,438** | 135,716 | 244 | 128 | 66 |
 | bd_gather | ac96348 | + 4-lane bank-column gather, mode arg, one rho_URAM (gates 44/44, gather co-sim PASS) | −0.172 | 6,576 | 12,585 | **6 / 6** (35-447 back) | 186,813 | 218,200 | 501 | 128 | 134 |
+| bd_gather_pb | d7c3a63 | + Pblocks, whole clock regions | | | | | | | | | | (impl ERROR: HDPR-23, a nested Pblock must lie inside the dynamic region)
+| bd_gather_pb2 | d333528 | + Pblocks cut to the dynamic region, URAMs and deposit units | | | | | | | | | | (place ERROR: units' FIFO carry chains straddle the Pblock edge, Place 30-305 x 100)
+| **bd_gather_pb3** | 61f53ff (design ac96348) | + Pblocks, URAMs only (bank column -> clock region) | **−0.011** | **71** | 2,689 | **5 / 5** (no 35-447) | 186,712 | 218,332 | 501 | 128 | 134 |
 | bd_units | 4588cce | same; link died: no Synthesis license (non-login shell lacked XILINXD_LICENSE_FILE) | | | | | | | | | |
 
 **bd_units2 by structure** (LUT / FF / DSP, `hier_groups.py`): producers 20,889 / 21,104 / 88; bank-column units 23,541 / 16,539 / 128; cell chain FIFOs 6,667 / 18,941 / 0; bank FIFOs 13,701 / 1,536 / 0; drain_banks 18,361 / 40,629 / 0; reader 6,269 / 8,443 / 6; slot/edge/table FIFOs 2,062 / 4,224 / 0; m_axi + control 5,990 / 7,874 / 0; CU other 15,762 / 15,192 / 22. Worst path: `load_base` address register -> rho_URAM (+0.121 ns), not the deposit.
@@ -284,6 +287,21 @@ crossed the same distance through a chain of FIFO hops (one register per unit); 
   constraint in the link (the deck's risk); may not suffice while one pipeline spans 8 regions.
 - **C. Accept ~240 MHz for this kernel** (WNS −0.172 ns ≈ 4.17 ns): the cheapest; congestion 6 still risks the full design.
 Meow.
+
+
+### (5) Option B, Pblocks (Mark 2026-11-15): congestion 5, 71 failing at −0.011 ns
+\`pl/synth/bin_density_CU/pblocks.tcl\` (\`PBLOCKS=1 send.sh\`): one Pblock per clock region, X1Y3 {bank columns 0,1}, X1Y2 {2,3},
+X3Y2 {4}, X3Y3 {5}, X3Y1 {6}, X1Y1 {7}, each the dynamic region's own ranges cut to that clock region (HDPR-23), holding only
+the bank column's 16 URAMs. Why: unconstrained, Vivado scattered the banks of every bank column over ~70 URAM site rows in
+columns X1/X2 (uram_geo.tcl dump of bd_gather), because in the netlist every bank hangs off the same shared logic
+(drain_banks, gather_columns, load_base / drain / overflow, the 4-user address selects): wirelength cannot tell which bank
+goes with which. Bank instance names (HLS): bank 0 \`rho_URAM_U\`, 1..9 \`rho_URAM_28_U\`..\`_36_U\`, 10..63
+\`p_ZZ18bin_density_CU_topE8rho_URAM_<b>_U\`, inferred from the bin_density module's port order; the script stops the build
+if a Pblock misses a bank. **bd_gather_pb3:** WNS −0.172 -> **−0.011 ns**, failing 6,576 -> **71**, congestion 6 -> **5** (router
+windows <= 32x32, no 35-447). All 71 failing endpoints are inside \`gather_prepare\`'s walk, from one register (the beat index
+delayed 20 cycles in an SRL, \`beat59_reg..._srl20\`) to the row-edge and float-unit inputs, 5 levels, 86 % route delay. The
+flow runs phys_opt only before routing: next \`bd_gather_pb4\` = the same with post-route phys_opt (\`POST_PHYS_OPT=1\`). If that
+does not close it, the code fix is in gather_prepare (register the beat index per lane instead of one 20-deep SRL). Meow.
 
 ## Questions for Mark
 - (none open; the product order was answered 2026-11-13)
