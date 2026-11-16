@@ -124,6 +124,7 @@ Congestion = Route 35-448 global / 35-581 timing; all four also logged 35-447 (r
 | bd_gather_pb | d7c3a63 | + Pblocks, whole clock regions | | | | | | | | | | (impl ERROR: HDPR-23, a nested Pblock must lie inside the dynamic region)
 | bd_gather_pb2 | d333528 | + Pblocks cut to the dynamic region, URAMs and deposit units | | | | | | | | | | (place ERROR: units' FIFO carry chains straddle the Pblock edge, Place 30-305 x 100)
 | **bd_gather_pb3** | 61f53ff (design ac96348) | + Pblocks, URAMs only (bank column -> clock region) | **−0.011** | **71** | 2,689 | **5 / 5** (no 35-447) | 186,712 | 218,332 | 501 | 128 | 134 |
+| **bd_gather_pb4** | bea464e (design ac96348) | + post-route phys_opt (AggressiveExplore) | **0.000** | **0** | 2,658 | **5 / 5** (no 35-447) | 186,712 | 218,332 | 501 | 128 | 134 |
 | bd_units | 4588cce | same; link died: no Synthesis license (non-login shell lacked XILINXD_LICENSE_FILE) | | | | | | | | | |
 
 **bd_units2 by structure** (LUT / FF / DSP, `hier_groups.py`): producers 20,889 / 21,104 / 88; bank-column units 23,541 / 16,539 / 128; cell chain FIFOs 6,667 / 18,941 / 0; bank FIFOs 13,701 / 1,536 / 0; drain_banks 18,361 / 40,629 / 0; reader 6,269 / 8,443 / 6; slot/edge/table FIFOs 2,062 / 4,224 / 0; m_axi + control 5,990 / 7,874 / 0; CU other 15,762 / 15,192 / 22. Worst path: `load_base` address register -> rho_URAM (+0.121 ns), not the deposit.
@@ -302,6 +303,18 @@ windows <= 32x32, no 35-447). All 71 failing endpoints are inside \`gather_prepa
 delayed 20 cycles in an SRL, \`beat59_reg..._srl20\`) to the row-edge and float-unit inputs, 5 levels, 86 % route delay. The
 flow runs phys_opt only before routing: next \`bd_gather_pb4\` = the same with post-route phys_opt (\`POST_PHYS_OPT=1\`). If that
 does not close it, the code fix is in gather_prepare (register the beat index per lane instead of one 20-deep SRL). Meow.
+
+
+### (6) bd_gather_pb4: the combined kernel routes alone at 250 MHz -- WNS 0.000, 0 failing, congestion 5 (2026-11-17)
+Same placement constraints as pb3 plus post-route \`phys_opt_design -directive AggressiveExplore\` (\`POST_PHYS_OPT=1\`). Vivado's
+own summary and our analyze.tcl on \`top_wrapper_postroute_physopt.dcp\` agree: **WNS 0.000 ns, TNS 0, WHS +0.006, 0 failing**
+(2,658 endpoints under 0.1 ns), router congestion level 5 (32x32), no 35-447. **186.7 K LUT, 218 K FF, 501 DSP, 134 BRAM tiles,
+128 URAM** for deposit + gather together, against the deposit-only baseline's 275 K LUT / 687 DSP (bd_base). By structure
+(LUT / DSP): deposit producers 20.9 K / 88, units 24.2 K / 128, cell chains 6.7 K, bank FIFOs 13.8 K, drain_banks 18.9 K;
+gather_columns 28.5 K / 128, gather_prepare 23.9 K / 72, gather_finish 4.0 K / 20, slow tiles 8.7 K / 37.
+**Margin is zero.** The worst path is still gather_prepare's 20-deep beat-index shift register fanning out; registering the
+beat index per lane is the code fix if margin is needed when the rest of the design joins. Note build.sh before 9467abf
+analyzed \`*_routed.dcp\`, i.e. before post-route phys_opt; pb4 was re-analyzed by hand (worst_physopt.txt on build02). Meow.
 
 ## Questions for Mark
 - (none open; the product order was answered 2026-11-13)
