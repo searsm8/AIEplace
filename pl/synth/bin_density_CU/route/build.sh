@@ -32,7 +32,7 @@ make -C pl xclbin TARGET=hw SAVE_TEMPS=1 KERNEL=bin_density_CU_top \
      KERNEL_FREQ_HZ=$freq HLS_FREQ_HZ=$hls_freq "LINK_OPTS_hw=$link_opts" > build.log 2>&1
 echo $? > build.done
 impl=$dir/pl/$hw/_x/link/vivado/vpl/prj/prj.runs/impl_1
-dcp=$(ls $impl/*_routed.dcp 2>/dev/null | head -1)
+dcp=$(ls $impl/*_postroute_physopt.dcp $impl/*_routed.dcp 2>/dev/null | head -1)   # after post-route phys_opt, if it ran. Meow.
 [ -f "$dcp" ] || { echo nodcp > analysis.done; exit 1; }
 vivado -mode batch -nojournal -log analysis.vlog -source $syn/route/analyze.tcl \
        -tclargs $dcp $dir/near.csv 0.1 $dir/worst.txt bin_density_CU_top_1 > /dev/null 2>&1
