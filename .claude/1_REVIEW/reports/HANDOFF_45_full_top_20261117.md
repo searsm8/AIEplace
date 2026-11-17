@@ -142,7 +142,13 @@ on the kernel `top_1`.
   [G] 123,136 forces per iteration, 0 differ). A stray all-44-design run (Makefile `DESIGNS` default) also passed
   adaptec1, adaptec2, adaptec3 before it was stopped. `device_loop` field on, R24n36, mgc_fft_a, 12 iterations incl.
   initialization: PASS. Full gate suite running.
-- build02 unreachable (ssh banner timeout) since 00:00; asked for the tunnel. Local C-synth (R24n36, 2.5 ns) running:
+- 03:40 gate suite, all PASS (logs /tmp/tf/gates, WSL): pl test; check-top-full 5/5 + 3 mutants (R24n36) and
+  check-top-full-float 5/5 + 3 mutants; check-top / check-top-fixed (field off) 5/5; **check-device-loop BACKEND=model
+  WA_ARITH=fixed FIELD=on, 32 iterations incl. initialization: 5/5 bit-exact (fft_a, pci_bridge32_b, adaptec1, bigblue3,
+  bigblue4), trace text identical + full device state; mutants no_restore, stale_momentum, skip_swap,
+  lambda_after_schedule caught**; float field on (fft_a, bigblue3) PASS; float field off PASS; check-placer 2/2
+  bit-identical to sw_only (the placer refactors are extract-only); check-density-force 44/44; check-bin-density 44/44.
+- build02 unreachable (ssh banner timeout) 00:00 .. ~04:00; asked for the tunnel. Local C-synth (R24n36, 2.5 ns) running:
   only small-table loops miss II = 1 (read_segments, gather_table: struct reads on narrow gmem0; slow_tiles as before).
 
 ## Open questions for Mark
