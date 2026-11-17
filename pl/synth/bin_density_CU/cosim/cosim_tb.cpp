@@ -40,7 +40,7 @@ extern "C" void bin_density_CU_top(const pinrec::SlotBeat*, const pinrec::SlotBe
 
 constexpr int BEATS_MAX = 400, TABLE_DEPTH = 16, GRID_BEATS_MAX = densrec::GRID_MAX * densrec::GRID_MAX / pinrec::LANES;
 constexpr float BIN_W = 4.0f, BIN_H = 4.0f, TD = 0.8f;
-constexpr int TAIL_CELLS[PRODUCERS] = {300, 40, 150, 0, 220, 90, 0, 3};
+constexpr int TAIL_CELLS[8] = {300, 40, 150, 0, 220, 90, 0, 3};   // the first PRODUCERS of them
 constexpr uint32_t FILLER = 3, MACRO = 4;
 
 struct Cell { float x, y; uint32_t footprint; };
@@ -73,7 +73,7 @@ static int check_grid(int grid, std::mt19937& rng) {
 
     std::vector<std::vector<Cell>> cells(PRODUCERS), fillers(PRODUCERS);
     auto gap = [](int p, int j) { return p > 0 && j % (p + 1) == 1; };
-    for (int p = 0; p < 6; p++) {
+    for (int p = 0; p < std::min(6, PRODUCERS); p++) {
         int j = 0;
         for (int i = 0; i < 64; i++, j++) cells[p].push_back(Cell{100.3f, 60.7f, gap(p, j) ? densrec::NO_DEPOSIT : (uint32_t)(i % 3)});
         for (int k = 2; k <= 8; k++)
@@ -122,7 +122,7 @@ static int check_grid(int grid, std::mt19937& rng) {
             if (ow <= 0.0f) continue;
             for (int row = w.row_lo; row <= w.row_hi; row++) {
                 const float oh = overlap_y(w, row, BIN_H);
-                if (oh > 0.0f) golden[(size_t)col * grid + row] += densrec::to_fixed(ow * oh * fp.weight);
+                if (oh > 0.0f) golden[(size_t)col * grid + row] += densrec::to_fixed(ow * (oh * fp.weight));   // the CU's order (#48). Meow.
             }
         }
     }

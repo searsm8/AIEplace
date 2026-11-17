@@ -40,8 +40,11 @@ inline int bin_index(const Placer& placer, float edge, float bin, float inv_bin)
 }
 
 // Grid::computeNodeOverlaps' loop: visit(bin, area) in its order (column, then row). The deposit
-// and the force gather both walk it, so the gather sums in the order the bins were filled. Meow.
-template <typename Visit>
+// and the force gather both walk it, so the gather sums in the order the bins were filled.
+// WEIGHT_ON_ROWS: area = overlap_w * (overlap_h * weight), bin_density_CU's order (#48, Mark 2026-11-13: the
+// weight folds into the 4 row factors, 20 multiplies per cell instead of 32). Only deposit = "fixed" uses it;
+// the float paths keep sw_only's (overlap_w * overlap_h) * weight. Meow.
+template <bool WEIGHT_ON_ROWS = false, typename Visit>
 inline void for_each_overlap(const Placer& placer, const Footprint& fp, Visit&& visit)
 {
     const int bins = placer.bins;
@@ -57,7 +60,7 @@ inline void for_each_overlap(const Placer& placer, const Footprint& fp, Visit&& 
             float bin_yl = row * placer.bin_h;
             float overlap_h = std::min(fp.yh, bin_yl + placer.bin_h) - std::max(fp.yl, bin_yl);
             if (overlap_h <= 0.0f) continue;
-            float overlap_area = overlap_w * overlap_h * fp.weight;
+            float overlap_area = WEIGHT_ON_ROWS ? overlap_w * (overlap_h * fp.weight) : overlap_w * overlap_h * fp.weight;
             visit((size_t)col * bins + row, overlap_area);
         }
     }
@@ -123,13 +126,13 @@ void Placer::deposit_fixed_point(std::vector<std::vector<float>>& density)
         fp.weight *= fixed_scale;
         return fp;
     };
-    for (int i = 0; i < filler_start; i++) for_each_overlap(*this, scaled_footprint(deposit_slots[i]), deposit);
+    for (int i = 0; i < filler_start; i++) for_each_overlap<true>(*this, scaled_footprint(deposit_slots[i]), deposit);
     if (cfg.overflow_snapshot) {
         snapshot_excess = 0;
         for (uint64_t q : bin_fixed) snapshot_excess += q > fixed_overflow_cap ? q - fixed_overflow_cap : 0;
         snapshot_overflow = overflow_from_excess(snapshot_excess);
     }
-    for (size_t i = filler_start; i < deposit_slots.size(); i++) for_each_overlap(*this, scaled_footprint(deposit_slots[i]), deposit);
+    for (size_t i = filler_start; i < deposit_slots.size(); i++) for_each_overlap<true>(*this, scaled_footprint(deposit_slots[i]), deposit);
 
     // The device's word is URAM_WORD_WIDTH wide and would wrap silently; here a bin that does not fit is fatal. Meow.
     const uint64_t peak = *std::max_element(bin_fixed.begin(), bin_fixed.end());
