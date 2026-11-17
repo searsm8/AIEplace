@@ -1,0 +1,133 @@
+# HANDOFF #45 — the full top: three compute units in one kernel (2026-11-17)
+
+Running draft; becomes `REPORT_45_full_top_<date>.md` when the work closes. Branch `claude/top-full-65b8c1`
+(fast-forwarded to `pl_algo` c536949). Not pushed, not merged. Meow.
+
+Parents: [[REPORT_45_top_ports_timing_20261110.md]] (the partial top: 24 bundles, routed 0 failing),
+[[REPORT_45_cu_r24_20261112.md]] (R24n36 gradient CU), [[HANDOFF_48_bin_density_routed_20261112.md]] (deposit + gather,
+routed with Pblocks), [[REPORT_45_xrt_host_loop_20261110.md]] (device_loop).
+
+## Brief, in order
+1. Plan the top (this section 1): call sequence, bundles, scalars, resource sum, float vs R24n36.
+2. Model-level integration: `top.cpp` + `check-top` bit-exact with the field ON vs sw_flat's device-arithmetic golden on
+   mgc_fft_a, mgc_pci_bridge32_b, adaptec1, bigblue3, bigblue4, >= 30 iterations incl. initialization, mutants caught;
+   field-off gates still pass.
+3. Host loop: `device_loop` sends the fixed tables and scalars, drives deposit / overflow / gather, field on the host;
+   `check-device-loop BACKEND=model` bit-exact; struct arguments split into scalars; sw_emu if the server answers.
+4. C-synth the top; route at 250 MHz on build02 with the bank-column Pblocks and post-route phys_opt.
+5. If it does not close: which CU boundary or shared structure, and the cheapest remedies, one per build.
+
+## 1. The plan
+
+### 1.1 One iteration on the device
+sw_flat's iteration (`Placer::run`, field on): gradient, deposit + field solve, then `iteration_update` (record,
+schedule, stop test, borrowed merge, combine with the lambda the force was formed with, BB step), then the next step.
+The field solve is on the host until the AI Engine FFT lands, so an iteration is **two launches**:
+
+| launch | phases (top's `phase_mask`) | reads | writes | golden it replaces |
+|---|---|---|---|---|
+| A | STEP, HPWL x, HPWL y, DEPOSIT | cur state, records, tables, fixed base | next state (node, probe, WL gradient), rho, excess, HPWL totals, STEP norms | `take_step`, `compute_hpwl_partials`, `deposit_fixed_point` |
+| (host) | | rho (4 MB at grid 1024) | field x, y (8 MB) | `field_solve`; meanwhile record / schedule / stop test from HPWL + excess |
+| B | GATHER x, COMBINE x, GATHER y, COMBINE y | field, next probe, next gradient | force x / y, combined gradient, COMBINE norms | `separable_force` inside `combine_gradients(force_lambda)` |
+
+Order inside B follows Mark's 2026-11-06 decision (COMBINE one axis per call, so each axis's gather precedes it). GATHER
+uses `force_lambda` = density_weight **before** `update_schedule` moves it, which the host knows after launch A.
+Phase order is fixed (STEP < HPWL x < HPWL y < DEPOSIT < GATHER x < COMBINE x < GATHER y < COMBINE y); the mask picks
+which run, so the field-off loop keeps its one launch (STEP, HPWL, COMBINE, no density) and initialization can run
+GATHER alone (below).
+
+**Initialization** (golden `Placer::initialization`): I1 = HPWL x, y + DEPOSIT; host field; then lambda_0. The golden's
+`initialize_density_weight` sums |gx| + |gy| per slot (and |Fx| + |Fy| at lambda = 1), while COMBINE sums each axis
+separately, so COMBINE's norms cannot give lambda_0's bits. **Conservative choice (no golden change):** once, at
+initialization, the host reads back the merged WL gradient (a COMBINE with a zero force into a scratch buffer) and the
+lambda = 1 forces (GATHER x, y alone) and runs the golden's own sum. Then GATHER + COMBINE at lambda_0 is
+`estimate_initial_step`'s first `combine_gradients`. *Open question for Mark:* make lambda_0's L1s per-axis under
+`combine = "per_axis"` (a golden change), which would let the device's norms give lambda_0 and drop the one-time read-back.
+
+### 1.2 Ports: 24 bundles, none added
+The ports report ruled out cutting bundles (fewer, shared adapters raised congestion). The density CU's arrays ride
+bundles that are idle in its phases; one burst-critical stream per bundle per phase, as in `bin_density_CU_top`.
+
+| bundle | partial top | added for DEPOSIT / GATHER | width |
+|---|---|---|---|
+| gmem0 | chunks, owners | slow_slots, footprints (small tables, read once per region) | narrow |
+| gmem3 / gmem4 | force_x, records / force_y, records_b | force_x / force_y now **written** by GATHER x / y (slot-addressed, COMBINE's walk) | 512 |
+| gmem11 | next_node_x (W, STEP) | fixed_base (R, load), rho (W, drain), field x then y (R, load) | 512 |
+| gmem13 / gmem14 | next_probe_x / y | DEPOSIT's and GATHER's positions (same arguments, no alias) | 512 |
+| gmem18 | slot_words (STEP) | footprint_idx (R, the walk's third stream) | 512 |
+| gmem22 | norms, hpwl_totals | overflow_excess (uint64) | narrow |
+
+Traffic added per iteration, bigblue4 (5.50 M slots = 344 K beats x 64 B = 22 MB per slot array): DEPOSIT 3 x 22 MB
+(x, y, idx) + 4 MB base + 4 MB rho; GATHER per axis 3 x 22 MB + 4 MB field + ~20 MB forces; host link 4 MB down, 8 MB up.
+
+### 1.3 Scalar interface: no struct arguments
+sw_emu (2022.2) cannot pass a by-value struct (REPORT_45_xrt_host_loop), and the interface is changing anyway, so:
+- `step_scalars` -> `step_length, momentum_coeff, lambda_area_coef, precond_enabled, step_from_norms`; the unread
+  `combine_scalars` is dropped. top builds the `UpdateScalars` for `update_step_CU` itself.
+- `-DPL_WA_FIXED`: `wa_scalars` -> `lut_mult_lo, lut_shift, d_sat, d_shift, pos_frac`, likewise.
+- `first_phase, end_phase` -> `phase_mask`.
+- density: `grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, fixed_scale, rho_unit, overflow_cap, num_slot_beats,
+  num_cell_beats, num_slow_cells, num_slow, num_footprints, force_lambda`.
+All design-fixed except `force_lambda` (per launch B) and the existing per-iteration gamma / step scalars.
+
+### 1.4 Resource sum from the measured per-CU builds (routed, kernel cells)
+| CU (build) | LUT | FF | DSP | URAM | BRAM (RAMB36 eq.) | source |
+|---|---:|---:|---:|---:|---:|---|
+| hpwl_gradient_CU R24n36 (r24_C_250) | 140.7 K | 142.9 K | 288 | 256 | 198 (162 + 73/2) | REPORT_45_cu_r24 §4 |
+| update_step + update_combine (partial top w2 minus float V5b) | ~141 K | ~244 K | ~410 | 0 | ~315 | ports report w2 (281.8 K / 443.2 K / 490 tiles) − V5b; DSP from the partial top's Vivado split |
+| bin_density_CU + density_force_CU (bd_gather_pb4) | 186.7 K | 218.3 K | 501 | 128 | 134 | HANDOFF_48 §6 |
+| **sum** | **~468 K** | **~605 K** | **~1,200** | **384** | **~647** | |
+| VC1902 | 899,840 | 1,799,680 | 1,968 | 463 | 967 | |
+| **share** | **52 %** | **34 %** | **61 %** | **83 %** | **67 %** | |
+
+Reading: no resource is over, but **URAM at 83 % is the tightest**, and it interacts with the floorplan: the density
+Pblocks hold its 128 URAMs to six clock regions, while the gradient CU's 256 URAMs must fit around them. LUT at 52 % is
+well above anything routed so far (the partial top was 31 %, failing until w2); every CU alone sits at congestion 5 with
+~0 slack. Expect the full top to be congestion-limited, not area-limited.
+
+### 1.5 Float or R24n36
+**R24n36** for the routed top (`WA_FIXED=1`): 538 fewer DSP than float and the same 256 URAM; float would put DSP at
+~88 %. Float stays buildable (the default `make` and `check-top` / `check-device-loop` float targets keep building
+and passing). Whether the default build flips to R24n36 is Mark's call (open question); this branch does not flip it.
+
+## 2. Model-level integration (g++)
+**Code.**
+- `pl/src/top.cpp`: the four CUs, `phase_mask`, every scalar its own argument (1.3), 24 bundles (1.2). One static
+  `rho_URAM` (64 banks) shared by DEPOSIT and GATHER, as `bin_density_CU_top`.
+- `pl/src/modules/density_force_CU.hpp`: `density_force_slots` = the gather writing each force beat at its own slot
+  (COMBINE reads force_x / force_y with its other slot arrays). The walk's segments are read once before the region
+  (`chunks` may have one reader inside it); `GATHER_CHUNKS_MAX` = 32, hosts refuse more (bigblue4 has 3).
+- `pl/src/modules/bin_density_CU.hpp`: its `hls::stream` shim stands aside under `PL_TIER1_STUB` (the g++ hosts
+  include both). No datapath change in either density file.
+- `host/sw_flat/placer`: `field_solve(density, field) const` and `initialize_density_weight(forces)`, extract-only
+  refactors so a host can feed the device's rho and forces into the golden's own code.
+- `pl/Makefile`: the sw_emu struct-flattening `sed` is gone (no struct arguments left).
+
+**Gate: `make -C host/sw_flat check-top-full`** (R24n36; `check-top-full-float` the float CU): `top_check.sh` with
+`FIELD=on`. Per iteration, both launches and the host's field solve between them, from iteration 1, 30 launches:
+[S] STEP, [H] HPWL, **[R] rho every bin + the overflow excess**, **[F] the field solved from the device's rho equal to
+the placer's efield**, **[G] every movable slot's force, both axes**, [C] COMBINE gradients and norms. Host mutants
+(`TOP_MUTANT`): `stale_field` (last iteration's field left in the buffer), `lambda_after_schedule` (the gather's
+lambda taken after `update_schedule`), `swap_field_axes`.
+
+## 3. Host loop
+`host/sw_flat/device_loop.{hpp,cpp}`: field on = PHASES_A, host field solve (rho back, E down), schedule, PHASES_B;
+field off = the partial top's one launch, unchanged. R24n36 built as `device_loop_check_fixed` / `_fixed_xrt`
+(fixed tables and five scalars per launch from `wa_fixed_device.hpp`). Initialization with the field on: HPWL + DEPOSIT,
+field, lambda_0 by the one-time read-back (1.1), GATHER + COMBINE at lambda_0, the trial step (A, field, B), restore,
+step 1. Positions come back only when a best-solution snapshot can fire (overflow < 5 x threshold, a superset of
+`record_iteration_results`' conditions); the host deposit is gone with the field on. New mutant `lambda_after_schedule`.
+`make check-device-loop BACKEND=model WA_ARITH=fixed FIELD=on DESIGNS=...`.
+
+## Progress log
+- 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
+- 01:30: `top_check` field on, R24n36, mgc_fft_a: PASS 30 launches first try ([R] 65,536 bins, [F] 131,072 values,
+  [G] 123,136 forces per iteration, 0 differ). A stray all-44-design run (Makefile `DESIGNS` default) also passed
+  adaptec1, adaptec2, adaptec3 before it was stopped. `device_loop` field on, R24n36, mgc_fft_a, 12 iterations incl.
+  initialization: PASS. Full gate suite running.
+- build02 unreachable (ssh banner timeout) since 00:00; asked for the tunnel. Local C-synth (R24n36, 2.5 ns) running:
+  only small-table loops miss II = 1 (read_segments, gather_table: struct reads on narrow gmem0; slow_tiles as before).
+
+## Open questions for Mark
+1. lambda_0 per-axis under `combine = "per_axis"` (golden change) vs the one-time read-back this branch uses.
+2. Flip the default build to R24n36 (`WA_FIXED=1`)?

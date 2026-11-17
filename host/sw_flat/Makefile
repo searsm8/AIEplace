@@ -33,8 +33,11 @@
 #                         (test/record_stream_check.sh).
 #   make check-iteration-update  iteration_update_CU's two calls vs Placer::iteration_update, bit for bit, 3 iterations
 #                         on 5 designs, two chunked (test/iteration_update_check.sh).
-#   make check-top        pl/src/top.cpp (hpwl_gradient_CU + iteration_update_CU, no density path) vs sw_flat with
-#                         field = "off", bit for bit, 4 launches on 5 designs, two chunked (test/top_check.sh).
+#   make check-top        pl/src/top.cpp vs sw_flat with field = "off" (STEP, HPWL, COMBINE; no density path),
+#                         bit for bit, 4 launches on 5 designs, two chunked (test/top_check.sh).
+#   make check-top-full   the full top with the field ON (DEPOSIT, host field solve, GATHER), R24n36, bit for bit,
+#                         30 launches on 5 ISPD designs, plus host mutants (FIELD=on test/top_check.sh);
+#                         check-top-full-float the same with the float gradient CU.
 #   make check-update-traffic  the DDR reductions proposed for iteration_update_CU give the same bits,
 #                         44 designs, 30 iterations (test/update_traffic_check.sh).
 #   make hpwl-gradient-xrt  hpwl_gradient_CU through XRT (pl/'s `make xclbin`) vs the same CU in g++, bit for
@@ -77,7 +80,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-wa-fixed check-device-loop device check-iteration-update check-top check-top-full check-top-full-float check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
 check-wa-fixed: $(BUILD)/sw_flat_place
 	bash test/wa_fixed_check.sh
 
@@ -179,6 +182,14 @@ $(BUILD)/top_check: $(BUILD)/flat_database.o $(BUILD)/top_check.o $(PLACER_LIB) 
 check-top-fixed: $(BUILD)/top_check_fixed
 	WA_ARITH=fixed bash test/top_check.sh
 
+# The full top (#45): DEPOSIT, the host's field solve, GATHER, with the field on, 30 launches + host mutants.
+# check-top-full is the R24n36 build (the routed one), check-top-full-float the float gradient CU. Meow.
+# TOP_DESIGNS="suite/name ..." picks the designs (default: the five in top_check.sh). Meow.
+check-top-full: $(BUILD)/top_check_fixed
+	WA_ARITH=fixed FIELD=on bash test/top_check.sh $(TOP_DESIGNS)
+check-top-full-float: $(BUILD)/top_check
+	FIELD=on bash test/top_check.sh $(TOP_DESIGNS)
+
 $(BUILD)/top_check_fixed.o: test/top_check.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
@@ -204,21 +215,13 @@ $(BUILD)/hpwl_gradient_xrt.o: CPPFLAGS += -I$(XILINX_XRT)/include -Ipacker
 $(BUILD)/hpwl_gradient_xrt: $(BUILD)/flat_database.o $(BUILD)/hpwl_gradient_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
 
-# top_check's checks with each launch on the card (-DTOP_XRT). XCLBIN=<top.xclbin> make top-xrt. Meow.
-top-xrt: $(BUILD)/top_xrt
-	XCLBIN=$(XCLBIN) bash test/top_check.sh
-
-$(BUILD)/top_xrt.o: test/top_check.cpp
-	@mkdir -p $(BUILD)
-	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DTOP_XRT $(CXXFLAGS) -c $< -o $@
-$(BUILD)/top_xrt: $(BUILD)/flat_database.o $(BUILD)/top_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
-	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
-
 # The device loop: device_loop.cpp compiled twice, without XRT (top() in g++ only) and with it. Meow.
 BACKEND ?= xrt
 DEVICE_XRT_LIBS = -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
-check-device-loop: $(BUILD)/device_loop_check$(if $(filter xrt,$(BACKEND)),_xrt)
-	BACKEND=$(BACKEND) TARGET=$(TARGET) bash test/device_loop_check.sh $(DESIGNS)
+# WA_ARITH=fixed: the R24n36 builds (_fixed); FIELD=on: the full top (the field solve on the host between launches). Meow.
+DEVICE_SUFFIX = $(if $(filter fixed,$(WA_ARITH)),_fixed)$(if $(filter xrt,$(BACKEND)),_xrt)
+check-device-loop: $(BUILD)/device_loop_check$(DEVICE_SUFFIX)
+	BACKEND=$(BACKEND) TARGET=$(TARGET) WA_ARITH=$(WA_ARITH) FIELD=$(FIELD) bash test/device_loop_check.sh $(DESIGNS)
 
 device: $(BUILD)/sw_flat_device $(BUILD)/sw_flat_device_xrt
 
@@ -233,6 +236,20 @@ $(BUILD)/device_loop_check_xrt: $(BUILD)/flat_database.o $(BUILD)/device_loop_ch
 $(BUILD)/sw_flat_device: $(BUILD)/flat_database.o $(BUILD)/device_main.o $(BUILD)/device_loop.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 $(BUILD)/sw_flat_device_xrt: $(BUILD)/flat_database.o $(BUILD)/device_main.o $(BUILD)/device_loop_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+# The same four objects with the R24n36 gradient CU (FIXED_FLAGS). Meow.
+$(BUILD)/device_loop_fixed.o: device_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/device_loop_fixed_xrt.o: device_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DDEVICE_LOOP_XRT $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/device_loop_check_fixed.o: test/device_loop_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/device_loop_check_fixed: $(BUILD)/flat_database.o $(BUILD)/device_loop_check_fixed.o $(BUILD)/device_loop_fixed.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/device_loop_check_fixed_xrt: $(BUILD)/flat_database.o $(BUILD)/device_loop_check_fixed.o $(BUILD)/device_loop_fixed_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
 
 check-placer: $(BUILD)/sw_flat_place

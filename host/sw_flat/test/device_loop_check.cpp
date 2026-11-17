@@ -1,11 +1,13 @@
-// device_loop_check -- the device-resident loop (device_loop.cpp) vs sw_flat's Placer, field = "off", BIT FOR BIT,
-// from the initial placement through `iterations` iterations, initialization included.
+// device_loop_check -- the device-resident loop (device_loop.cpp) vs sw_flat's Placer, BIT FOR BIT, from the initial
+// placement through `iterations` iterations, initialization included: with the field on (the full top: DEPOSIT, the
+// host's field solve, GATHER; the config carries the density CU's arithmetic) or field = "off" (the partial top).
 //
 //   device_loop_check <config.toml> <work_dir> [iterations=12] [top.xclbin]
 //
 // Without an xclbin, top() runs as its g++ model in this process; with one, through XRT (the card, or the
-// emulator under XCL_EMULATION_MODE). DEVICE_LOOP_MUTANT=no_restore|stale_momentum|skip_swap plants a host-side
-// mistake that this check must fail on. Verdicts:
+// emulator under XCL_EMULATION_MODE). DEVICE_LOOP_MUTANT=no_restore|stale_momentum|skip_swap|lambda_after_schedule
+// plants a host-side mistake that this check must fail on. Built with -DPL_WA_FIXED (device_loop_check_fixed) it
+// drives the R24n36 gradient CU against wa_arith = "fixed". Verdicts:
 //   [T] trace     <work_dir>/{cpu,device}/schedule_trace.csv equal as text: every iteration's HPWL, overflow,
 //                 both norms, step length, momentum, lambda, precond norms and kappa
 //   [D] device    after the last iteration: [current] and [next] node, probe and combined gradient of every
@@ -64,6 +66,7 @@ sw_flat::device::Mutant mutant_from_env()
     if (!std::strcmp(name, "no_restore")) return sw_flat::device::Mutant::NO_RESTORE;
     if (!std::strcmp(name, "stale_momentum")) return sw_flat::device::Mutant::STALE_MOMENTUM;
     if (!std::strcmp(name, "skip_swap")) return sw_flat::device::Mutant::SKIP_SWAP;
+    if (!std::strcmp(name, "lambda_after_schedule")) return sw_flat::device::Mutant::LAMBDA_AFTER_SCHEDULE;
     fprintf(stderr, "device_loop_check: unknown DEVICE_LOOP_MUTANT %s\n", name);
     exit(2);
 }
@@ -80,7 +83,7 @@ int main(int argc, char** argv)
 
     auto configure = [&](const char* side) {
         sw_flat::PlacerConfig cfg = sw_flat::read_placer_config(argv[1]);
-        cfg.output_dir = (work / side).string();
+        cfg.output_dir = (work / side).string();   // and the fixed model's headroom CSV
         cfg.dump_schedule_trace = true;
         fs::create_directories(cfg.output_dir);
         fs::remove(fs::path(cfg.output_dir) / "schedule_trace.csv");
@@ -164,23 +167,41 @@ int main(int argc, char** argv)
         ok &= same;
     }
 
-    // [info], not a verdict: where the host's time goes, per launch of the steady loop (iteration >= 2). Meow.
-    std::vector<double> columns[7];
+    // [info], not a verdict: where the host's time goes, per iteration of the steady loop (iteration >= 2; with the
+    // field on an iteration is two launches, summed). Meow.
+    constexpr int COLUMNS = 8;
+    std::vector<double> columns[COLUMNS];
+    double row[COLUMNS] = {};
+    int row_iteration = -1;
+    auto flush = [&]() {
+        if (row_iteration < 2) return;
+        row[COLUMNS - 1] = 0;
+        for (int c = 0; c < COLUMNS - 1; c++) row[COLUMNS - 1] += row[c];
+        for (int c = 0; c < COLUMNS; c++) columns[c].push_back(row[c]);
+    };
     for (const sw_flat::device::LaunchTimes& t : loop.times()) {
-        if (t.iteration < 2) continue;
-        const double row[7] = {t.bind_us, t.run_us, t.scalars_us, t.positions_us, t.overflow_us, t.schedule_us,
-                               t.bind_us + t.run_us + t.scalars_us + t.positions_us + t.overflow_us + t.schedule_us};
-        for (int c = 0; c < 7; c++) columns[c].push_back(row[c]);
+        if (t.iteration != row_iteration) { flush(); std::fill(row, row + COLUMNS, 0.0); row_iteration = t.iteration; }
+        const double values[COLUMNS - 1] = {t.bind_us, t.run_us, t.scalars_us, t.positions_us, t.overflow_us, t.field_us, t.schedule_us};
+        for (int c = 0; c < COLUMNS - 1; c++) row[c] += values[c];
     }
+    flush();
     if (!columns[0].empty()) {
-        static const char* NAMES[7] = {"bind", "run", "scalars", "positions*", "overflow*", "schedule", "total"};
-        printf("[info] median us per iteration over %zu launches (* = temporary, until bin_density_CU):", columns[0].size());
-        for (int c = 0; c < 7; c++) {
+        static const char* NAMES[COLUMNS] = {"bind", "run", "scalars", "positions", "overflow", "field", "schedule", "total"};
+        printf("[info] median us per iteration over %zu iterations:", columns[0].size());
+        for (int c = 0; c < COLUMNS; c++) {
             std::nth_element(columns[c].begin(), columns[c].begin() + columns[c].size() / 2, columns[c].end());
             printf(" %s %.1f", NAMES[c], columns[c][columns[c].size() / 2]);
         }
         printf("\n");
     }
-    printf(ok ? "PASS: device loop bit-exact vs sw_flat (field off), %d iterations\n" : "FAIL: device loop vs sw_flat (field off)\n", iterations);
+#ifdef PL_WA_FIXED
+    // The model's 36-bit slot words: none saturated, and none could in any add order, on either side. Meow.
+    const bool unsaturated = golden.wa_saturated_words == 0 && golden.wa_at_risk_words == 0;
+    printf("%s [W] slot words saturated %ld, at risk %ld (need 0, 0)\n", unsaturated ? "ok  " : "FAIL", golden.wa_saturated_words,
+           golden.wa_at_risk_words);
+    ok &= unsaturated;
+#endif
+    const char* field = host.cfg.field_off ? "field off" : "field on";
+    printf(ok ? "PASS: device loop bit-exact vs sw_flat (%s), %d iterations\n" : "FAIL: device loop vs sw_flat (%s)\n", field, iterations);
     return ok ? 0 : 1;
 }

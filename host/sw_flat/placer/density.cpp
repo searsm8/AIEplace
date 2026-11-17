@@ -192,7 +192,10 @@ void Placer::deposit_float(std::vector<std::vector<float>>& density)
 }
 
 // compute_a_uv_DCT + compute_eField_DCT on the bin density map. Meow.
-void Placer::field_solve(std::vector<std::vector<float>>& density)
+void Placer::field_solve(std::vector<std::vector<float>>& density) { field_solve(density, efield); }
+
+// The same into field, so a device host can solve from the device's rho without touching the golden's efield. Meow.
+void Placer::field_solve(std::vector<std::vector<float>>& density, std::vector<Gradient>& field) const
 {
     const int num_rows = bins, num_cols = bins;
 
@@ -236,7 +239,7 @@ void Placer::field_solve(std::vector<std::vector<float>>& density)
     Ex = AIEplace::transpose(Ex); Ey = AIEplace::transpose(Ey);
     #pragma omp parallel for schedule(static)
     for (int col = 0; col < bins; col++)
-        for (int row = 0; row < bins; row++) efield[(size_t)col * bins + row] = Gradient(Ex[col][row], Ey[col][row]);
+        for (int row = 0; row < bins; row++) field[(size_t)col * bins + row] = Gradient(Ex[col][row], Ey[col][row]);
 }
 
 // computeElectrostaticForce: sum over the footprint's bins of lambda * overlap * E. sw_only keeps the
