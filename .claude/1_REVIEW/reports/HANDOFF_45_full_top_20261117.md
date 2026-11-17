@@ -119,6 +119,23 @@ step 1. Positions come back only when a best-solution snapshot can fire (overflo
 `record_iteration_results`' conditions); the host deposit is gone with the field on. New mutant `lambda_after_schedule`.
 `make check-device-loop BACKEND=model WA_ARITH=fixed FIELD=on DESIGNS=...`.
 
+## 4. C-synthesis and the routed link
+**C-synth, R24n36, 2.5 ns (local WSL, a00cb53, 62 min; `pl/synth/top/synth_check.tcl` with `WA_FIXED=1`):** estimate
+**3.004 ns** (the gradient CU's own figure, as alone), 24 m_axi bundles. Totals: BRAM18 700, DSP **1,054**, FF 895 K,
+LUT **972 K (108 %)**, URAM 256. The LUT figure is C-synth's, which ran ~2x the routed value on every CU measured
+(density 517 K -> 258 K, partial top 595 K -> 282 K), consistent with the ~468 K routed estimate in 1.4; the URAM count
+undercounts the gradient CU's slot arrays (HLS 64 for Vivado's 256, as in the partial top), so ~384 is expected after
+Vivado. II: every datapath loop II = 1; only table loads miss it (`deal_table`, `gather_table`, `load_table`,
+`read_segments`, `segment_source_loop` x 4: narrow struct reads once per region or per segment, tens to hundreds of
+cycles) and `slow_tiles` (as alone).
+
+**Pblocks for the top:** `pl/synth/top/pblocks.tcl`, the density kernel's regions and URAM-only rule, with the top's
+bank instance names (bank 0 `rho_URAM_U`, 1..9 `rho_URAM_39_U`..`_47_U`, 10..63 `p_ZZ3topE8rho_URAM_<b>_U`, from top.v);
+it stops the build if a region finds the wrong count. **Link flow:** `pl/synth/top/route/send.sh <run>` (from the
+worktree root, `GIT_DIR` set) -> `build.sh` on build02: `make -C pl xclbin KERNEL=top WA_FIXED=1 TARGET=hw`, HLS 400 MHz,
+link 250 MHz, `no_bufg.tcl`, no frequency scaling; `PBLOCKS=1`, `POST_PHYS_OPT=1`; then bin_density_CU's `analyze.tcl`
+on the kernel `top_1`.
+
 ## Progress log
 - 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
 - 01:30: `top_check` field on, R24n36, mgc_fft_a: PASS 30 launches first try ([R] 65,536 bins, [F] 131,072 values,
