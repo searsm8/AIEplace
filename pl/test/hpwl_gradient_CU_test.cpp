@@ -27,10 +27,19 @@
 // `hpwl_gradient_CU_test --netlist FILE [CAPACITY]` runs [1]+[4] on a real design (FILE from
 // `make -C host/sw_flat netlists`); CAPACITY defaults to the on-chip SLOT_CAPACITY. Meow.
 
+//
+// Built with -DPL_WA_FIXED (hpwl_gradient_CU_fixed_test) the R24 CU runs, fed the host's fixed tables
+// (wa_fixed_device.hpp): [1]/[2] hold it to the same double goldens and tolerances, and [4]'s golden is the
+// model's HPWL (positions floored to Q.P node and offset apart, spans summed). Its bit-for-bit gate against the
+// R24 model is host/sw_flat's check-record-stream-fixed; this one covers the synthetic corner cases. Meow.
+
 #include "tier1_stub.hpp"                  // PL_TIER1_STUB + hls::stream stand-in, BEFORE the module
 #include "wa_gradient_golden.hpp"
 #include "modules/hpwl_gradient_CU.hpp"
 #include "borrowed_fusion.hpp"
+#ifdef PL_WA_FIXED
+#include "wa_fixed_device.hpp"
+#endif
 #ifdef PL_HPWL_COUNTERS
 #include "hpwl_counters_check.hpp"
 #endif
@@ -46,7 +55,15 @@ struct DeviceAxis {
 
 static DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axis, const std::vector<float>& node_pos,
                            const golden::Lut& lut) {
+#ifdef PL_WA_FIXED
+    packer::ChunkedDevice dev = packer::chunked_device_arrays(ch, axis, node_pos);
+    const pinrec::WaFixedScalars wa_scalars = sw_flat::wa_fixed_scalars(golden::GAMMA, golden::PLACE_STEP_NORM, (int)golden::EXTENT,
+                                                                        (int)golden::EXTENT, lut.size);
+    const std::vector<int32_t> offset_table = sw_flat::wa_fixed_device_tables(ch, axis, node_pos, wa_scalars.pos_frac, dev);
+    const std::vector<int32_t> exp_lut = sw_flat::wa_fixed_exp_lut(lut.size, golden::PLACE_STEP_NORM);
+#else
     const packer::ChunkedDevice dev = packer::chunked_device_arrays(ch, axis, node_pos);
+#endif
     const auto parcels = sw_flat::borrowed_parcels(ch);
     std::vector<float> pos_slots = dev.slot_images;
     for (int j = 0; j < ch.num_chunks; j++) sw_flat::fused_send(ch, j, parcels[j], pos_slots);   // iteration_update_CU's STEP, before
@@ -67,6 +84,10 @@ static DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axi
     counters::Summary summary;
     if (dev.desc.size() * 15 + 3 < (size_t)MAX_COUNTER_ENTRIES && counters::check_counter_log(counter_log.data(), dev.desc, false, summary))
         exit(1);
+#elif defined(PL_WA_FIXED)
+    hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(),
+                     dev.macro_beats.data(), dev.macro_offsets.data(), offset_table.data(), (int)offset_table.size(),
+                     exp_lut.data(), (int)exp_lut.size(), grad.data(), dev.offset_bits, wa_scalars, out.hpwl_total_fixed);
 #else
     hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(), dev.macro_beats.data(), dev.macro_offsets.data(),
                      dev.offset_table.data(), (int)dev.offset_table.size(), lut.table.data(), lut.size,
@@ -88,6 +109,38 @@ static DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axi
     }
     return out;
 }
+
+#ifdef PL_WA_FIXED
+// The R24 model's HPWL (wa_fixed.cpp stream_hpwl_fixed_point) over golden::hpwl_total_fixed's nets: each pin
+// floor(node 2^P) + floor(offset 2^P), each net's span shifted to 2^-HPWL_FRAC_BITS units. A pin is at most two
+// Q.P units below its exact position, so a span is within two units of its exact value. Meow.
+static int64_t fixed_hpwl_golden(const packer::Netlist& nl, int axis, const std::vector<float>& node_pos, const std::vector<int>& large_nets,
+                                 int pos_frac, double& exact, long& num_nets) {
+    std::vector<char> keep(nl.nets.size(), 0);
+    for (size_t n = 0; n < nl.nets.size(); n++) keep[n] = packer::in_scope(nl.nets[n]);
+    for (int n : large_nets) keep[n] = 1;
+    int64_t total = 0;
+    exact = 0;
+    num_nets = 0;
+    for (size_t n = 0; n < nl.nets.size(); n++) {
+        if (!keep[n]) continue;
+        int64_t hi = INT64_MIN, lo = INT64_MAX;
+        double hi_exact = -INFINITY, lo_exact = INFINITY;   // node + offset in double: golden::span rounds it to float. Meow.
+        for (const packer::Pin& pin : nl.nets[n]) {
+            const float offset = nl.offset_value[axis][pin.offset_key[axis]];
+            const int64_t q = sw_flat::wa_fixed_q(node_pos[pin.node], pos_frac) + sw_flat::wa_fixed_q(offset, pos_frac);
+            hi = std::max(hi, q);
+            lo = std::min(lo, q);
+            hi_exact = std::max(hi_exact, (double)node_pos[pin.node] + offset);
+            lo_exact = std::min(lo_exact, (double)node_pos[pin.node] + offset);
+        }
+        total += (hi - lo) << (pinrec::HPWL_FRAC_BITS - pos_frac);
+        exact += hi_exact - lo_exact;
+        num_nets++;
+    }
+    return total;
+}
+#endif
 
 static bool run_config(const char* label, const packer::Netlist& nl, long capacity, const std::vector<float> node_pos[2],
                        const golden::Lut& lut, bool check_lut_budget, packer::Chunked* keep = nullptr, int fm_passes = 1) {
@@ -118,9 +171,16 @@ static bool run_config(const char* label, const packer::Netlist& nl, long capaci
         }
         double hpwl_exact = 0;
         long hpwl_nets = 0;
+#ifdef PL_WA_FIXED
+        const int pos_frac = sw_flat::wa_fixed_pos_frac((int)golden::EXTENT, (int)golden::EXTENT);
+        const int64_t hpwl_want = fixed_hpwl_golden(nl, axis, node_pos[axis], large_nets, pos_frac, hpwl_exact, hpwl_nets);
+        const double hpwl_unit = std::ldexp(2.0, -pos_frac);
+#else
         const int64_t hpwl_want = golden::hpwl_total_fixed(nl, axis, node_pos[axis], large_nets, &hpwl_exact, &hpwl_nets);
+        const double hpwl_unit = std::ldexp(1.0, -pinrec::HPWL_FRAC_BITS);
+#endif
         const double hpwl_quant_err = std::fabs((double)hpwl_want / (1 << pinrec::HPWL_FRAC_BITS) - hpwl_exact);
-        const bool hpwl_ok = dev.hpwl_total_fixed == hpwl_want && hpwl_quant_err <= hpwl_nets * std::ldexp(1.0, -pinrec::HPWL_FRAC_BITS);
+        const bool hpwl_ok = dev.hpwl_total_fixed == hpwl_want && hpwl_quant_err <= hpwl_nets * hpwl_unit;
         printf("%s [4] [%s] axis %d HPWL total: device=%lld golden=%lld (%ld nets, quantization %.2e)\n", hpwl_ok ? "ok  " : "FAIL",
                label, axis, (long long)dev.hpwl_total_fixed, (long long)hpwl_want, hpwl_nets, hpwl_quant_err);
         ok &= hpwl_ok;

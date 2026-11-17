@@ -18,7 +18,7 @@ BUILD     = build
 # -MMD -MP: a header edit rebuilds exactly the harnesses that include it. Meow.
 DEPFLAGS  = -MMD -MP
 
-HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test bin_density_CU_test iteration_update_CU_test
+HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test
 BINS      = $(addprefix $(BUILD)/, $(HARNESSES))
 
 .PHONY: test clean
@@ -40,6 +40,13 @@ run-%: $(BUILD)/%
 $(BUILD)/hpwl_gradient_CU_counters_test: hpwl_gradient_CU_test.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -DPL_HPWL_COUNTERS -o $@ $<
+
+# hpwl_gradient_CU_test again on the R24 fixed-point CU (-DPL_WA_FIXED). ap_int.h is header-only, from Vitis
+# HLS's include directory; no Vitis tool runs. Meow.
+HLS_INC ?= /tools/Xilinx/Vitis_HLS/2022.2/include
+$(BUILD)/hpwl_gradient_CU_fixed_test: hpwl_gradient_CU_test.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -isystem $(HLS_INC) -Wno-unknown-pragmas -DPL_WA_FIXED -o $@ $<
 
 $(BUILD)/%: %.cpp
 	@mkdir -p $(BUILD)

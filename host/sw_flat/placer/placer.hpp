@@ -228,6 +228,7 @@ struct Placer {
     void stream_hpwl_fixed(bool at_probe, int64_t totals[2]) const;   // per axis, hpwl_to_fixed units
     // wa_fixed.cpp
     void compute_fixed_gradient(std::vector<Gradient>& out);           // wa_arith = "fixed": every chunk slot of out
+    long wa_saturated_words = 0, wa_at_risk_words = 0;                 // wa_widths node_bits: totals over the run (wa_fixed.cpp)
     void stream_hpwl_fixed_point(bool at_probe, int64_t totals[2]) const;
     void compare_fixed_gradient();                                     // wa_arith = "compare"
     // density.cpp

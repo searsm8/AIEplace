@@ -26,6 +26,14 @@ using namespace plalgo;
 
 enum TopPhase { PHASE_STEP = 0, PHASE_HPWL_X = 1, PHASE_HPWL_Y = 2, PHASE_COMBINE_X = 3, PHASE_COMBINE_Y = 4, NUM_PHASES = 5 };
 
+// -DPL_WA_FIXED builds hpwl_gradient_CU on R24 (#45): its offset and exp tables carry integers and its two
+// float scalars become pinrec::WaFixedScalars. Nothing else in the interface changes. Meow.
+#ifdef PL_WA_FIXED
+using wa_table_t = int32_t;
+#else
+using wa_table_t = float;
+#endif
+
 extern "C" void top(
         int first_phase, int end_phase, int num_chunks,
         const pinrec::ChunkDesc* chunks,          // [2 * num_chunks]: x, then y with its record and macro offsets
@@ -34,9 +42,14 @@ extern "C" void top(
         hls::burst_maxi<pinrec::RecordBeat> records_b,   // the host passes the records buffer here too
         const pinrec::MacroBeat* macro_beats,     // x then y
         const pinrec::SlotBeat* macro_offsets,    // x then y
-        const float* offset_table,                // x then y
+        const wa_table_t* offset_table,           // x then y
         int offset_table_size_x, int offset_table_size_y,
-        const float* exp_lut, int lut_size, int offset_bits, float inv_gamma, float inv_lut_step,
+        const wa_table_t* exp_lut, int lut_size, int offset_bits,
+#ifdef PL_WA_FIXED
+        pinrec::WaFixedScalars wa_scalars,
+#else
+        float inv_gamma, float inv_lut_step,
+#endif
         int64_t* hpwl_totals,                     // [2], per axis
         const pinrec::FusedOwnerDesc* owners, const uint64_t* fused_ops,
         int filler_beat_offset, int num_filler_beats, const uint16_t* movable,
@@ -96,7 +109,11 @@ phases:
             hpwl_gradient_CU(axis, chunks + axis * num_chunks, group_ends, num_chunks, records, records_b,
                              next_probe_x, next_probe_y, macro_beats, macro_offsets,
                              offset_table + axis * offset_table_size_x, axis ? offset_table_size_y : offset_table_size_x,
+#ifdef PL_WA_FIXED
+                             exp_lut, lut_size, next_grad_x, next_grad_y, offset_bits, wa_scalars, hpwl_fixed);
+#else
                              exp_lut, lut_size, next_grad_x, next_grad_y, offset_bits, inv_gamma, inv_lut_step, hpwl_fixed);
+#endif
             hpwl_totals[axis] = hpwl_fixed;
         } else if (phase == PHASE_STEP) {
             update_step_CU(num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats, movable,

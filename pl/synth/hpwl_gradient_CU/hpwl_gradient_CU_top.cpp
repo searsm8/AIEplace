@@ -3,9 +3,18 @@
 // pinned at 32 bits (wider, HLS loses their bursts). Scalars on control.
 // From vck5000/bring_up/hpwl_gradient_computer_v2/src/hpwl_gradient_computer_v2_top.cpp @ 41f2193. Meow.
 
+// -DPL_WA_FIXED: the R24 fixed-point CU (#45). Its offset and exp tables carry integers and the two float
+// scalars become WaFixedScalars' five, as separate control registers. Meow.
+
 #include "modules/hpwl_gradient_CU.hpp"
 
 using namespace plalgo;
+
+#ifdef PL_WA_FIXED
+using wa_table_t = int32_t;
+#else
+using wa_table_t = float;
+#endif
 
 extern "C" void hpwl_gradient_CU_top(
         const pinrec::ChunkDesc*        chunks,
@@ -16,14 +25,22 @@ extern "C" void hpwl_gradient_CU_top(
         const pinrec::SlotBeat*         pos,             // borrowed rows already sent by iteration_update_CU
         const pinrec::MacroBeat*        macro_beats,
         const pinrec::SlotBeat*         macro_offsets,
-        const float*                    offset_table,
+        const wa_table_t*               offset_table,
         int                             offset_table_size,
-        const float*                    exp_lut,
+        const wa_table_t*               exp_lut,
         int                             lut_size,
         pinrec::SlotBeat*               grad,
         int                             offset_bits,
+#ifdef PL_WA_FIXED
+        unsigned                        lut_mult_lo,
+        int                             lut_shift,
+        unsigned long long              d_sat,
+        int                             d_shift,
+        int                             pos_frac,
+#else
         float                           inv_gamma,
         float                           inv_lut_step,
+#endif
         int64_t*                        hpwl_total_fixed
 #ifdef PL_HPWL_COUNTERS
         , CounterEntry*                 counters
@@ -53,6 +70,10 @@ extern "C" void hpwl_gradient_CU_top(
     hpwl_gradient_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
                      offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed, marks);
     cycle_recorder(marks, counters);
+#elif defined(PL_WA_FIXED)
+    const pinrec::WaFixedScalars wa_scalars = {lut_mult_lo, lut_shift, d_sat, d_shift, pos_frac};
+    hpwl_gradient_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
+                     offset_bits, wa_scalars, *hpwl_total_fixed);
 #else
     hpwl_gradient_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table, offset_table_size, exp_lut, lut_size, grad,
                      offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed);

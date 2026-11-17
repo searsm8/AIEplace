@@ -10,18 +10,34 @@
 // same-slot updates too close, and co-sim must FAIL.
 // From vck5000/bring_up/hpwl_gradient_computer_v2/cosim/cosim_tb.cpp @ 41f2193 (#45). Meow.
 
+//
+// -DPL_WA_FIXED: the R24 CU, fed the host's fixed tables (wa_fixed_device.hpp). Besides the double golden's
+// tolerance it runs the CU's own C (hpwl_gradient_CU, compiled into this bench) on the same inputs and requires
+// the RTL's gradient words and HPWL to equal the C's bit for bit; the C is held to the R24 model by
+// host/sw_flat's check-record-stream-fixed. Meow.
+
 #include "wa_gradient_golden.hpp"
 #include "modules/hpwl_gradient_CU.hpp"
 #include "borrowed_fusion.hpp"
+#ifdef PL_WA_FIXED
+#include "wa_fixed_device.hpp"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
+#ifdef PL_WA_FIXED
+extern "C" void hpwl_gradient_CU_top(
+        const pinrec::ChunkDesc*, const int32_t*, int, hls::burst_maxi<pinrec::RecordBeat>, hls::burst_maxi<pinrec::RecordBeat>, const pinrec::SlotBeat*, const pinrec::MacroBeat*, const pinrec::SlotBeat*,
+        const int32_t*, int, const int32_t*, int,
+        pinrec::SlotBeat*, int, unsigned, int, unsigned long long, int, int, int64_t*);
+#else
 extern "C" void hpwl_gradient_CU_top(
         const pinrec::ChunkDesc*, const int32_t*, int, hls::burst_maxi<pinrec::RecordBeat>, hls::burst_maxi<pinrec::RecordBeat>, const pinrec::SlotBeat*, const pinrec::MacroBeat*, const pinrec::SlotBeat*,
         const float*, int, const float*, int,
         pinrec::SlotBeat*, int, float, float, int64_t*);
+#endif
 
 // Co-simulation copies `depth` elements from every pointer (cosim_top.cpp): pad to it. Meow.
 template <class T> static std::vector<T> padded(std::vector<T> v, size_t depth) {
@@ -55,7 +71,15 @@ int main(int argc, char** argv) {
     const std::vector<std::vector<sw_flat::BorrowedParcel>> parcels = sw_flat::borrowed_parcels(ch);
     bool ok = true;
     for (int axis = 0; axis < 2; axis++) {
+#ifdef PL_WA_FIXED
+        packer::ChunkedDevice dev = packer::chunked_device_arrays(ch, axis, node_pos[axis]);
+        const pinrec::WaFixedScalars sc = sw_flat::wa_fixed_scalars(golden::GAMMA, golden::PLACE_STEP_NORM, (int)golden::EXTENT,
+                                                                    (int)golden::EXTENT, lut.size);
+        const std::vector<int32_t> offsets_q = padded(sw_flat::wa_fixed_device_tables(ch, axis, node_pos[axis], sc.pos_frac, dev), 1024);
+        const std::vector<int32_t> exp_q = padded(sw_flat::wa_fixed_exp_lut(lut.size, golden::PLACE_STEP_NORM), 1024);
+#else
         const packer::ChunkedDevice dev = packer::chunked_device_arrays(ch, axis, node_pos[axis]);
+#endif
         const bool fits = dev.records.size() / pinrec::LANES <= 2048 && dev.slot_images.size() / pinrec::LANES <= 4096 &&
                           dev.desc.size() <= 64 && dev.group_ends.size() <= 2048 && dev.macro_beats.size() <= 4096;
         if (!fits) { printf("FAIL design exceeds a cosim port depth\n"); return 1; }
@@ -75,9 +99,27 @@ int main(int argc, char** argv) {
         // Port B gets a copy: Vitis's hls::burst_maxi model keys its request queue by pointer, so one buffer on
         // both ports would mix their requests (the card takes the same buffer twice). Meow.
         std::vector<pinrec::RecordBeat> records_b = records;
+#ifdef PL_WA_FIXED
+        hpwl_gradient_CU_top(desc.data(), group_ends.data(), (int)dev.desc.size(), records.data(), records_b.data(), pos.data(), macro_beats.data(), macro_offsets.data(),
+                             offsets_q.data(), (int)dev.offset_table.size(), exp_q.data(), lut.size, grad.data(), dev.offset_bits,
+                             sc.lut_mult_lo, sc.lut_shift, sc.d_sat, sc.d_shift, sc.pos_frac, &hpwl_total_fixed);
+        // The same inputs through the CU's C: the RTL must equal it bit for bit, every gradient word and the HPWL. Meow.
+        std::vector<pinrec::SlotBeat> grad_c(4096);
+        int64_t hpwl_c = -2;
+        plalgo::hpwl_gradient_CU(desc.data(), group_ends.data(), (int)dev.desc.size(), records.data(), records_b.data(), pos.data(),
+                                 macro_beats.data(), macro_offsets.data(), offsets_q.data(), (int)dev.offset_table.size(), exp_q.data(),
+                                 lut.size, grad_c.data(), dev.offset_bits, sc, hpwl_c);
+        long words_differ = 0;
+        for (size_t b = 0; b < grad.size(); b++)
+            for (int j = 0; j < pinrec::LANES; j++) words_differ += std::memcmp(&grad[b].v[j], &grad_c[b].v[j], sizeof(float)) != 0;
+        printf("%s axis %d: %ld gradient words differ from the CU's C (need 0); HPWL device %lld, C %lld\n",
+               words_differ == 0 && hpwl_total_fixed == hpwl_c ? "ok  " : "FAIL", axis, words_differ, (long long)hpwl_total_fixed, (long long)hpwl_c);
+        ok &= words_differ == 0 && hpwl_total_fixed == hpwl_c;
+#else
         hpwl_gradient_CU_top(desc.data(), group_ends.data(), (int)dev.desc.size(), records.data(), records_b.data(), pos.data(), macro_beats.data(), macro_offsets.data(),
                              offsets.data(), (int)dev.offset_table.size(), lut_table.data(),
                              lut.size, grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, &hpwl_total_fixed);
+#endif
 
         std::vector<float> grad_slots(grad.size() * pinrec::LANES);
         std::memcpy(grad_slots.data(), grad.data(), grad_slots.size() * sizeof(float));
@@ -96,6 +138,9 @@ int main(int argc, char** argv) {
         const bool s_ok = s.rel_rms < golden::STRUCT_RMS_TOL && s.max_rel < golden::STRUCT_MAX_TOL;
         printf("%s axis %d: rel_rms=%.3e max_rel=%.3e\n", s_ok ? "ok  " : "FAIL", axis, s.rel_rms, s.max_rel);
         ok &= s_ok;
+#ifdef PL_WA_FIXED
+        continue;   // the R24 HPWL is checked against the CU's C above. Meow.
+#endif
         const int64_t hpwl_want = golden::hpwl_total_fixed(nl, axis, node_pos[axis], large_nets);
         printf("%s axis %d: HPWL total device=%lld golden=%lld\n", hpwl_total_fixed == hpwl_want ? "ok  " : "FAIL", axis,
                (long long)hpwl_total_fixed, (long long)hpwl_want);

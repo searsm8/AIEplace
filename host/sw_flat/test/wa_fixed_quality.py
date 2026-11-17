@@ -118,6 +118,9 @@ WIDTH_SETS_2 = [
 RECOMMENDED = ("name=R24,frame=gamma,exp_frac=24,sum_frac=24,mul_frac=24,recip_bits=24,recip=newton,recip_table_bits=10,"
                "ax_a_bits=27,ax_x_bits=24,pos_bits=32,d_bits=27,idx_frac=20")
 CHEAP = RECOMMENDED.replace("name=R24", "name=R22").replace("=24,", "=22,").replace("ax_x_bits=22", "ax_x_bits=24")
+# R24 with each slot's gradient saturated in a 36-bit word: the CU's slot arrays then pack two words per URAM row
+# (REPORT_45_cu_r24_20261112.md section 5). Not the registered R24 (an open question for Mark). Meow.
+R24N36 = RECOMMENDED.replace("name=R24,", "name=R24n36,") + ",node_bits=36"
 
 # The fixed configurations the quality mode runs beside float (chosen from the widths tables). Meow.
 CONFIGS = {

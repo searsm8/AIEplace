@@ -46,7 +46,9 @@ LINK_OPTS_hw = --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$(abspath synth
 else
 KERNEL_SRC = synth/hpwl_gradient_CU/$(KERNEL).cpp
 endif
-HW_DIR   = build/$(TARGET)$(if $(filter top,$(KERNEL)),_top)$(if $(COUNTERS),_counters)
+# WA_FIXED=1 builds hpwl_gradient_CU on the R24 fixed-point datapath (-DPL_WA_FIXED, #45), into build/$(TARGET)_fixed/.
+# Its host must send the fixed tables and scalars (host/sw_flat/wa_fixed_device.hpp); no XRT host does yet. Meow.
+HW_DIR   = build/$(TARGET)$(if $(filter top,$(KERNEL)),_top)$(if $(COUNTERS),_counters)$(if $(WA_FIXED),_fixed)
 # sw_emu (2022.2) cannot pass a by-value struct argument: an 8-byte one crashes the emulated CU, top's 20-byte
 # UpdateScalars arrives as zeros (the card is fine). The sw_emu kernel is therefore a copy of top.cpp with
 # step_scalars as its five fields and the unread combine_scalars dropped; the host's XRT binder sees the three
@@ -74,7 +76,7 @@ xclbin: $(XCLBIN) $(HW_DIR)/emconfig.json
 
 $(XO): $(KERNEL_SRC) $(shell find src -name '*.hpp')
 	@mkdir -p $(HW_DIR)
-	$(VPP) -c -k $(KERNEL) -Isrc $(if $(COUNTERS),-DPL_HPWL_COUNTERS) --hls.clock $(HLS_FREQ_HZ):$(KERNEL) $< -o $@
+	$(VPP) -c -k $(KERNEL) -Isrc $(if $(COUNTERS),-DPL_HPWL_COUNTERS) $(if $(WA_FIXED),-DPL_WA_FIXED) --hls.clock $(HLS_FREQ_HZ):$(KERNEL) $< -o $@
 
 $(XSA): $(XO)
 	$(VPP) -l $(LINK_OPTS_$(TARGET)) --clock.freqHz $(KERNEL_FREQ_HZ):$(KERNEL)_1 $< -o $@
