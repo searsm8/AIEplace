@@ -148,6 +148,12 @@ on the kernel `top_1`.
   bigblue4), trace text identical + full device state; mutants no_restore, stale_momentum, skip_swap,
   lambda_after_schedule caught**; float field on (fft_a, bigblue3) PASS; float field off PASS; check-placer 2/2
   bit-identical to sw_only (the placer refactors are extract-only); check-density-force 44/44; check-bin-density 44/44.
+- 04:30 **sw_emu through XRT** (, same source as hw: no struct
+  workaround; ), mgc_fft_a, 12 iterations incl.
+  initialization: **PASS bit-exact, 4 mutants caught** (median sw_emu iteration 3.6 s; host field solve 12.5 ms at grid 256).
+  Needs PLATFORM_REPO_PATHS=~/xilinx_local/opt/xilinx/platforms and Vitis + XRT sourced (not in a non-login shell).
+- 04:00 links launched on build02 from 9328774 (250 MHz, HLS 400 MHz, post-route phys_opt):  (Pblocks) and
+   (no Pblocks, control), /pub/scratch/msears/<run>.
 - build02 unreachable (ssh banner timeout) 00:00 .. ~04:00; asked for the tunnel. Local C-synth (R24n36, 2.5 ns) running:
   only small-table loops miss II = 1 (read_segments, gather_table: struct reads on narrow gmem0; slow_tiles as before).
 
