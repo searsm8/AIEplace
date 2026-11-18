@@ -158,7 +158,7 @@ and 35.5 % FF: the die is full by slice, not by LUT. Run time ~13 h each (place 
 | gather_region_slots | 63,141 | 89,413 | 12 | 64 | 0 | 220 |
 | combine_pass | 35,629 | 62,538 | 4 | 0 | 0 | 120 |
 | slow_forces | 7,927 | 12,855 | 0 | 0 | 0 | 18 |
-| 24 m_axi adapters | ~2,400 each (~57 K) | ~3,300 each | 15 each | 1 each | | |
+| 24 m_axi adapters | ~40 K (1.0..2.5 K each) | ~55 K | 207 (read+write 15, read-only 7, write-only 8, narrow 0..1) | 17 | | |
 | kernel total | 476,750 (53.0 %) | 638,370 (35.5 %) | 427 | 348 | 384 (bank URAMs: rho 128) | 1,052 |
 
 The sum is close to the plan in 1.4 (~468 K LUT, ~605 K FF, 384 URAM); DSP 1,052 against ~1,200 planned.
@@ -198,8 +198,24 @@ cell, (c) the worst 5,000 failing paths drawn start to end.
   rho bank Pblocks and the gather beside them.
 
 Reading: a CU that closes alone in a compact region is pulled apart here by the competition for hard-block columns
-(URAM 83 %; RAMB36-equivalent ~601 of 967, 62 %, of which 360 are in the 24 m_axi adapters; DSP 53 %) and by its m_axi NMUs, and its internal
+(URAM 83 %; RAMB36-equivalent ~601 of 967, 62 %, of which ~215 are in the 24 m_axi adapters; DSP 53 %) and by its m_axi NMUs, and its internal
 paths become cross-die wires. The fix is placement (one region per CU) or fewer hard blocks, not CU-internal timing.
+
+### 4.3 Remedy: per-CU Pblocks + smaller table adapters (`ft_cu`, dd9d483, running)
+
+- **m_axi adapters.** Measured per bundle in `ft_pb`: a 512-bit read-only adapter is 7 RAMB36 + 1 RAMB18, write-only 8,
+  read+write 15 + 1; the count is set by the 512-bit width (15 RAMB18 per direction), so fewer outstanding reads save
+  nothing until the buffer fits LUTRAM (<= 64 deep), which would starve a streamed port (REPORT_45_hpwl_ddr_speed:
+  one port gets 12.5..13.6 GB/s with the default 256 beats in flight). Only the table/scalar bundles shrink: gmem0
+  (chunks, owners, slow_slots, footprints), gmem19 (slot_table), gmem22 (norms, hpwl_totals, overflow_excess) to
+  2 outstanding x 8 beats; expected ~14 RAMB36 freed (C-synth does not count adapter FIFOs: it shows LUT 972 K ->
+  964 K only; the routed count is the check). Correction: the adapters total ~207 RAMB36 + 17 RAMB18, not 360.
+- **Per-CU Pblocks** (`pl/synth/top/pblocks_cu.tcl`, `PBLOCKS=cu`), split by site type because the gradient's 256
+  URAMs plus the 128 banks are 384 of 463 and DSPs exist only in X2..X7 (`route/region_map.tcl` on `ft_pb`):
+  banks own their regions' URAM sites; the gradient owns every right-side URAM column (X5/X7/X9, all rows) plus X3Y4
+  and X1Y4; each CU owns the logic sites of its rectangle (table in the script). Fit checked before the link with
+  `route/pblock_check.tcl` on `ft_pb`'s checkpoint: own-cell LUT gradient 40 %, step 56 %, deposit 66 %, combine 45 %,
+  gather 41 %; URAM 256 / 283; DSP worst gather 238 / 332. m_axi adapters, control and top-level float ops float.
 
 ## Progress log
 - 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
@@ -217,6 +233,8 @@ paths become cross-die wires. The fix is placement (one region per CU) or fewer 
   workaround; `check-device-loop BACKEND=xrt TARGET=sw_emu WA_ARITH=fixed FIELD=on`), mgc_fft_a, 12 iterations incl.
   initialization: **PASS bit-exact, 4 mutants caught** (median sw_emu iteration 3.6 s; host field solve 12.5 ms at grid 256).
   Needs PLATFORM_REPO_PATHS=~/xilinx_local/opt/xilinx/platforms and Vitis + XRT sourced (not in a non-login shell).
+- 2026-11-18 ~20:30 `ft_cu` launched (dd9d483: per-CU Pblocks + small table adapters), 250 MHz, post-route
+  phys_opt. Section 4.3.
 - 2026-11-18 12:34 `ft_pb` routed: WNS -0.551, 88,960 failing, xclbin written; `ft_nopb` failed DRC (one unrouted net),
   WNS -1.004. Section 4.1. Remedies launched one change each from `ft_pb`: `ft_pb230` (230 MHz) and `ft_pb_spread`
   (place directive AltSpreadLogic_high).
