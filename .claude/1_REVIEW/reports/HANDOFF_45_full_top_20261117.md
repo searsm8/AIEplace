@@ -136,6 +136,49 @@ worktree root, `GIT_DIR` set) -> `build.sh` on build02: `make -C pl xclbin KERNE
 link 250 MHz, `no_bufg.tcl`, no frequency scaling; `PBLOCKS=1`, `POST_PHYS_OPT=1`; then bin_density_CU's `analyze.tcl`
 on the kernel `top_1`.
 
+### 4.1 Routed at 250 MHz: does not close (9328774, R24n36, HLS 400 MHz, post-route phys_opt AggressiveExplore)
+
+| run | Pblocks | WNS (ns) | failing endpoints | TNS (ns) | endpoints < 0.1 ns | WHS | xclbin |
+|---|---|---|---|---|---|---|---|
+| `ft_pb` | density URAM banks | **-0.551** (~220 MHz) | 88,960 | -17,741 | 122,151 | 0.000 | written (no timing check) |
+| `ft_nopb` | none | -1.004 | | | | | **none: one unrouted net** (`reset_controllers/pipereg_kernel0` Q[0], DRC RTSTAT-5 partial antenna) |
+
+Both: placer "highly congested"; router initial estimate global/short level 6 (64x64), timing level 7 (128x128),
+"congestion is preventing the router from routing all nets" (routability put before timing). `ft_pb` initial-route WNS
+was -0.112; rip-up and reroute for routability took it to -0.551. Slices 99,981 / 112,480 (**88.9 %**) for 52.98 % LUT
+and 35.5 % FF: the die is full by slice, not by LUT. Run time ~13 h each (place 2 h 42, route ~9 h).
+
+**Utilization by CU (`ft_pb`, routed kernel cells):**
+
+| CU | LUT | FF | RAMB36 | RAMB18 | URAM | DSP |
+|---|---|---|---|---|---|---|
+| hpwl_gradient_CU (R24n36) | 129,554 | 132,809 | 120 | 67 | 256 | 288 |
+| bin_density (deposit) | 115,760 | 153,439 | 0 | 71 | 0 | 238 |
+| step_pass | 70,842 | 117,317 | 4 | 0 | 0 | 160 |
+| gather_region_slots | 63,141 | 89,413 | 12 | 64 | 0 | 220 |
+| combine_pass | 35,629 | 62,538 | 4 | 0 | 0 | 120 |
+| slow_forces | 7,927 | 12,855 | 0 | 0 | 0 | 18 |
+| 24 m_axi adapters | ~2,400 each (~57 K) | ~3,300 each | 15 each | 1 each | | |
+| kernel total | 476,750 (53.0 %) | 638,370 (35.5 %) | 427 | 348 | 384 (bank URAMs: rho 128) | 1,052 |
+
+The sum is close to the plan in 1.4 (~468 K LUT, ~605 K FF, 384 URAM); DSP 1,052 against ~1,200 planned.
+
+**Failing endpoints by CU (endpoint's CU, `near.csv`):** gather_region_slots 26,342 (worst -0.551), step_pass 23,230
+(-0.551), hpwl_gradient_CU 11,469 (-0.550), bin_density 10,990 (-0.551), combine_pass 5,433 (-0.550), slow_forces 1,744,
+m_axi adapters and control a few hundred each, all near -0.53. Every CU fails by the same amount: no one CU or
+boundary is responsible. 28 K of 122 K near paths cross a CU boundary, nearly all m_axi adapter -> CU (gmem19 -> step
+4,605, gmem0 -> combine 2,273, gmem1 -> step 2,034, control -> step 1,534). Worst path: inside the gather
+(`gather_columns` lane register -> fmadd DSP, 3 levels, 79 % route delay).
+
+**Congestion windows (placer final, `worst.txt.congestion`):** gather's `gather_passes` pipeline is the largest share in
+every level-6 global window (31..40 %) and in the level-5 West window (68 %); then bin_density's `drain` (11..15 %),
+deposit `deal_slots`/`drain_banks`, step's `send_beats` (East level 5, 35 %), combine. The windows centre on the URAM
+column region (URAM 100 %, RAMB 81..100 % in the window), i.e. where the Pblocks hold the density banks.
+
+**Verdict:** the full top does not route at 250 MHz (best -0.551 ns, ~220 MHz). The cause is die-wide congestion,
+largest at the density banks' URAM columns where the gather and the deposit drain meet, not one CU's internal path.
+The bank Pblocks are necessary (without them: -1.004 and an unrouted net) but not sufficient.
+
 ## Progress log
 - 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
 - 01:30: `top_check` field on, R24n36, mgc_fft_a: PASS 30 launches first try ([R] 65,536 bins, [F] 131,072 values,
@@ -152,6 +195,9 @@ on the kernel `top_1`.
   workaround; `check-device-loop BACKEND=xrt TARGET=sw_emu WA_ARITH=fixed FIELD=on`), mgc_fft_a, 12 iterations incl.
   initialization: **PASS bit-exact, 4 mutants caught** (median sw_emu iteration 3.6 s; host field solve 12.5 ms at grid 256).
   Needs PLATFORM_REPO_PATHS=~/xilinx_local/opt/xilinx/platforms and Vitis + XRT sourced (not in a non-login shell).
+- 2026-11-18 12:34 `ft_pb` routed: WNS -0.551, 88,960 failing, xclbin written; `ft_nopb` failed DRC (one unrouted net),
+  WNS -1.004. Section 4.1. Remedies launched one change each from `ft_pb`: `ft_pb230` (230 MHz) and `ft_pb_spread`
+  (place directive AltSpreadLogic_high).
 - 04:00 links launched on build02 from 9328774 (250 MHz, HLS 400 MHz, post-route phys_opt): `ft_pb` (Pblocks) and
   `ft_nopb` (no Pblocks, control), /pub/scratch/msears/<run>.
 - build02 unreachable (ssh banner timeout) 00:00 .. ~04:00; asked for the tunnel. Local C-synth (R24n36, 2.5 ns) running:

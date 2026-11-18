@@ -4,7 +4,7 @@
 # analysis of the routed (or post-route phys_opt) dcp with bin_density_CU's analyze.tcl:
 #   worst.txt (+ .util, .hier, .congestion), near.csv (every kernel endpoint under 0.1 ns)
 # PBLOCKS=1 holds the density banks' URAMs to clock regions (synth/top/pblocks.tcl); POST_PHYS_OPT=1 adds post-route
-# phys_opt. Writes build.done (make's exit code) and analysis.done. Adapted from synth/bin_density_CU/route/build.sh. Meow.
+# phys_opt; PLACE_DIRECTIVE=<name> sets place_design's directive (e.g. AltSpreadLogic_high). Writes build.done (make's exit code) and analysis.done. Adapted from synth/bin_density_CU/route/build.sh. Meow.
 dir=$1
 freq=${2:-250000000}
 hls_freq=${3:-400000000}
@@ -19,6 +19,7 @@ link_opts="--vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$syn/no_bufg.tcl"
 link_opts="$link_opts --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1"
 [ "${PBLOCKS:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$syn/pblocks.tcl"
 [ "${POST_PHYS_OPT:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore"
+[ -n "${PLACE_DIRECTIVE:-}" ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=$PLACE_DIRECTIVE"
 hw=build/hw_full_top
 fixed=$([ "${FLOAT:-0}" = 1 ] || echo 1)
 make -C pl xclbin TARGET=hw SAVE_TEMPS=1 KERNEL=top WA_FIXED=$fixed HW_DIR=$hw      KERNEL_FREQ_HZ=$freq HLS_FREQ_HZ=$hls_freq "LINK_OPTS_hw=$link_opts" > build.log 2>&1
