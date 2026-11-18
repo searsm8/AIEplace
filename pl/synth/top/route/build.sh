@@ -3,7 +3,8 @@
 # gradient CU unless FLOAT=1), from a source tree already extracted in <run_dir> (by send.sh), then the kernel-clock
 # analysis of the routed (or post-route phys_opt) dcp with bin_density_CU's analyze.tcl:
 #   worst.txt (+ .util, .hier, .congestion), near.csv (every kernel endpoint under 0.1 ns)
-# PBLOCKS=1 holds the density banks' URAMs to clock regions (synth/top/pblocks.tcl); POST_PHYS_OPT=1 adds post-route
+# PBLOCKS=1 holds the density banks' URAMs to clock regions (synth/top/pblocks.tcl); PBLOCKS=cu adds one Pblock per CU
+# (synth/top/pblocks_cu.tcl); POST_PHYS_OPT=1 adds post-route
 # phys_opt; PLACE_DIRECTIVE=<name> sets place_design's directive (e.g. AltSpreadLogic_high). Writes build.done (make's exit code) and analysis.done. Adapted from synth/bin_density_CU/route/build.sh. Meow.
 dir=$1
 freq=${2:-250000000}
@@ -18,6 +19,7 @@ syn=$dir/pl/synth/top
 link_opts="--vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$syn/no_bufg.tcl"
 link_opts="$link_opts --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1"
 [ "${PBLOCKS:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$syn/pblocks.tcl"
+[ "${PBLOCKS:-0}" = cu ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$syn/pblocks_cu.tcl"
 [ "${POST_PHYS_OPT:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore"
 [ -n "${PLACE_DIRECTIVE:-}" ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=$PLACE_DIRECTIVE"
 hw=build/hw_full_top

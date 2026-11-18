@@ -91,10 +91,14 @@ extern "C" void top(
         uint64_t* overflow_excess,                // out: [1] B' excess, fixed units
         const pinrec::SlotBeat* field,            // E_x then E_y, col-major, each grid_bins^2 / 16 beats
         float force_lambda) {                     // the density weight the force is formed with
-#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem0 offset=slave
-#pragma HLS INTERFACE m_axi port=owners        bundle=gmem0 offset=slave
-#pragma HLS INTERFACE m_axi port=slow_slots    bundle=gmem0 offset=slave
-#pragma HLS INTERFACE m_axi port=footprints    bundle=gmem0 offset=slave
+// gmem0, gmem19 and gmem22 carry descriptors, tables and scalars, read once per launch, segment or slow cell, never a
+// stream: their adapters keep 16 beats in flight (2 x 8) instead of the default 256 (16 x 16), so the buffers fit in
+// LUTRAM/SRL and free ~14 RAMB36 (ft_pb: gmem0 7 + 1/2, gmem19 4, gmem22 2). The streamed bundles keep the default,
+// which hides the DDR round trip (REPORT_45_hpwl_ddr_speed); their BRAM count is set by the 512-bit width anyway. Meow.
+#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem0 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
+#pragma HLS INTERFACE m_axi port=owners        bundle=gmem0 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
+#pragma HLS INTERFACE m_axi port=slow_slots    bundle=gmem0 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
+#pragma HLS INTERFACE m_axi port=footprints    bundle=gmem0 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
 #pragma HLS INTERFACE m_axi port=fused_ops     bundle=gmem1 offset=slave
 #pragma HLS INTERFACE m_axi port=movable       bundle=gmem2 offset=slave
 #pragma HLS INTERFACE m_axi port=force_x       bundle=gmem3 offset=slave
@@ -121,10 +125,10 @@ extern "C" void top(
 #pragma HLS INTERFACE m_axi port=inv_precond   bundle=gmem17 offset=slave
 #pragma HLS INTERFACE m_axi port=slot_words    bundle=gmem18 offset=slave
 #pragma HLS INTERFACE m_axi port=footprint_idx bundle=gmem18 offset=slave
-#pragma HLS INTERFACE m_axi port=slot_table    bundle=gmem19 offset=slave
-#pragma HLS INTERFACE m_axi port=norms         bundle=gmem22 offset=slave
-#pragma HLS INTERFACE m_axi port=hpwl_totals   bundle=gmem22 offset=slave
-#pragma HLS INTERFACE m_axi port=overflow_excess bundle=gmem22 offset=slave
+#pragma HLS INTERFACE m_axi port=slot_table    bundle=gmem19 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
+#pragma HLS INTERFACE m_axi port=norms         bundle=gmem22 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
+#pragma HLS INTERFACE m_axi port=hpwl_totals   bundle=gmem22 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
+#pragma HLS INTERFACE m_axi port=overflow_excess bundle=gmem22 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
 #pragma HLS INTERFACE m_axi port=combined_x    bundle=gmem23 offset=slave
 #pragma HLS INTERFACE m_axi port=combined_y    bundle=gmem24 offset=slave
 // 32 bits, as in hpwl_gradient_CU_top: wider, HLS loses these tables' bursts. Meow.
