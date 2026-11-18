@@ -179,6 +179,28 @@ column region (URAM 100 %, RAMB 81..100 % in the window), i.e. where the Pblocks
 largest at the density banks' URAM columns where the gather and the deposit drain meet, not one CU's internal path.
 The bank Pblocks are necessary (without them: -1.004 and an unrouted net) but not sufficient.
 
+### 4.2 Die view of `ft_pb`: each CU is stretched across the die
+
+Image: `.claude/2_ARTIFACTS/die_45_full_top_ft_pb_20261118.png` (untracked). Tools: `pl/synth/top/route/die_dump.{sh,tcl}`
+(one checkpoint open on build02: placement, congestion windows, the worst 5,000 failing paths with start and end
+sites) and `die_view.py` (reduce on the server, plot locally). Panels: (a) primitives by CU, (b) primitives per die
+cell, (c) the worst 5,000 failing paths drawn start to end.
+
+- **The failing paths are wire.** Of 88,960, median 3 logic levels (2,183 have none); routing is a median 91 % of
+  path delay (p10 81 %, p90 95 %), the same in every CU. Worst 5,000: route 3.65 of 3.97 ns median.
+- **They are long, and mostly inside one CU.** 3,652 of the worst 5,000 start and end in the same CU; median Manhattan
+  length 8,263 RPM units (the kernel spans ~7,400 x ~26,000). Gather -> gather 1,452 paths, median 4,503; gradient ->
+  gradient 639, 9,343; deposit -> deposit 429, 10,477; step -> step 570, 8,213; m_axi -> step 608, 9,297.
+- **Every CU is smeared over most of the die** (p5..p95 of its cells, RPM): step x 1,921..7,830, y 9,152..26,304;
+  combine y 1,600..26,560 (full height); deposit x 1,636..7,320; gradient x 3,601..8,010, y 9,088..26,304. The
+  placer interleaved the CUs in vertical strips along the URAM/DSP/BRAM columns rather than giving each a region.
+- **Crowding is even** (panel b): no hot spot, just a full die (slices 88.9 %). The level 5..6 windows sit over the
+  rho bank Pblocks and the gather beside them.
+
+Reading: a CU that closes alone in a compact region is pulled apart here by the competition for hard-block columns
+(URAM 83 %; RAMB36-equivalent ~601 of 967, 62 %, of which 360 are in the 24 m_axi adapters; DSP 53 %) and by its m_axi NMUs, and its internal
+paths become cross-die wires. The fix is placement (one region per CU) or fewer hard blocks, not CU-internal timing.
+
 ## Progress log
 - 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
 - 01:30: `top_check` field on, R24n36, mgc_fft_a: PASS 30 launches first try ([R] 65,536 bins, [F] 131,072 values,
