@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes efield_tables.hpp: efield_CU's constant ROMs, as exact hex-float literals.
+"""Writes efield_tables.hpp: efield_CU's constant ROMs, as exact (round-trip) decimal literals.
 
 HLS would otherwise build these at run time from cosf/sinf cores in an init loop (the legacy
 dct_transpose did). Each value is the double expression of the golden rounded once to binary32:
@@ -19,7 +19,8 @@ def f32(x):
 
 
 def literal(x):
-    return '0.0f' if x == 0.0 else float(x).hex() + 'f'
+    # 9 significant digits round-trip any binary32 exactly; hex floats would need C++17 (v++ -c compiles C++14). Meow.
+    return '%.9ef' % x
 
 
 def table(name, values):

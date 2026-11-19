@@ -23,9 +23,15 @@ cp $syn/impl_prj/sol1/impl/report/verilog/export_syn.rpt $dir/ 2>/dev/null
 link_opts="--config $syn/loopback.ini --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$syn/no_bufg.tcl"
 link_opts="$link_opts --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1"
 hw=build/hw_efield
-make -C pl xclbin TARGET=hw SAVE_TEMPS=1 KERNEL=efield_CU_top \
-     KERNEL_SRC=synth/efield_CU/efield_CU_top.cpp HW_DIR=$hw \
-     KERNEL_FREQ_HZ=$freq HLS_FREQ_HZ=$hls_freq "LINK_OPTS_hw=$link_opts" > build.log 2>&1
+# pl/Makefile's link takes one .xo, and this one needs fft_loopback too: make builds efield's .xo, the rest is by
+# hand with the Makefile's flags. No package step: the routed dcp is the result. Meow.
+platform=xilinx_vck5000_gen4x8_qdma_2_202220_1
+vpp="v++ -t hw --platform $platform --temp_dir pl/$hw/_x --log_dir pl/$hw/logs --report_dir pl/$hw/reports --save-temps"
+{ make -C pl $hw/efield_CU_top.xo TARGET=hw SAVE_TEMPS=1 KERNEL=efield_CU_top \
+       KERNEL_SRC=synth/efield_CU/efield_CU_top.cpp HW_DIR=$hw HLS_FREQ_HZ=$hls_freq \
+  && $vpp -c -k fft_loopback -Ipl/src --hls.clock $hls_freq:fft_loopback $syn/fft_loopback.cpp -o pl/$hw/fft_loopback.xo \
+  && $vpp -l $link_opts --clock.freqHz $freq:efield_CU_top_1 --clock.freqHz $freq:fft_loopback_1 \
+          pl/$hw/efield_CU_top.xo pl/$hw/fft_loopback.xo -o pl/$hw/efield_CU_top.xsa ; } > build.log 2>&1
 echo $? > build.done
 impl=$dir/pl/$hw/_x/link/vivado/vpl/prj/prj.runs/impl_1
 dcp=$(ls $impl/*_postroute_physopt.dcp $impl/*_routed.dcp 2>/dev/null | head -1)
