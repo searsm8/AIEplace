@@ -221,6 +221,24 @@ paths become cross-die wires. The fix is placement (one region per CU) or fewer 
   fit check reported utilization only, so it passed. Fix: the bank Pblocks take only the URAM primitive (the wrapper's
   LUTs float), and `pblock_check.tcl` now runs `report_drc -checks HDPR-18` and exits 1 on any violation.
 
+### 4.4 One-change remedies from `ft_pb`: neither closes
+
+Same source as `ft_pb` (9328774, bank Pblocks, post-route phys_opt AggressiveExplore); one change each. Fmax here is
+1 / (period - WNS), the clock the routed netlist would meet; the xclbins were linked with
+`skipTimingCheckAndFrequencyScaling=1`, so none is timing-safe at its target.
+
+| run | change | target | WNS (ns) | TNS (ns) | failing endpoints | Fmax |
+|---|---|---|---|---|---|---|
+| `ft_pb` | (reference) | 250 MHz | -0.551 | -17,741 | 88,960 | 219.7 MHz |
+| `ft_pb230` | clock 230 MHz | 230 MHz | -0.465 | -5,613 | 33,079 | 207.8 MHz |
+| `ft_pb_spread` | place AltSpreadLogic_high | 250 MHz | -0.583 | -16,585 | 79,558 | 218.2 MHz |
+
+All three report the same congestion (global level 6, timing level 7, Place 46-14 "highly congested"). Lowering the
+target 20 MHz bought 0.086 ns of WNS and lost 12 MHz of Fmax: the placer relaxes with the clock, so the netlist is
+wire-bound, not clock-bound. Spreading logic is no better. Both point at placement structure, which is what the
+per-CU Pblocks (`ft_cu2`, section 4.3) change. `ft_pb230`'s worst path is load_field -> a rho bank's address
+register (crosses CUs); `ft_pb_spread`'s is inside bin_density's drain (a CE fanout).
+
 ## Progress log
 - 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
 - 01:30: `top_check` field on, R24n36, mgc_fft_a: PASS 30 launches first try ([R] 65,536 bins, [F] 131,072 values,
@@ -237,6 +255,8 @@ paths become cross-die wires. The fix is placement (one region per CU) or fewer 
   workaround; `check-device-loop BACKEND=xrt TARGET=sw_emu WA_ARITH=fixed FIELD=on`), mgc_fft_a, 12 iterations incl.
   initialization: **PASS bit-exact, 4 mutants caught** (median sw_emu iteration 3.6 s; host field solve 12.5 ms at grid 256).
   Needs PLATFORM_REPO_PATHS=~/xilinx_local/opt/xilinx/platforms and Vitis + XRT sourced (not in a non-login shell).
+- 2026-11-19 16:15 `ft_pb230` WNS -0.465 @ 230 MHz, `ft_pb_spread` WNS -0.583 @ 250: section 4.4. `ft_cu2` (014c877)
+  first launch failed create_bd at 03:44 (I passed 250 for the Hz argument); relaunched 16:20 at 250 MHz.
 - 2026-11-19 01:07 `ft_cu` failed place_design (HDPR-18: bank wrapper LUTs in URAM-only Pblocks). Fixed; section 4.3.
 - 2026-11-18 ~20:30 `ft_cu` launched (dd9d483: per-CU Pblocks + small table adapters), 250 MHz, post-route
   phys_opt. Section 4.3.
