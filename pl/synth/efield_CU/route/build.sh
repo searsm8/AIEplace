@@ -1,7 +1,7 @@
 #!/bin/bash
 # build.sh <run_dir> [kernel_freq_hz] [hls_freq_hz]: on the build server, from a source tree extracted in <run_dir>
 # by send.sh: (1) C-synthesis + Vivado out-of-context synthesis of efield_CU_top at 250 MHz (impl_check.tcl), then
-# (2) one routed hw link of efield_CU_top ALONE, its 16 AIE streams looped back (link.cfg), then the kernel-clock
+# (2) one routed hw link of efield_CU_top ALONE, its 16 AIE streams looped back (loopback.ini; *.cfg is gitignored), then the kernel-clock
 # analysis of the routed dcp (worst.txt, worst.txt.util/.hier/.congestion, near.csv). Adapted from
 # synth/bin_density_CU/route/build.sh. Writes ooc.done, build.done (make's exit code) and analysis.done. Meow.
 dir=$1
@@ -20,7 +20,7 @@ cp $syn/impl_prj/sol1/syn/report/efield_CU_top_csynth.rpt $dir/ 2>/dev/null
 cp $syn/impl_prj/sol1/impl/report/verilog/export_syn.rpt $dir/ 2>/dev/null
 [ "${OOC_ONLY:-0}" = 1 ] && exit 0
 
-link_opts="--config $syn/link.cfg --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$syn/no_bufg.tcl"
+link_opts="--config $syn/loopback.ini --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$syn/no_bufg.tcl"
 link_opts="$link_opts --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1"
 hw=build/hw_efield
 make -C pl xclbin TARGET=hw SAVE_TEMPS=1 KERNEL=efield_CU_top \
