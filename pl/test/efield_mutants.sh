@@ -8,9 +8,12 @@ SRC=$HERE/../src/modules/efield_CU.hpp
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-names=("twiddle sign (DCT post-twiddle)" "IDXST odd-sign flip missing" "transpose off by one column")
-from=('re0 \* cos0 + im0 \* sin0' 'flip = (transform == TF_IDXST);' 'dst_beat + oc \* WORDS_PER_ROW')
-to=('re0 * cos0 - im0 * sin0' 'flip = false;' 'dst_beat + ((oc + 1) % GRID) * WORDS_PER_ROW')
+names=("twiddle sign (DCT post-twiddle)" "IDXST odd-sign flip missing" "transpose off by one column"
+       "scaling: second half-beat rescales the first")
+from=('re0 \* cos0 + im0 \* sin0' 'flip = (transform == TF_IDXST);' 'dst_beat + oc \* WORDS_PER_ROW'
+      'const int j = half \* SCALE_LANES + m;')
+to=('re0 * cos0 - im0 * sin0' 'flip = false;' 'dst_beat + ((oc + 1) % GRID) * WORDS_PER_ROW'
+    'const int j = m;')
 
 fail=0
 for i in "${!names[@]}"; do
