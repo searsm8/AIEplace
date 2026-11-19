@@ -2,7 +2,7 @@
 # build.sh <run_dir> [kernel_freq_hz] [hls_freq_hz]: on the build server, from a source tree extracted in <run_dir>
 # by send.sh: (1) C-synthesis + Vivado out-of-context synthesis of efield_CU_top at 250 MHz (impl_check.tcl), then
 # (2) one routed hw link of efield_CU_top ALONE, its 16 AIE streams looped back (loopback.ini; *.cfg is gitignored), then the kernel-clock
-# analysis of the routed dcp (worst.txt, worst.txt.util/.hier/.congestion, near.csv). Adapted from
+# analysis of the routed dcp (ef.txt, ef.util/.hier/.congestion; worst.txt the runme congestion). Adapted from
 # synth/bin_density_CU/route/build.sh. Writes ooc.done, build.done (make's exit code) and analysis.done. Meow.
 dir=$1
 freq=${2:-250000000}
@@ -36,8 +36,9 @@ echo $? > build.done
 impl=$dir/pl/$hw/_x/link/vivado/vpl/prj/prj.runs/impl_1
 dcp=$(ls $impl/*_postroute_physopt.dcp $impl/*_routed.dcp 2>/dev/null | head -1)
 [ -f "$dcp" ] || { echo nodcp > analysis.done; exit 1; }
-vivado -mode batch -nojournal -log analysis.vlog -source $dir/pl/synth/bin_density_CU/route/analyze.tcl \
-       -tclargs $dcp $dir/near.csv 0.1 $dir/worst.txt efield_CU_top_1 > /dev/null 2>&1
+# ef.txt (WNS, failing, near), ef.util/.hier/.timing/.congestion. bin_density's analyze.tcl filters on a *clkout1*
+# clock this two-kernel link does not have. Meow.
+vivado -mode batch -nojournal -log analysis.vlog -source $syn/route/analyze_efield.tcl -tclargs $dcp $dir/ef > /dev/null 2>&1
 {
   echo "== congestion (runme.log)"
   grep -E "Route 35-448|Route 35-581|preventing the router|highly congested" $impl/runme.log | sort | uniq -c | head -20
