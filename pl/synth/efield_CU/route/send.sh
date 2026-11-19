@@ -2,7 +2,7 @@
 # send.sh <run_name> [kernel_freq_hz] [hls_freq_hz]: run in WSL from the worktree root. Tars the working tree's pl/ and
 # host/sw_flat/ (tracked and untracked-not-ignored files, so uncommitted work goes too) to
 # build02:/pub/scratch/msears/<run_name> and launches build.sh there, detached, under krenew. OOC_ONLY=1 stops after
-# the C-synthesis + out-of-context synthesis. GIT_DIR/GIT_WORK_TREE: WSL git cannot follow this worktree's
+# the C-synthesis + out-of-context synthesis; SKIP_OOC=1 goes straight to the routed link. GIT_DIR/GIT_WORK_TREE: WSL git cannot follow this worktree's
 # Windows-path .git file. Adapted from synth/bin_density_CU/route/send.sh. Meow.
 set -e
 host=${BUILD_HOST:-build02}
@@ -18,4 +18,4 @@ timeout 300 scp -q $tmp/$name.tar $host:$remote/
 rm -rf $tmp
 timeout 120 ssh -o BatchMode=yes $host "cd $remote && tar xf $name.tar && rm $name.tar && echo $(git rev-parse HEAD) > source_rev && \
   cp \${KRB5CCNAME#FILE:} /tmp/krb5cc_ef_$name && \
-  { KRB5CCNAME=FILE:/tmp/krb5cc_ef_$name OOC_ONLY=${OOC_ONLY:-0} setsid nohup krenew -K 30 -- bash pl/synth/efield_CU/route/build.sh $remote $freq $hls_freq > nohup.out 2>&1 < /dev/null & } ; echo launched $name"
+  { KRB5CCNAME=FILE:/tmp/krb5cc_ef_$name OOC_ONLY=${OOC_ONLY:-0} SKIP_OOC=${SKIP_OOC:-0} setsid nohup krenew -K 30 -- bash pl/synth/efield_CU/route/build.sh $remote $freq $hls_freq > nohup.out 2>&1 < /dev/null & } ; echo launched $name"

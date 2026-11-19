@@ -15,7 +15,7 @@ source /tools/Xilinx/Vitis/2022.2/settings64.sh
 [ -f /opt/xilinx/xrt/setup.sh ] && source /opt/xilinx/xrt/setup.sh
 syn=$dir/pl/synth/efield_CU
 
-(cd $syn && vitis_hls -f impl_check.tcl > $dir/ooc.log 2>&1; echo $? > $dir/ooc.done)
+[ "${SKIP_OOC:-0}" = 1 ] || (cd $syn && vitis_hls -f impl_check.tcl > $dir/ooc.log 2>&1; echo $? > $dir/ooc.done)
 cp $syn/impl_prj/sol1/syn/report/efield_CU_top_csynth.rpt $dir/ 2>/dev/null
 cp $syn/impl_prj/sol1/impl/report/verilog/export_syn.rpt $dir/ 2>/dev/null
 [ "${OOC_ONLY:-0}" = 1 ] && exit 0
