@@ -20,7 +20,7 @@ extern "C" void efield_CU_top(
         hls::stream<FftBeat>& fft_from_aie_2, hls::stream<FftBeat>& fft_from_aie_3,
         hls::stream<FftBeat>& fft_from_aie_4, hls::stream<FftBeat>& fft_from_aie_5,
         hls::stream<FftBeat>& fft_from_aie_6, hls::stream<FftBeat>& fft_from_aie_7) {
-#pragma HLS INTERFACE m_axi port=field_rd bundle=gmem0 offset=slave max_read_burst_length=64 num_read_outstanding=32
+#pragma HLS INTERFACE m_axi port=field_rd bundle=gmem0 offset=slave max_read_burst_length=64 num_read_outstanding=16
 #pragma HLS INTERFACE m_axi port=field_wr bundle=gmem1 offset=slave max_write_burst_length=64 num_write_outstanding=32
 #pragma HLS INTERFACE axis port=fft_to_aie_0
 #pragma HLS INTERFACE axis port=fft_to_aie_1
