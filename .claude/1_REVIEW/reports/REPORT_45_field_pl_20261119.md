@@ -26,6 +26,24 @@ is an upper bound).
 | D. 4 lanes instead of 8 | send/recv ~half: ~2 K LUT, 36 DSP | PL floor per pass doubles (send 4,096 cycles per band); AIE-bound time doubles: **3.6 → 7.2 ms** at cascade 1 |
 | E. one pass type at a time | nothing | the module already time-shares one datapath across all six passes |
 
+**Built (8885f8d, Mark 2026-11-19): A as "8 shared dividers", not reciprocal.** Passes 3 and 5 take two cycles a
+beat in `load_band` with 8 `fdiv` cores instead of 16; the other four passes are unchanged. The DDR read moved into
+its own process `read_band` (a conditional read lost the 2,048-beat burst, HLS 214-232; restored). Still
+bit-identical to `field_solve`'s rounding (`make -C pl test` 8/8 with a 4th mutant on the half-beat index;
+`check-efield` 3/3, rel_rms unchanged). Vivado OOC synth (`build02:/pub/scratch/msears/ef_v3`):
+
+| | LUT | FF | DSP | RAMB18 | OOC period |
+|---|---|---|---|---|---|
+| before (`ef_v2`) | 48,792 | 37,173 | 120 | 497 | 3.485 ns |
+| **8 dividers (`ef_v3`)** | **37,765** | 31,742 | **96** | 469 | 3.485 ns |
+| `load_band` alone | 27,652 → 15,142 | | 48 → 24 | 56 → 16 | |
+
+−11.0 K LUT (−23 %). Not routed, so no slice count; scaled from `ef_v2`'s 11,547, roughly 9 K. Time: the two scaling
+passes now cost 4,096 cycles a band, PL per iteration 1.70 → ~2.24 ms; free against the AIE at cascade 1
+(0.60 ms per pass), +~0.35 ms per iteration at cascade 3 (0.39 ms per pass). Separately, C-synth reports **no burst
+on the transposed write** (`write_beats`, 214-229, also before this change); its DDR efficiency is unmeasured.
+Meow.
+
 A + B is the smallest version worth building: roughly 25-30 K LUT and ~180 RAMB36, perhaps ~8-9 K slices, at no
 time cost. It still does not fit a top at 88.9 % of slices; the field solve needs the top to shrink first (the
 top's own routing problem), or a second kernel / time-shared region. **Decision for Mark** (open question).
