@@ -18,7 +18,7 @@ BUILD     = build
 # -MMD -MP: a header edit rebuilds exactly the harnesses that include it. Meow.
 DEPFLAGS  = -MMD -MP
 
-HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test
+HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants
 BINS      = $(addprefix $(BUILD)/, $(HARNESSES))
 
 .PHONY: test clean
@@ -47,6 +47,19 @@ HLS_INC ?= /tools/Xilinx/Vitis_HLS/2022.2/include
 $(BUILD)/hpwl_gradient_CU_fixed_test: hpwl_gradient_CU_test.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -isystem $(HLS_INC) -Wno-unknown-pragmas -DPL_WA_FIXED -o $@ $<
+
+# efield_CU_test: the AXIS beat type needs Vitis HLS's headers (header-only), and the reference is sw_only's own
+# DCT.cpp, linked. EFIELD_SRC lets efield_mutants.sh put a patched module first on the include path. Meow.
+EFIELD_INC = $(if $(EFIELD_SRC),-I$(EFIELD_SRC)) $(INCLUDES) -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label \
+             -I../../host/src/common/include -I../../host/src/sw_only/include
+$(BUILD)/efield_CU_test: efield_CU_test.cpp ../../host/src/sw_only/src/DCT.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(EFIELD_INC) -o $@ $^
+
+# efield_mutants: three code mutants of efield_CU, each must make efield_CU_test fail. Meow.
+$(BUILD)/efield_mutants: efield_mutants.sh
+	@mkdir -p $(BUILD)
+	@printf '#!/bin/bash\nexec bash %s\n' "$(abspath efield_mutants.sh)" > $@ && chmod +x $@
 
 $(BUILD)/%: %.cpp
 	@mkdir -p $(BUILD)

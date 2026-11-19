@@ -22,6 +22,8 @@
 #   make bank-fifo-model  build/bank_fifo_model: #48, a FIFO in front of every bank (Mark), on a real run.
 #   make check-density-force  #48 step 3: density_force_CU vs separable_force, bit for bit, both axes, on the 44
 #                         designs at grid <= 1024, 30 iterations in, with mutants (test/density_force_check.sh). JOBS=n.
+#   make check-efield     #45: efield_CU (field solve on the PL, AIE FFT stood in by software) vs Placer::field_solve
+#                         at grid 1024 on mgc_fft_a, adaptec1, bigblue4, rel_rms bounds (test/efield_check.sh).
 #   make gather-read-model  #48 step 2: the force gather's field reads from the 64 dual-port banks, cells per
 #                         cycle at 2/4/8 lanes, in-order vs out-of-order issue, 4 designs (model/gather_read_model.sh).
 #   make check-wa-fixed   the fixed-point WA model (placer/wa_fixed.cpp) vs a double reference on mgc_fft_a: 32-bit
@@ -77,7 +79,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-efield check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
 check-wa-fixed: $(BUILD)/sw_flat_place
 	bash test/wa_fixed_check.sh
 
@@ -100,6 +102,14 @@ check-density-force: $(BUILD)/density_force_check
 
 $(BUILD)/density_force_check.o: CPPFLAGS += -Ipacker
 $(BUILD)/density_force_check: $(BUILD)/flat_database.o $(BUILD)/density_force_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+# efield_CU's AXIS beat needs Vitis HLS's headers (header-only); its AIE stand-in is pl/test's. Meow.
+check-efield: $(BUILD)/efield_check
+	bash test/efield_check.sh
+
+$(BUILD)/efield_check.o: CPPFLAGS += -I$(REPO)/pl/test -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label
+$(BUILD)/efield_check: $(BUILD)/flat_database.o $(BUILD)/efield_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 gather-read-model: $(BUILD)/gather_read_model
