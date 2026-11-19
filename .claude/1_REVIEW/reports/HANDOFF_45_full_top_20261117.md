@@ -201,7 +201,7 @@ Reading: a CU that closes alone in a compact region is pulled apart here by the 
 (URAM 83 %; RAMB36-equivalent ~601 of 967, 62 %, of which ~215 are in the 24 m_axi adapters; DSP 53 %) and by its m_axi NMUs, and its internal
 paths become cross-die wires. The fix is placement (one region per CU) or fewer hard blocks, not CU-internal timing.
 
-### 4.3 Remedy: per-CU Pblocks + smaller table adapters (`ft_cu`, dd9d483, running)
+### 4.3 Remedy: per-CU Pblocks + smaller table adapters (`ft_cu`)
 
 - **m_axi adapters.** Measured per bundle in `ft_pb`: a 512-bit read-only adapter is 7 RAMB36 + 1 RAMB18, write-only 8,
   read+write 15 + 1; the count is set by the 512-bit width (15 RAMB18 per direction), so fewer outstanding reads save
@@ -216,6 +216,10 @@ paths become cross-die wires. The fix is placement (one region per CU) or fewer 
   and X1Y4; each CU owns the logic sites of its rectangle (table in the script). Fit checked before the link with
   `route/pblock_check.tcl` on `ft_pb`'s checkpoint: own-cell LUT gradient 40 %, step 56 %, deposit 66 %, combine 45 %,
   gather 41 %; URAM 256 / 283; DSP worst gather 238 / 332. m_axi adapters, control and top-level float ops float.
+- **`ft_cu` (dd9d483) failed at place_design after ~4.5 h: HDPR-18, 200+ cells.** Each density bank's HLS wrapper
+  (`rho_URAM_*_U`) holds address-mux LUTs as well as its URAM, and a URAM-only Pblock cannot range a SLICE cell. The
+  fit check reported utilization only, so it passed. Fix: the bank Pblocks take only the URAM primitive (the wrapper's
+  LUTs float), and `pblock_check.tcl` now runs `report_drc -checks HDPR-18` and exits 1 on any violation.
 
 ## Progress log
 - 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
@@ -233,6 +237,7 @@ paths become cross-die wires. The fix is placement (one region per CU) or fewer 
   workaround; `check-device-loop BACKEND=xrt TARGET=sw_emu WA_ARITH=fixed FIELD=on`), mgc_fft_a, 12 iterations incl.
   initialization: **PASS bit-exact, 4 mutants caught** (median sw_emu iteration 3.6 s; host field solve 12.5 ms at grid 256).
   Needs PLATFORM_REPO_PATHS=~/xilinx_local/opt/xilinx/platforms and Vitis + XRT sourced (not in a non-login shell).
+- 2026-11-19 01:07 `ft_cu` failed place_design (HDPR-18: bank wrapper LUTs in URAM-only Pblocks). Fixed; section 4.3.
 - 2026-11-18 ~20:30 `ft_cu` launched (dd9d483: per-CU Pblocks + small table adapters), 250 MHz, post-route
   phys_opt. Section 4.3.
 - 2026-11-18 12:34 `ft_pb` routed: WNS -0.551, 88,960 failing, xclbin written; `ft_nopb` failed DRC (one unrouted net),

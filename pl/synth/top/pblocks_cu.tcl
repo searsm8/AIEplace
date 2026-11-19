@@ -96,7 +96,9 @@ foreach {region bank_cols} $bank_groups {
     set urams 0
     foreach u $bank_cols {
         for {set r 0} {$r < 8} {incr r} {
-            set uram [get_cells -quiet $kernel/[bank_instance [expr {8 * $u + $r}]]]
+            # The URAM primitive only: the bank's HLS wrapper also holds address-mux LUTs, which a URAM-only Pblock
+            # cannot range (HDPR-18 failed ft_cu's place after 4.5 h); those LUTs float. Meow.
+            set uram [get_cells -quiet -hierarchical -filter "NAME =~ $kernel/[bank_instance [expr {8 * $u + $r}]]/* && PRIMITIVE_TYPE =~ BLOCKRAM.URAM.*"]
             if {[llength $uram]} { add_cells_to_pblock $pb $uram; incr urams }
         }
     }
