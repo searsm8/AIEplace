@@ -17,6 +17,9 @@ status. **Never rewrite an entry; annotate.** The retraction trail is the point.
 
 ---
 
+## 2026-11-16 — partial-top snapshot shed from summary.md (superseded by the per-CU routed state)
+**Partial top (11-05, Mark):** `pl/src/top.cpp` = `hpwl_gradient_CU` + `iteration_update_CU`, one launch per iteration (STEP, HPWL x, y, COMBINE), 24 ports, 1,238 DSP; bit-exact vs sw_flat `field = "off"` 5/5 over 4 launches (`check-top`) and in RTL co-sim; Vivado OOC 3.203 ns, 344 K LUT, 256 URAM; **routed 250 MHz fails, WNS -0.561 ns, congestion**; each CU closes alone (update CU +0.021 ns, itself congested). **11-10: with the update CU split into `update_combine_CU` + `update_step_CU`, the top routes to WNS -0.015 ns, 6 endpoints.** Next: close timing, then XRT host loop, card ([[HANDOFF_45_partial_top_20261105.md]]).
+
 ## 2026-10-19 — evicted from summary.md: the 2026-08-25 golden headline, superseded by #46's re-score
 
 New goldens `GOLDEN_sw_only_frozen_20261019` / `GOLDEN_mms_sw_only_frozen_20261019` (`077b4c4`: nets ≤ 96

@@ -196,7 +196,14 @@ touch one, check here first.
   (`host/sw_flat/placer/wa_fixed.cpp`, gate `make -C host/sw_flat check-wa-fixed`) and beat-loop prototype
   (`pl/synth/hpwl_fixed/`) merged to `pl_algo` 2026-11-12 (`87fdecb`); **`wa_arith` still defaults to float
   and `hpwl_gradient_CU` is still float.** 44-design suite not run
-  ([[REPORT_45_wa_fixed_cost_benefit_20261111.md]]). Meow.
+  ([[REPORT_45_wa_fixed_cost_benefit_20261111.md]]).
+  **Amended 2026-11-19 by Mark: R24n36 is the intended build and the default going forward.** R24n36 = R24 with
+  36-bit slot words (`node_bits=36`), saturating, with a saturation counter every gate asserts is zero; it keeps the
+  CU at float's 256 URAM. Built: `hpwl_gradient_CU` behind `PL_WA_FIXED`, bit-exact vs the model 5/5, RTL co-sim,
+  routed alone at 250 MHz WNS +0.028 ns, 288 DSP ([[REPORT_45_cu_r24_20261112.md]]). Headroom over whole placements:
+  worst ISPD 29 of 36 bits; mms/bigblue4 35 of 36 (MMS parked). 44-design suite (R24, 48-bit words): post-DP within
+  ±0.5 % of float on 41 of 43 ([[REPORT_45_wa_fixed_quality_20261110.md]]). sw_flat's own default stays float,
+  because `check-placer` pins it bit-identical to sw_only. Meow.
 
 ## pl_algo current state
 **Moving (2026-10-06, #45):** integration restarts in a new top-level `/AIEplace/pl`, slot order
