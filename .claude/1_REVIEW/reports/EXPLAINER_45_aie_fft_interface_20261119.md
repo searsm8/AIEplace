@@ -103,7 +103,18 @@ points at state inside the FFT changing frame to frame. aiesimulator is clean (~
 lane 0 of 8. The obvious difference is that the card ran without `graph.init/run` (free-running). Cause not
 found. This blocks any card run of the field solve. **Q5.**
 
-## 10. Option, not built: two real rows in one complex FFT (forward DCT only)
+## 10. Option, not built: two real rows in one complex FFT (all six passes)
+
+> **Corrected 2026-11-19 (later the same day).** The text below says the inverse passes cannot pack. That holds only
+> for the IDCT form efield_CU uses today (the real part of an FFT of a complex input). In Makhoul's other IDCT form
+> the FFT input is Hermitian, V_k = e^{+iπk/2N}(X_k − i·X_{N−k}) with X_N = 0, so its inverse FFT is **real**; two
+> rows then pack as V_a + i·V_b: row a comes out in the real part, row b in the imaginary part, then the usual
+> unshuffle. IDXST is the same with its input reversal and odd-output sign flip. The inverse FFT comes from the
+> forward one, ifft(V) = conj(fft(conj V))/N, so the AIE still runs only a forward FFT. Checked in double against
+> the golden's definitions: `pl/src/modules/efield/check_real_fft_packing.py` (DCT, IDCT, IDXST packed two rows per
+> FFT, and the DCT as one row in an N/2-point FFT; all ~1e-13). So **all six passes pack: 3,072 frames per
+> iteration instead of 6,144 (−50 %)**, not 4,096. The inverse passes' pre-step needs X_k and X_{N−k} together,
+> which the PL row buffer already holds. Meow.
 The forward DCT frames have imaginary part 0, so half of every frame on passes 1 and 2 is wasted. Packing
 row a in the real part and row b in the imaginary part, z[n] = x_a[s(n)] + i·x_b[s(n)], gives both
 transforms from one FFT Z:
