@@ -240,7 +240,73 @@ wire-bound, not clock-bound. Spreading logic is no better. Both point at placeme
 per-CU Pblocks (`ft_cu2`, section 4.3) change. `ft_pb230`'s worst path is load_field -> a rho bank's address
 register (crosses CUs); `ft_pb_spread`'s is inside bin_density's drain (a CE fanout).
 
-## 5. R24n36 is the default build (Mark, 2026-11-19)
+### 4.5 Per-CU Pblocks (`ft_cu2`): placed, router refused (014c877)
+
+`ft_cu2` = `ft_cu` with the bank Pblocks taking only the URAM primitive (HDPR-18 fixed; the fit check now runs it).
+R24n36, 250 MHz, HLS 400 MHz. Place completed (Place 46-14 "highly congested"); post-place phys_opt WNS **-0.814**
+(estimated, against `ft_pb`'s initial-route -0.112); route_design stopped after 1 h 31 in initial routing:
+**`[Route 35-3] Design is not routable as its global congestion level is 6`**; no xclbin, only
+`top_wrapper_routed_error.dcp`. Router initial estimate: global SOUTH 128x128 (20.8 % of tiles), long NORTH/SOUTH
+128x128 (22.7 / 27.5 %), against 64x64 global in `ft_pb`. Analysis of the checkpoint (build02
+`/pub/scratch/msears/ft_cu2/die/`; tools `route/pblock_report.tcl`, `die_dump`, `die_view.py`); image
+`.claude/2_ARTIFACTS/die_45_full_top_ft_cu2_20261120.png` (untracked).
+
+- **The Pblocks did what they were meant to.** Each CU is now compact (p5..p95, RPM): combine y 8,512..15,360 (was the
+  full height), step y 1,088..7,680, deposit y 1,216..14,592, gather y 16,576..25,984. No CU Pblock is full: own+foreign
+  LUT gradient 51 %, step 59 %, deposit 69 %, combine 57 %, gather 49 %; URAM gradient 256 / 283, banks 67..89 %.
+- **What did not route is the logic between them.** The level-7 windows (router initial, global SOUTH and long
+  NORTH/SOUTH) span INT X13..90, Y70..271: the middle and right of the die, over combine, the gradient and the floating
+  logic. Their cells: combine_pass 22 %, the kernel's own top-level cells (`top_1/inst`, not in any CU) 16..17 %,
+  deposit 12..21 %. The floating logic (24 m_axi adapters + control: 132,599 primitives; top-level: 23,549) spreads
+  over y 7,232..25,472 between CUs that now sit in the corners. Of the worst 2,000 estimated paths (placed, -0.84
+  .. -0.43 ns), **1,047 start or end in the m_axi/control/top-level logic** (top-level -> m_axi 489, m_axi -> m_axi
+  368, gradient -> m_axi 140, deposit -> m_axi 50); step -> step 602 (the step Pblock X5Y1:X9Y1 is one clock-region
+  row, 5 wide); gradient -> gradient 165.
+- **Combine's Pblock BRAM is 120 / 120, 116 of them foreign**: floating adapter FIFOs filled the BRAM sites of the
+  only Pblock in the middle of the die. Foreign cells in all CU Pblocks: 65 K LUT, 392 RAMB.
+
+**Verdict:** per-CU Pblocks in this layout are worse than `ft_pb` (bank Pblocks only): `ft_pb` routes at -0.551
+(219.7 MHz); `ft_cu2` does not route. Pinning the CUs moved the congestion from inside the CUs to between them, where
+the unpinned adapters, control and top-level logic, and every CU-to-CU stream, have to cross the die.
+
+### 4.6 What limits the full top, ranked (as of `ft_cu2`)
+
+Best routed result so far: `ft_pb`, -0.551 ns at 250 MHz, **Fmax 219.7 MHz**; not timing-safe (no frequency scaling).
+Neither 250 nor 230 MHz is met.
+
+**By CU / structure** (evidence: `ft_pb` failing endpoints and die view, `ft_cu2` congestion and paths):
+1. **Die-wide wire length, not one CU.** In `ft_pb` every CU fails by the same -0.55 ns, paths are ~91 % route delay,
+   median 3 levels. No CU is the critical one; the die is full by slice (88.9 %) at 53 % LUT.
+2. **The shared, unplaced logic: 24 m_axi adapters + control + top-level** (~40 K LUT, ~207 RAMB36 + 17 RAMB18,
+   ~156 K primitives). It talks to every CU; it is half of `ft_cu2`'s worst paths and fills combine's BRAM sites.
+3. **gather_region_slots** (largest share of `ft_pb`'s level-6 windows, 31..40 %, and the most failing endpoints,
+   26,342) and **step_pass** (23,230; in `ft_cu2` its flat one-row Pblock carries 602 of the worst 2,000 paths).
+4. **combine_pass as a hub**: smallest CU (36 K LUT) but connected to the gradient, density and step; 22 % of the cells
+   in `ft_cu2`'s level-7 windows.
+5. hpwl_gradient_CU and bin_density: fail by the same amount but are not the largest share anywhere.
+
+**By hard-block column** (VC1902, `region_map.tcl`):
+- **URAM 384 / 463 (83 %)**: gradient 256 + rho banks 128. The gradient alone takes every right-side URAM column (X5,
+  X7, X9, all rows), so its Pblock (or its cells, without one) is the full height of the die; the banks hold the
+  left URAM columns X1/X3. The tightest resource and the reason no CU can be compact *and* near its URAMs.
+- **RAMB ~601 / 967 RAMB36 eq. (62 %)**, ~215 of them in the m_axi adapters (set by the 512-bit width).
+- **DSP 1,052 / 1,968 (53 %)**, in columns X2..X7 only; gather's 238 / 332 in its Pblock is the fullest.
+- **Slices 88.9 %**: the binding total.
+
+**Remaining remedies, estimated gain** (estimates, not measured unless stated; one build each, ~5..13 h):
+
+| # | remedy | estimated gain | basis / risk |
+|---|---|---|---|
+| A | **Re-link `ft_pb` at 200 MHz** (no other change) | likely closes at 200 (`ft_pb230` Fmax 207.8 MHz) | measured trend: the netlist relaxes with the clock; below the 230 floor Mark set |
+| B | **Per-CU Pblocks + each m_axi adapter pinned in the Pblock of the CU it serves**, combine's Pblock grown | turns `ft_cu2` routable; if CU-internal paths stay compact, better than -0.551, maybe 230..250 | the `ft_cu2` failure is the floating logic (2 above); untested, the CU-to-CU streams still cross |
+| C | **Bank-only Pblocks (`ft_pb`) + soft placement of gather/step only** (two Pblocks, the rest free) | 0..0.2 ns over `ft_pb` | gather and step carry most of `ft_pb`'s failing endpoints; fewer constraints than B |
+| D | **Fix #3: share step and combine hardware** (restricted files; Mark's call) | frees ~36 K LUT, 120 DSP, removes the hub; ~3..4 % of slices | relieves the slice total (1) and the hub (4); does not touch URAM |
+| E | Fewer RAMBs in adapters | ~14 RAMB36 (table bundles, done in `ft_cu2`); more needs LUTRAM-depth buffers that starve streamed ports | small |
+| F | Lower the clock target, or AltSpreadLogic | **measured: none** (`ft_pb230` 207.8 MHz, `ft_pb_spread` 218.2) | |
+
+Order to try, cheapest first: A (a safe fallback xclbin now), then B (the one structural fix the data points at),
+then D if Mark opens the restricted files.
+ (Mark, 2026-11-19)
 
 - `pl/Makefile`: `-DPL_WA_FIXED` unless `WA_FLOAT=1`; default directories `build/$(TARGET)[_top]/`, float
   `build/$(TARGET)[_top]_float/`. `COUNTERS=1` stays float (the counters exist only on the float CU). A `defines.txt`
@@ -293,6 +359,8 @@ register (crosses CUs); `ft_pb_spread`'s is inside bin_density's drain (a CE fan
   every state bit-exact device vs sw_flat, on the R24 range check `[W] slot words saturated 0, at risk 15` (a slot
   word's |lane| sum exceeds the word, so a different summation order could saturate). An R24n36 range margin on parked
   MMS, independent of the flip (the old `WA_ARITH=fixed` runs the same arithmetic); widths unchanged (open question 3).
+- 2026-11-20: `ft_cu2` (014c877, per-CU Pblocks): placed, post-place WNS -0.814, route_design refused after 1 h 31
+  (`Route 35-3`, global congestion 6). Analysis and ranked bottleneck list: sections 4.5, 4.6.
 
 ## Open questions for Mark
 1. lambda_0 per-axis under `combine = "per_axis"` (golden change) vs the one-time read-back this branch uses.
