@@ -38,7 +38,10 @@ bit-identical to `field_solve`'s rounding (`make -C pl test` 8/8 with a 4th muta
 | **8 dividers (`ef_v3`)** | **37,765** | 31,742 | **96** | 469 | 3.485 ns |
 | `load_band` alone | 27,652 → 15,142 | | 48 → 24 | 56 → 16 | |
 
-−11.0 K LUT (−23 %). Not routed, so no slice count; scaled from `ef_v2`'s 11,547, roughly 9 K. Time: the two scaling
+−11.0 K LUT (−23 %). **Routed alone at 250 MHz (`build02:/pub/scratch/msears/ef_v3r`, 2026-11-20): WNS +0.034 ns,
+WHS +0.011 ns, 0 failing endpoints (21 within 0.1 ns, worst in `load_band`'s pipeline control), 35,733 LUT, 33,628 FF,
+96 DSP, 234.5 BRAM tiles, 0 URAM, 9,347 slices** (`ef_v2`: 11,547 slices, +0.072 ns), no congestion window above
+level 5. Meow. Time: the two scaling
 passes now cost 4,096 cycles a band, PL per iteration 1.70 → ~2.24 ms; free against the AIE at cascade 1
 (0.60 ms per pass), +~0.35 ms per iteration at cascade 3 (0.39 ms per pass). Separately, C-synth reports **no burst
 on the transposed write** (`write_beats`, 214-229, also before this change); its DDR efficiency is unmeasured.
