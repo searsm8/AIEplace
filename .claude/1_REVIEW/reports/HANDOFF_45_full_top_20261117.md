@@ -86,9 +86,10 @@ well above anything routed so far (the partial top was 31 %, failing until w2); 
 ~0 slack. Expect the full top to be congestion-limited, not area-limited.
 
 ### 1.5 Float or R24n36
-**R24n36** for the routed top (`WA_FIXED=1`): 538 fewer DSP than float and the same 256 URAM; float would put DSP at
-~88 %. Float stays buildable (the default `make` and `check-top` / `check-device-loop` float targets keep building
-and passing). Whether the default build flips to R24n36 is Mark's call (open question); this branch does not flip it.
+**R24n36** for the routed top: 538 fewer DSP than float and the same 256 URAM; float would put DSP at ~88 %.
+**Decided by Mark 2026-11-19: R24n36 is the default build** (flipped on this branch, section 5). Float is the opt-in:
+`make -C pl xclbin WA_FLOAT=1` (into `build/..._float/`) and the `-float` check targets. Until that flip the default
+was float and R24n36 was `WA_FIXED=1` / the `-fixed` targets, the names the progress log below uses.
 
 ## 2. Model-level integration (g++)
 **Code.**
@@ -239,6 +240,22 @@ wire-bound, not clock-bound. Spreading logic is no better. Both point at placeme
 per-CU Pblocks (`ft_cu2`, section 4.3) change. `ft_pb230`'s worst path is load_field -> a rho bank's address
 register (crosses CUs); `ft_pb_spread`'s is inside bin_density's drain (a CE fanout).
 
+## 5. R24n36 is the default build (Mark, 2026-11-19)
+
+- `pl/Makefile`: `-DPL_WA_FIXED` unless `WA_FLOAT=1`; default directories `build/$(TARGET)[_top]/`, float
+  `build/$(TARGET)[_top]_float/`. `COUNTERS=1` stays float (the counters exist only on the float CU). A `defines.txt`
+  stamp in each build directory rebuilds the .xo when the defines change, so a directory built float before the flip
+  is not reused as fixed. `WA_FIXED` is gone (was the opt-in).
+- `host/sw_flat`: `check-top`, `check-record-stream`, `check-device-loop` (`WA_ARITH ?= fixed`) and `check-top-full`
+  run R24n36; `check-top-float`, `check-record-stream-float`, `check-device-loop-float`, `check-top-full-float` the
+  float CU. The scripts default to `WA_ARITH=fixed`; `device_loop_check.sh` takes the xclbin from
+  `pl/build/$TARGET_top[_float]/`.
+- `vck5000/tools/dse.py --placer sw_flat_device`: `wa_arith = "fixed"` at the R24n36 widths (from
+  `wa_fixed_quality.R24N36`); `--set sw_flat.wa_arith=float` gets the float CU.
+- `pl/synth/top/synth_check.tcl` and `route/build.sh` follow (`WA_FLOAT` / `FLOAT=1` opt in to float).
+- **Not changed:** sw_flat's own `wa_arith` default in `setup.cpp` (float; check-placer pins sw_flat to sw_only).
+- Gates: see the progress log.
+
 ## Progress log
 - 2026-11-17 00:00: plan written; baseline `check-top` (field off) 5/5 PASS on c536949.
 - 01:30: `top_check` field on, R24n36, mgc_fft_a: PASS 30 launches first try ([R] 65,536 bins, [F] 131,072 values,
@@ -267,7 +284,19 @@ register (crosses CUs); `ft_pb_spread`'s is inside bin_density's drain (a CE fan
   `ft_nopb` (no Pblocks, control), /pub/scratch/msears/<run>.
 - build02 unreachable (ssh banner timeout) 00:00 .. ~04:00; asked for the tunnel. Local C-synth (R24n36, 2.5 ns) running:
   only small-table loops miss II = 1 (read_segments, gather_table: struct reads on narrow gmem0; slow_tiles as before).
+- 2026-11-19/20: R24n36 default flip (section 5), gates (logs /tmp/tf/gates_flip/): PASS `make -C pl test`, `check-top`
+  / `-float`, `check-top-full` / `-float`, `check-record-stream` / `-float`, `check-device-loop` model field on (5
+  designs, 32 it), `check-device-loop-float` model field on (44), `check-placer`, `check-density-force`,
+  `check-bin-density`; `make -C pl xclbin KERNEL=top TARGET=sw_emu` builds `build/sw_emu_top/` with `-DPL_WA_FIXED`;
+  `check-device-loop-float BACKEND=xrt` without the float xclbin stops naming `WA_FLOAT=1`. **43/44, not 44:**
+  `check-device-loop` model field off and XRT sw_emu field on (all mutants caught) both fail only **mms/newblue3**,
+  every state bit-exact device vs sw_flat, on the R24 range check `[W] slot words saturated 0, at risk 15` (a slot
+  word's |lane| sum exceeds the word, so a different summation order could saturate). An R24n36 range margin on parked
+  MMS, independent of the flip (the old `WA_ARITH=fixed` runs the same arithmetic); widths unchanged (open question 3).
 
 ## Open questions for Mark
 1. lambda_0 per-axis under `combine = "per_axis"` (golden change) vs the one-time read-back this branch uses.
-2. Flip the default build to R24n36 (`WA_FIXED=1`)?
+2. ~~Flip the default build to R24n36?~~ Answered 2026-11-19 (Mark): yes; done in section 5. sw_flat's own `wa_arith`
+   default stays float (check-placer pins sw_flat to sw_only).
+3. mms/newblue3 has 15 R24n36 slot words "at risk" (no saturation, all state bit-exact). Widen the slot word, or accept
+   it while MMS is parked? This branch accepts it.

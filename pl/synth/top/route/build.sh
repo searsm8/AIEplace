@@ -23,8 +23,8 @@ link_opts="$link_opts --advanced.param compiler.skipTimingCheckAndFrequencyScali
 [ "${POST_PHYS_OPT:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore"
 [ -n "${PLACE_DIRECTIVE:-}" ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=$PLACE_DIRECTIVE"
 hw=build/hw_full_top
-fixed=$([ "${FLOAT:-0}" = 1 ] || echo 1)
-make -C pl xclbin TARGET=hw SAVE_TEMPS=1 KERNEL=top WA_FIXED=$fixed HW_DIR=$hw      KERNEL_FREQ_HZ=$freq HLS_FREQ_HZ=$hls_freq "LINK_OPTS_hw=$link_opts" > build.log 2>&1
+float=$([ "${FLOAT:-0}" = 1 ] && echo 1)
+make -C pl xclbin TARGET=hw SAVE_TEMPS=1 KERNEL=top WA_FLOAT=$float HW_DIR=$hw      KERNEL_FREQ_HZ=$freq HLS_FREQ_HZ=$hls_freq "LINK_OPTS_hw=$link_opts" > build.log 2>&1
 echo $? > build.done
 impl=$dir/pl/$hw/_x/link/vivado/vpl/prj/prj.runs/impl_1
 dcp=$(ls $impl/*_postroute_physopt.dcp $impl/*_routed.dcp 2>/dev/null | head -1)

@@ -2,14 +2,15 @@
 # top_check.sh -- runs build/top_check (pl/src/top.cpp vs sw_flat, bit for bit, over consecutive launches) on the D6
 # config of each design, with the device's arithmetic.
 #
-#   [WA_ARITH=fixed] [FIELD=on] top_check.sh [suite/name ...]
+#   [WA_ARITH=fixed|float] [FIELD=on] top_check.sh [suite/name ...]
 #
 # FIELD=off (default): field = "off", the partial top's check (STEP, HPWL, COMBINE; zero forces), 4 launches.
 # FIELD=on: the full top -- DEPOSIT, the host's field solve from the device's rho, GATHER -- with the density CU's
 #   arithmetic (deposit = "fixed", bin_index = "multiply", force_sum = "separable", overflow_map = "snapshot",
 #   fixed_base = "exact", slot_order deposit), grid capped at 1024, 30 launches from iteration 1; then each host mutant
 #   (TOP_MUTANT) on the first design, which must FAIL.
-# WA_ARITH=fixed: the top with the R24n36 hpwl_gradient_CU (build/top_check_fixed) vs wa_arith = "fixed" at R24n36.
+# WA_ARITH=fixed (default): the top with the R24n36 hpwl_gradient_CU (build/top_check_fixed) vs wa_arith = "fixed" at
+# R24n36. WA_ARITH=float: the float CU (build/top_check).
 # Logs in build/top[_fixed][_field]_runs/. Exits non-zero unless every design passes and every mutant fails. Meow.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -17,7 +18,7 @@ CHECK=("$HERE/../build/top_check")
 WORK=$HERE/../build/top_runs
 FIELD=${FIELD:-off}
 EXTRA=
-if [[ ${WA_ARITH:-float} == fixed ]]; then
+if [[ ${WA_ARITH:-fixed} == fixed ]]; then
     CHECK=("$HERE/../build/top_check_fixed"); WORK=$HERE/../build/top_fixed_runs
     R24=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import wa_fixed_quality as q; print(q.R24N36)" 2>/dev/null)
     [[ $R24 == name=R24n36,* ]] || { echo "FAIL: could not read the R24n36 widths from wa_fixed_quality.py"; exit 1; }

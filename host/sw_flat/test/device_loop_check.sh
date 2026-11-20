@@ -3,14 +3,15 @@
 # from the initial placement through ITERATIONS iterations) on the D6 config of each design, with the device's
 # arithmetic. Then each host mutant on the first design: the check must FAIL on every one.
 #
-#   [BACKEND=xrt|model] [TARGET=sw_emu|hw_emu|hw] [XCLBIN=top.xclbin] [ITERATIONS=12] [FIELD=off|on] [WA_ARITH=float|fixed]
+#   [BACKEND=xrt|model] [TARGET=sw_emu|hw_emu|hw] [XCLBIN=top.xclbin] [ITERATIONS=12] [FIELD=off|on] [WA_ARITH=fixed|float]
 #   device_loop_check.sh [suite/name ...]
 #     default designs: mgc_fft_a (small) and bigblue3 (2 chunks, 50 K borrowed copies)
 #
 # FIELD=off (default): field = "off", the partial top's loop. FIELD=on: the full top (DEPOSIT, the host's field solve,
 # GATHER) with the density CU's arithmetic and the grid capped at 1024; adds the lambda_after_schedule mutant.
-# WA_ARITH=fixed: the R24n36 gradient CU (the _fixed binaries) vs wa_arith = "fixed" at R24n36.
-# BACKEND=xrt: the `top` kernel through XRT, XCLBIN default ../../../pl/build/$TARGET_top[_fixed]/top.xclbin; sw_emu and
+# WA_ARITH=fixed (default): the R24n36 gradient CU (the _fixed binaries) vs wa_arith = "fixed" at R24n36; float: the
+# float CU.
+# BACKEND=xrt: the `top` kernel through XRT, XCLBIN default ../../../pl/build/$TARGET_top[_float]/top.xclbin; sw_emu and
 # hw_emu set XCL_EMULATION_MODE, hw takes the card from XRT_DEVICE_BDF. BACKEND=model: top() in g++.
 # Logs in build/device_loop_runs/<backend>[_fixed][_field]/. Exits non-zero unless every design passes and every
 # mutant fails. Meow.
@@ -21,14 +22,14 @@ TARGET=${TARGET:-sw_emu}
 ITERATIONS=${ITERATIONS:-12}
 FIELD=${FIELD:-off}
 [[ -z $FIELD ]] && FIELD=off
-WA_ARITH=${WA_ARITH:-float}
-[[ -z $WA_ARITH ]] && WA_ARITH=float
+WA_ARITH=${WA_ARITH:-fixed}
+[[ -z $WA_ARITH ]] && WA_ARITH=fixed
 DESIGNS=("$@")
 [[ ${#DESIGNS[@]} -eq 0 ]] && DESIGNS=(ispd2015/mgc_fft_a ispd2005/bigblue3)
 
-SUFFIX= EXTRA_TOML= MAX_GRID=
+SUFFIX= EXTRA_TOML= MAX_GRID= PL_SUFFIX=_float
 if [[ $WA_ARITH == fixed ]]; then
-    SUFFIX=_fixed
+    SUFFIX=_fixed PL_SUFFIX=
     R24=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import wa_fixed_quality as q; print(q.R24N36)" 2>/dev/null)
     [[ $R24 == name=R24n36,* ]] || { echo "FAIL: could not read the R24n36 widths from wa_fixed_quality.py"; exit 1; }
     EXTRA_TOML=$(printf 'wa_arith = "fixed"\nwa_widths = "%s"\n' "$R24")
@@ -43,8 +44,8 @@ else
 fi
 
 if [[ $BACKEND == xrt ]]; then
-    XCLBIN=${XCLBIN:-$(cd "$HERE/../../../pl" && pwd)/build/${TARGET}_top$SUFFIX/top.xclbin}
-    [[ -f $XCLBIN ]] || { echo "no $XCLBIN: run make -C pl xclbin KERNEL=top TARGET=$TARGET${SUFFIX:+ WA_FIXED=1}"; exit 2; }
+    XCLBIN=${XCLBIN:-$(cd "$HERE/../../../pl" && pwd)/build/${TARGET}_top$PL_SUFFIX/top.xclbin}
+    [[ -f $XCLBIN ]] || { echo "no $XCLBIN: run make -C pl xclbin KERNEL=top TARGET=$TARGET${PL_SUFFIX:+ WA_FLOAT=1}"; exit 2; }
     CHECK=("$HERE/../build/device_loop_check${SUFFIX}_xrt")
     EXTRA=("$XCLBIN")
     WORK=$HERE/../build/device_loop_runs/$TARGET$SUFFIX

@@ -11,7 +11,7 @@
     python3 tools/dse.py --resume results/DSE_<ts>
     python3 tools/dse.py --gp-only                         # GP only, skip the LG+DP score
     python3 tools/dse.py --designs tier1 --dry-run         # list the runs, launch nothing
-    python3 tools/dse.py --placer sw_flat_device --grid 1024 --set sw_flat.wa_arith=fixed
+    python3 tools/dse.py --placer sw_flat_device --grid 1024 --set sw_flat.wa_arith=float   # the float CU
 
 Three ways to say what to run, and no others:
   --designs   a design list; grid and target_density come from tools/benchmarks.py (XPlace's
@@ -55,7 +55,7 @@ fails in seconds, not after bigblue4.
 
 --placer picks the GP binary (#45): sw_only (default), or host/sw_flat's sw_flat_place, phase 1 only. Its
 runs are D6 (enable_backtracking and enable_phase2 forced off), `sw_flat_device` adds the device-arithmetic
-[sw_flat] switches of host/sw_flat/test/sum_order_drift.py, and `--set sw_flat.<key>=...` sets any other.
+[sw_flat] switches of host/sw_flat/test/sum_order_drift.py with the R24n36 gradient (wa_arith = "fixed"), and `--set sw_flat.<key>=...` sets any other.
 sw_flat writes no gp_only.csv, so dse.py appends its row from the run's final.txt (sw_flat_gp_row).
 """
 
@@ -82,7 +82,10 @@ EXE_PATH = "build/hw/host/sw_only/aieplace_sw_only.exe"
 SW_FLAT_PATH = "../host/sw_flat/build/sw_flat_place"
 sys.path.insert(0, "../host/sw_flat/test")
 from sum_order_drift import VARIANTS as SW_FLAT_VARIANTS  # noqa: E402
-SW_FLAT_DEVICE = SW_FLAT_VARIANTS["pl+Bprime+fixed+mul+sep+axis"]   # the golden hpwl_gradient_CU etc. are checked against
+from wa_fixed_quality import R24N36  # noqa: E402
+# The golden the device CUs are checked against; the gradient is R24n36 fixed point, the device default (Mark,
+# 2026-11-19). sw_flat's own wa_arith default stays float: check-placer pins it to sw_only. Meow.
+SW_FLAT_DEVICE = {**SW_FLAT_VARIANTS["pl+Bprime+fixed+mul+sep+axis"], "wa_arith": "fixed", "wa_widths": R24N36}
 TEMPLATE_PATH = "../host/src/sw_only/default_config.toml"
 BENCH_ROOT = "../host/benchmarks"
 
