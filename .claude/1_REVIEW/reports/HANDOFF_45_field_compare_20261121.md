@@ -87,6 +87,12 @@ which is likely what sets his 4.69 ms rather than his compute.
   measurement first.
 
 ## Open
+- **Our card run HANGS (2026-11-21):** every launch times out, and nothing is written to SCRATCH/EX/EY (pass 1
+  stalls before its first band is written). Geert's xclbin passes on the same card before and after it. Ruled out:
+  the AIE graph (aiesimulator on the compiled hw graph returns both frames on all 8 lanes at 128-bit PLIO), and the
+  memory mapping (both ports on MC_NOC0). Suspect: efield_CU itself, never RTL co-simulated, with HLS 200-1614
+  ("Cosimulation may deadlock ... dataflow_in_loop_bands") on its band DATAFLOW. Test in progress: `LOOPBACK=1`
+  build (fft_loopback in place of the AIE) on the card; if that also hangs, the PL is at fault.
 - **Our card run (TBD):** time per field solve and accuracy. Resources and clock are in (above; reports in
   `.claude/2_ARTIFACTS/efield_card/`). The XRT host build on vck is not yet exercised.
 - His DDR-bound inference: confirm with a profile, or by timing 1 vs 6 workers.
