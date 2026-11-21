@@ -92,10 +92,9 @@ struct Device {
         run.start();
         const ert_cmd_state state = run.wait(std::chrono::duration_cast<std::chrono::milliseconds>(LAUNCH_TIMEOUT));
         ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        if (state != ERT_CMD_STATE_COMPLETED) return false;
         bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
         bo.read(memory.data());
-        return true;
+        return state == ERT_CMD_STATE_COMPLETED;
     }
 };
 #else
@@ -151,7 +150,20 @@ int main(int argc, char** argv) {
             printf("%s [3] %s launch %d: %s in %.3f ms\n", done ? "ok  " : "FAIL", map, launch,
                    done ? "done" : "NOT DONE (timeout)", ms);
             ok &= done;
-            if (!done) continue;
+            if (!done) {
+                // How far a hung kernel got: DDR was NaN before the launch, so finite floats are what it wrote. Meow.
+                for (int index = 0; index < NUM_REGIONS; index++) {
+                    const float* got = region(memory, index);
+                    size_t finite = 0, first_nan = REGION_FLOATS;
+                    for (size_t i = 0; i < REGION_FLOATS; i++) {
+                        if (std::isfinite(got[i])) finite++;
+                        else if (first_nan == REGION_FLOATS) first_nan = i;
+                    }
+                    printf("[info] %s launch %d %-8s finite %zu of %zu, first non-finite at %zu (column %zu)\n", map,
+                           launch, REGION_NAMES[index], finite, REGION_FLOATS, first_nan, first_nan / GRID);
+                }
+                return 1;   // later launches would queue behind the hung one. Meow.
+            }
 
             for (int index = 0; index < NUM_REGIONS; index++) {
                 const Error e = compare(region(memory, index), region(model, index), REGION_FLOATS);

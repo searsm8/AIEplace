@@ -4,7 +4,10 @@
 # two field solves compare on the same flow (#45):
 #   aiecompiler -> libadf.a;  v++ -c (HLS at HLS_FREQ_HZ) -> .xo;  v++ -l (link at KERNEL_FREQ_HZ) -> .xsa;  v++ -p.
 #
-#   bash pl/synth/efield_card/build.sh [TARGET=hw|sw_emu] [STOP_AFTER=aie|xo|xsa]
+#   bash pl/synth/efield_card/build.sh [TARGET=hw|sw_emu] [STOP_AFTER=aie|xo|xsa] [LOOPBACK=1]
+#
+# LOOPBACK=1 links the PL fft_loopback (efield_CU/loopback.ini) instead of the AIE graph: no FFT, so the values are
+# wrong, but the card then shows whether efield_CU itself completes (default OUT build/efield_card_loopback/<TARGET>).
 #
 # Outputs in OUT (default build/efield_card/<TARGET>), Vivado's temps in SCRATCH; the .xsa and .xclbin are written
 # into SCRATCH and copied (v++ once lost a routed .xsa moving it to the NFS home, geert_field/build.sh). Each step
@@ -14,7 +17,9 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(realpath "$HERE/../../..")
 TARGET=${TARGET:-hw}
 STOP_AFTER=${STOP_AFTER:-}
-OUT=$(realpath -m "${OUT:-$REPO/build/efield_card/$TARGET}")
+LOOPBACK=${LOOPBACK:-0}
+[[ $LOOPBACK == 1 ]] && DEFAULT_OUT=$REPO/build/efield_card_loopback/$TARGET || DEFAULT_OUT=$REPO/build/efield_card/$TARGET
+OUT=$(realpath -m "${OUT:-$DEFAULT_OUT}")
 SCRATCH=$(realpath -m "${SCRATCH:-$OUT/scratch}")
 VITIS=${VITIS:-/tools/Xilinx/Vitis/2022.2}
 DSPLIB=${DSPLIB:-/tools/Xilinx/Model_Composer/2022.2/tps/xf_dsp}
@@ -50,7 +55,23 @@ finish() {
     return 0
 }
 
-if step aie; then
+if [[ $LOOPBACK == 1 ]]; then
+    LINK_INPUTS=("$OUT/fft_loopback.xo")
+    LINK_CONFIG=$REPO/pl/synth/efield_CU/loopback.ini
+    PACKAGE_INPUTS=()
+else
+    LINK_INPUTS=("$OUT/libadf.a")
+    LINK_CONFIG=$HERE/efield_link.ini
+    PACKAGE_INPUTS=("$OUT/libadf.a")
+fi
+
+if [[ $LOOPBACK == 1 ]] && step loopback_xo; then
+    "${VPP[@]}" -c -I "$REPO/pl/src" -k fft_loopback --hls.clock "$HLS_FREQ_HZ:fft_loopback" \
+        "$REPO/pl/synth/efield_CU/fft_loopback.cpp" -o "$OUT/fft_loopback.xo"
+    finish loopback_xo
+fi
+
+if [[ $LOOPBACK != 1 ]] && step aie; then
     (cd "$SCRATCH" && aiecompiler --target=$AIE_TARGET --platform="$PLATFORM" \
         --include="$VITIS/aietools/include" \
         --include="$DSPLIB/L1/include/aie" --include="$DSPLIB/L1/src/aie" --include="$DSPLIB/L1/tests/aie/inc" \
@@ -68,16 +89,16 @@ fi
 if step xsa; then
     # no_bufg: opt_design otherwise promotes a high-fanout enable to a BUFG the dynamic region cannot place
     # (HDPR-18), as in efield_CU's standalone route. Meow.
-    "${VPP[@]}" -l --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --config "$HERE/efield_link.ini" \
+    "${VPP[@]}" -l --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --config "$LINK_CONFIG" \
         --clock.freqHz "$KERNEL_FREQ_HZ:efield_CU_top_1" \
         --vivado.prop "run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$REPO/pl/synth/efield_CU/no_bufg.tcl" \
-        "$OUT/efield_CU_top.xo" "$OUT/libadf.a" -o "$SCRATCH/efield_card.xsa"
+        "$OUT/efield_CU_top.xo" "${LINK_INPUTS[@]}" -o "$SCRATCH/efield_card.xsa"
     cp "$SCRATCH/efield_card.xsa" "$OUT/efield_card.xsa"
     finish xsa
 fi
 
 if step xclbin; then
-    "${VPP[@]}" -p --package.out_dir "$SCRATCH/package" "$OUT/efield_card.xsa" "$OUT/libadf.a" \
+    "${VPP[@]}" -p --package.out_dir "$SCRATCH/package" "$OUT/efield_card.xsa" "${PACKAGE_INPUTS[@]}" \
         -o "$SCRATCH/efield_card.xclbin"
     cp "$SCRATCH/efield_card.xclbin" "$OUT/efield_card.xclbin"
     [[ $TARGET == sw_emu ]] && (cd "$OUT" && emconfigutil --platform "$PLATFORM" --nd 1)
