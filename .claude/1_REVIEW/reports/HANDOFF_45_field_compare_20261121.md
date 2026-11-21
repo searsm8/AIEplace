@@ -1,7 +1,9 @@
 # HANDOFF #45: efield_CU vs Geert's field solve, approaches and resources (2026-11-21)
 
-**State: Geert's side measured (card + per-module synthesis). Ours is building on build02 (`~/efield_card`, kit
-27a95e7). The card columns marked TBD fill in once it runs on vck.** Meow.
+**State: Geert's side measured (card + per-module synthesis). Ours is built and routed (build02 `~/efield_card`,
+kit 27a95e7, xclbin 2026-11-21 19:11). The card columns marked TBD fill in once it runs on vck (unreachable since
+2026-11-21 afternoon). Run, from the shared home: `ssh vck 'cd ~/efield_card && bash pl/synth/efield_card/run_card.sh'`.**
+Meow.
 
 ## Bottom line so far
 - His kernel is **~387 K LUT routed (431 K out-of-context synth), against efield_CU's 35.7 K routed**, ~11x.
@@ -28,8 +30,10 @@
 | DDR | one 16 MB buffer, 4 regions, **2 m_axi ports** (read, write) | one 24 MB buffer, 6 regions, **12 m_axi ports** (6 read, 6 write) |
 | row → column | reads a band of 32 rows as one 2,048-beat burst; corner-turns in **BRAM** (~235 tiles); writes one 512-bit beat a cycle | no corner turn on the read: each DDR word holds 16 columns' element n, so a worker streams 16 columns at once by reading **one beat per row at a 4 KB stride**. The transpose is on the write side: a 16x16 register tile (DCT) or a 16 x 1024 reorder buffer (IDCT) |
 | spectral scaling (the divide) | **8 shared fdiv**, passes 3 and 5 take 2 cycles a beat | **16 fdiv per worker = 96**, II = 2 in every IDCT-type pass |
-| clock | link 250 MHz (HLS 300) | 300 MHz achieved (his link.cfg asks 225; v++ picked 300) |
-| resources, routed | **35.7 K LUT, 33.6 K FF, 96 DSP, 234.5 BRAM tiles, 0 URAM, 9,347 slices** (alone, loopback AIE) | **387 K LUT, 448 K FF, 768 DSP, 237 BRAM, 0 URAM; full design 78.7 % of slices** |
+| clock | **300 MHz achieved, WNS +0.092 ns** on the kernel clock (we asked 250; v++ picked the platform's 300) | 300 MHz achieved (his link.cfg asks 225; v++ picked 300) |
+| resources, kernel routed | **35.8 K LUT, 33.7 K FF, 96 DSP, 234 BRAM, 0 URAM** (card build with the real 8-lane AIE) | **387 K LUT, 448 K FF, 768 DSP, 237 BRAM, 0 URAM** |
+| resources, full design routed | **56.8 K LUT, 65.5 K FF, 96 DSP, 266.5 BRAM, 24 AIE tiles; 13.0 % of slices** | 415 K LUT, 492 K FF, 768 DSP, 269 BRAM, 384 AIE tiles; 78.7 % of slices |
+| build time on build02 | link + package ~1.5 h | AIE ~1 h, xo ~20 min, link ~6.5 h |
 | card time per field solve | TBD | **4.69 ms** (first launch 14.3 ms) |
 | card accuracy vs field_solve_reference | TBD | Ex/Ey within 1.6e-6 (x0.25) |
 
@@ -83,7 +87,7 @@ which is likely what sets his 4.69 ms rather than his compute.
   measurement first.
 
 ## Open
-- **Our card run (TBD):** time per field solve, accuracy, routed resources with the real AIE (not the loopback), and
-  the achieved clock.
+- **Our card run (TBD):** time per field solve and accuracy. Resources and clock are in (above; reports in
+  `.claude/2_ARTIFACTS/efield_card/`). The XRT host build on vck is not yet exercised.
 - His DDR-bound inference: confirm with a profile, or by timing 1 vs 6 workers.
 - The 2 potential passes: the placer does not use the potential. Dropping them saves 2 of his 8 passes.
