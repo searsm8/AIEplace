@@ -81,13 +81,17 @@ fi
 if step xsa; then
     python3 "$PL_SRC/generate_link_cfg.py" "$OUT/link.cfg" -d 96
     "${VPP[@]}" -l --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" -I "$PL_SRC/include" --config "$OUT/link.cfg" \
-        "$OUT/density_accelerator.xo" "$OUT/libadf.a" -o "$OUT/geert_field.xsa"
+        "$OUT/density_accelerator.xo" "$OUT/libadf.a" -o "$SCRATCH/geert_field.xsa"
+    # v++ 2022.2 could not move its .xsa from scratch to the NFS home, yet exited 0 and deleted the routed run (6.5 h
+    # lost, 2026-11-21). So it writes into scratch, and the copy home is ours and checked. Meow.
+    cp "$SCRATCH/geert_field.xsa" "$OUT/geert_field.xsa"
     finish xsa
 fi
 
 if step xclbin; then
     "${VPP[@]}" -p --package.out_dir "$SCRATCH/package" "$OUT/geert_field.xsa" "$OUT/libadf.a" \
-        -o "$OUT/geert_field.xclbin"
+        -o "$SCRATCH/geert_field.xclbin"
+    cp "$SCRATCH/geert_field.xclbin" "$OUT/geert_field.xclbin"
     [[ $TARGET == sw_emu ]] && (cd "$OUT" && emconfigutil --platform "$PLATFORM" --nd 1)
     xclbinutil --info --input "$OUT/geert_field.xclbin" > "$OUT/xclbin_info.txt" 2>&1 || true
     finish xclbin
