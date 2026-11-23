@@ -20,7 +20,7 @@
 // pass 2 to pass 5; pass 6 overwrites it. The kernel reads through field_rd and writes through field_wr: two m_axi
 // ports on the same buffer, so one pass datapath serves all six passes with only offsets changing. Meow.
 //
-// One pass, per band of BAND = 32 rows (32 bands), a DATAFLOW of four processes (the legacy dct_transpose_pass,
+// One pass, per band of BAND = 32 rows (32 bands), five processes in two halves (send_pass, recv_pass) (the legacy dct_transpose_pass,
 // vck5000/bring_up/dct_fft_aie, kept where it was verified: fused corner-turn, twiddle ROM, 8 lanes beat-interleaved):
 //   read_band   DDR -> beats_FIFO, one burst of the band's 2,048 beats                  2,048 cycles
 //   load_band   beats -> rows_BRAM, 16 floats a cycle (8 on scaling passes 3, 5)  2,048 (4,096) cycles
@@ -294,7 +294,50 @@ write_beats:
     }
 }
 
-// One pass: every row of the source region transformed, written transposed to the destination region. Meow.
+// The AIE-facing half of a pass: per band, read -> load -> send, a DATAFLOW so band tr + 1 is read and loaded while
+// band tr is sent (rows_BRAM ping-pongs). Meow.
+static void send_pass(const pinrec::SlotBeat* field_rd, int src_beat, int transform, int scale, float forward_scale,
+                      hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
+                      hls::stream<FftBeat>& to3, hls::stream<FftBeat>& to4, hls::stream<FftBeat>& to5,
+                      hls::stream<FftBeat>& to6, hls::stream<FftBeat>& to7) {
+send_bands:
+    for (int tr = 0; tr < NUM_BANDS; tr++) {
+#pragma HLS DATAFLOW
+        // rows_BRAM: 8 lanes x 16 slot banks, 32 bits, one write (load) and one read (send) each: simple dual port. Meow.
+        float rows_BRAM[LANES][2][POINT_BANKS][LANE_FRAME_WORDS];
+#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=1
+#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=2
+#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=3
+#pragma HLS BIND_STORAGE variable=rows_BRAM type=ram_s2p impl=bram
+        hls::stream<pinrec::SlotBeat> beats_FIFO("beats_FIFO");
+#pragma HLS STREAM variable=beats_FIFO depth=4
+        read_band(field_rd, src_beat, tr, beats_FIFO);
+        load_band(beats_FIFO, tr, transform, scale, forward_scale, rows_BRAM);
+        send_band(rows_BRAM, transform, to0, to1, to2, to3, to4, to5, to6, to7);
+    }
+}
+
+// The DDR-facing half: per band, recv -> write, a DATAFLOW so band tr + 1 is received while band tr is written
+// (band_BRAM ping-pongs). band_BRAM: 8 lane banks (recv writes two per lane, write reads two per lane). Meow.
+static void recv_pass(pinrec::SlotBeat* field_wr, int dst_beat, int transform,
+                      hls::stream<FftBeat>& from0, hls::stream<FftBeat>& from1, hls::stream<FftBeat>& from2,
+                      hls::stream<FftBeat>& from3, hls::stream<FftBeat>& from4, hls::stream<FftBeat>& from5,
+                      hls::stream<FftBeat>& from6, hls::stream<FftBeat>& from7) {
+recv_bands:
+    for (int tr = 0; tr < NUM_BANDS; tr++) {
+#pragma HLS DATAFLOW
+        float band_BRAM[LANES][FRAMES_PER_LANE][GRID];
+#pragma HLS ARRAY_PARTITION variable=band_BRAM complete dim=1
+#pragma HLS BIND_STORAGE variable=band_BRAM type=ram_t2p impl=bram
+        recv_band(transform, band_BRAM, from0, from1, from2, from3, from4, from5, from6, from7);
+        write_band(band_BRAM, field_wr, dst_beat, tr);
+    }
+}
+
+// One pass: every row of the source region transformed, written transposed to the destination region. send_pass and
+// recv_pass are separate processes, each over all 32 bands, coupled only through the AIE, as Geert's mm2s / s2mm.
+// One DATAFLOW per band holding both send and recv deadlocked on the card and in co-simulation (cosim_loop.tcl): send
+// of band 0 never started while recv waited on the AIE. Meow.
 static void efield_pass(const pinrec::SlotBeat* field_rd, pinrec::SlotBeat* field_wr, int src_beat, int dst_beat,
                         int transform, int scale, float forward_scale,
                         hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
@@ -304,28 +347,9 @@ static void efield_pass(const pinrec::SlotBeat* field_rd, pinrec::SlotBeat* fiel
                         hls::stream<FftBeat>& from3, hls::stream<FftBeat>& from4, hls::stream<FftBeat>& from5,
                         hls::stream<FftBeat>& from6, hls::stream<FftBeat>& from7) {
 #pragma HLS INLINE off
-bands:
-    for (int tr = 0; tr < NUM_BANDS; tr++) {
 #pragma HLS DATAFLOW
-        // Both buffers are per-band locals, so HLS ping-pongs them: band tr + 1 loads and sends while band tr is
-        // received and written. rows_BRAM: 8 lanes x 16 slot banks, 32 bits, one write (load) and one read (send)
-        // each: simple dual port. band_BRAM: 8 lane banks (recv writes two per lane, write reads two per lane). Meow.
-        float rows_BRAM[LANES][2][POINT_BANKS][LANE_FRAME_WORDS];
-#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=1
-#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=2
-#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=3
-#pragma HLS BIND_STORAGE variable=rows_BRAM type=ram_s2p impl=bram
-        float band_BRAM[LANES][FRAMES_PER_LANE][GRID];
-#pragma HLS ARRAY_PARTITION variable=band_BRAM complete dim=1
-#pragma HLS BIND_STORAGE variable=band_BRAM type=ram_t2p impl=bram
-        hls::stream<pinrec::SlotBeat> beats_FIFO("beats_FIFO");
-#pragma HLS STREAM variable=beats_FIFO depth=4
-        read_band(field_rd, src_beat, tr, beats_FIFO);
-        load_band(beats_FIFO, tr, transform, scale, forward_scale, rows_BRAM);
-        send_band(rows_BRAM, transform, to0, to1, to2, to3, to4, to5, to6, to7);
-        recv_band(transform, band_BRAM, from0, from1, from2, from3, from4, from5, from6, from7);
-        write_band(band_BRAM, field_wr, dst_beat, tr);
-    }
+    send_pass(field_rd, src_beat, transform, scale, forward_scale, to0, to1, to2, to3, to4, to5, to6, to7);
+    recv_pass(field_wr, dst_beat, transform, from0, from1, from2, from3, from4, from5, from6, from7);
 }
 
 } // namespace efield
