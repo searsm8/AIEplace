@@ -61,7 +61,13 @@ enum Region    { RHO = 0, SCRATCH = 1, EX = 2, EY = 3, NUM_REGIONS = 4 };   // m
 enum Transform { TF_DCT = 0, TF_IDCT = 1, TF_IDXST = 2 };
 enum Scale     { SCALE_NONE = 0, SCALE_X = 1, SCALE_Y = 2 };
 
+#ifdef EFIELD_PLAIN_BEAT
+// Co-simulation with an in-kernel loopback (pl/synth/efield_CU/loop_top.cpp): HLS allows qdma_axis only on top-level
+// ports, so there the beat is a plain struct with the same fields. Meow.
+struct FftBeat { ap_uint<128> data; ap_uint<16> keep; ap_uint<1> last; };
+#else
 typedef qdma_axis<128, 0, 0, 0> FftBeat;   // one PLIO beat: | re[2b] | im[2b] | re[2b+1] | im[2b+1] |, bits 31:0 first
+#endif
 
 
 #ifndef __SYNTHESIS__
