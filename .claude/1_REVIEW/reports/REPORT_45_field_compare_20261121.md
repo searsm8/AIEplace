@@ -1,11 +1,32 @@
 # HANDOFF #45: efield_CU vs Geert's field solve, approaches and resources (2026-11-21)
 
-**State: both measured on the card (2026-11-24). Ours passes at 14.40 ms per field solve and is as accurate as his.
-His is 4.69 ms. Ours first hung on the card; that was a deadlock in efield_CU's pass structure, fixed in a7b573f
-(see "The card hang" below). The 14.4 ms is write_band's scattered DDR writes, not the AIE: with the AIE swapped
-for a PL pass-through the card still takes 14.36 ms. Next: a tiled layout for the intermediates.** Meow.
+**State (2026-11-24, 7757f6b): ours passes on the card at 3.19 ms per field solve, faster than Geert's 4.69 ms, at
+the same accuracy.** The field now lives in DDR as 32x32 tiles, so every pass writes whole-tile bursts. That cut
+14.40 ms to 3.19 ms (4.5x). With the AIE swapped for a PL pass-through the card takes 3.15 ms, so the PL's one beat
+a cycle is now the bound, not the AIE and not DDR. Ours first hung on the card; that was a deadlock in efield_CU's
+pass structure, fixed in a7b573f (see "The card hang" below). Meow.
 
-## Card result (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
+## Tiled field on the card (2026-11-24, 7757f6b, vck, card 0000:c1:00.1, 300 MHz)
+| build | time per solve, warm | accuracy |
+|---|---|---|
+| csynth estimate (max latency 803,642 cycles) | 3.22 ms | |
+| card, `LOOPBACK=1` (PL pass-through, no AIE) | **3.15 ms** (3.15-3.20) | FAILs, as it must with no FFT |
+| card, real AIE (8 lanes, 24 tiles) | **3.19 ms** (3.19-3.22, 6 launches) | **PASS**: Ex/Ey vs field_solve_reference 1.64e-6 / 3.3e-7 (noise), 2.0e-7 / 2.4e-7 (placement-like); unchanged |
+| before tiling (a7b573f), real AIE | 14.40 ms | |
+| Geert (a36dce8) | 4.69 ms | |
+
+**What it settles:**
+- DDR writes were the 11 ms, as the loopback run predicted. Bursted, the card now matches the cycle count of the RTL.
+- **The AIE is not the bound.** Real AIE minus loopback is 0.04 ms (~1%). Eight lanes keep up with a PL that moves
+  one 512-bit beat a cycle.
+- **More AIE lanes alone buy nothing.** The next speedup needs a wider PL path, i.e. two beats a cycle each way, with
+  a second DDR port pair, and then more lanes to match. That costs BRAM against Mark's 33% budget.
+- Geert's 4.69 ms is now the slower one. It may be bound by his own transposed writes; not checked.
+
+Logs: `.claude/2_ARTIFACTS/efield_card/v3_tiles/card_efield_card.log`, `card_efield_card_loopback.log`. Routed
+utilization of this build not yet extracted; the change adds no BRAM (index arithmetic only), so expect ~a7b573f's.
+
+## Card result before tiling (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
 | | efield_CU (ours) | Geert |
 |---|---|---|
 | time per field solve, warm | **14.40 ms** (14.40-14.44 over 5 launches; first launch 24.6 ms) | **4.69 ms** (first 14.3 ms) |
@@ -183,10 +204,16 @@ which is likely what sets his 4.69 ms rather than his compute.
   measurement first.
 
 ## Open
-- **Where our 14.4 ms goes** (RTL alone 3.26 ms): AIE lanes or DDR. Measure with the `LOOPBACK=1` card build at
-  a7b573f (see Card result above).
+- **Whether to widen the PL path** (two beats a cycle, second DDR port pair, 16 lanes) toward ~1.6 ms: a BRAM cost
+  against the 33% budget, and `MC_NOC0`'s sustained read+write bandwidth is unchecked. Mark's call.
+- What bounds Geert's 4.69 ms (his own transposed writes, or his AIE lanes): not checked.
+
+<details><summary>Superseded 2026-11-24 (resolved by the tiled card run)</summary>
+
+- **Where our 14.4 ms goes** (RTL alone 3.26 ms): AIE lanes or DDR. Resolved: DDR writes; tiled, the card runs 3.19 ms.
 - **His DDR-bound inference is weaker now:** his per-lane rate (55 us a frame) and ours (18.8 us) are both far
-  slower than the PL alone sustains, so the AIE lane may bound both. Confirm with a profile, or by timing 1 vs 6 workers.
+  slower than the PL alone sustains, so the AIE lane may bound both. Ours was not AIE-bound (see the tiled section).
+</details>
 
 <details><summary>Superseded 2026-11-24</summary>
 
