@@ -1,11 +1,45 @@
 # HANDOFF #45: efield_CU vs Geert's field solve, approaches and resources (2026-11-21)
 
-**State: Geert's side measured (card + per-module synthesis). Ours is built and routed (build02 `~/efield_card`,
-kit 27a95e7, xclbin 2026-11-21 19:11). The card columns marked TBD fill in once it runs on vck (unreachable since
-2026-11-21 afternoon). Run, from the shared home: `ssh vck 'cd ~/efield_card && bash pl/synth/efield_card/run_card.sh'`.**
-Meow.
+**State: both measured on the card (2026-11-24). Ours passes at 14.40 ms per field solve and is as accurate as his.
+His is 4.69 ms. Ours first hung on the card; that was a deadlock in efield_CU's pass structure, fixed in a7b573f
+(see "The card hang" below). Why ours takes 14.4 ms when the RTL alone does the solve in 3.26 ms is open.** Meow.
 
-## Bottom line so far
+## Card result (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
+| | efield_CU (ours) | Geert |
+|---|---|---|
+| time per field solve, warm | **14.40 ms** (14.40-14.44 over 5 launches; first launch 24.6 ms) | **4.69 ms** (first 14.3 ms) |
+| Ex / Ey vs field_solve_reference, noise rho | 1.64e-6 / 3.3e-7 rel_rms | within 1.6e-6 |
+| Ex / Ey, placement-like rho | 2.0e-7 / 2.4e-7 | |
+| kernel LUT, routed | 33.7 K | 387 K |
+| AIE tiles | 24 | 384 |
+
+Log: `.claude/2_ARTIFACTS/efield_card/card_20261124_150723.log`; routed reports of this build in
+`.claude/2_ARTIFACTS/efield_card/v2_split/` (kernel 33,714 LUT, 35,735 FF, 234 BRAM; WNS +0.030 ns at 300 MHz).
+
+**Ours is 3.1x slower with 11.5x fewer LUTs and 16x fewer AIE tiles.** Per lane, ours moves 768 frames in 14.4 ms
+(18.8 us a frame); his moves ~85 frames a lane in 4.69 ms (55 us a frame, over 8 passes x 1024 / 96 lanes).
+
+**The open question is where our 14.4 ms goes.** The RTL alone, against an instant loopback in co-simulation, does
+the whole 6-pass solve in 3.26 ms (`cosim_loop_nodd.tcl`, 3,257,163 ns simulated). That leaves ~11 ms to the AIE and
+DDR, and we cannot yet say which. The earlier estimate of an AIE floor of 2.3 ms (8 lanes x cascade 3) is contradicted by 18.8 us a frame.
+Next measurement: the `LOOPBACK=1` card build with a7b573f (PL + real DDR, no AIE). If it runs near 3.3 ms, the AIE
+lanes are the limit and more lanes (16 = 48 tiles) is the lever; if near 14 ms, it is DDR (the per-column 64-byte writes
+of write_band) and the lever is the write pattern.
+
+## The card hang (2026-11-21..23), fixed in a7b573f
+Every launch timed out with nothing written, with the AIE and with `fft_loopback` in its place alike. Each pass
+was one DATAFLOW per band holding read, load, send, recv and write. In RTL co-simulation with a loopback on short FIFOs
+(`pl/synth/efield_CU/cosim_loop.tcl`, b7922e0) the old structure never finished: 33 ms simulated and no progress, with the
+detector off. Splitting the pass into `send_pass` (read/load/send per band) and `recv_pass` (recv/write per band),
+coupled only through the AIE as Geert's mm2s/s2mm are, finishes in 3.26 ms simulated and on the card. The
+co-simulation testbench that pre-fills from-AIE (`cosim.tcl`, f63cea4) passed the broken design, because it never makes
+send and recv wait on each other. Notes for whoever repeats this:
+- HLS's deadlock detector reports a false deadlock on `cosim_loop.tcl` at 3.621 us for both structures. It sees
+  efield_CU only from outside, where recv waits while band 0 is still loading; use `cosim_loop_nodd.tcl` (detector off,
+  reuses the synthesis) for the verdict.
+- `qdma_axis` may only be a top-level port, so the loopback co-simulation builds with `-DEFIELD_PLAIN_BEAT`.
+
+## Bottom line of the resource comparison
 - His kernel is **~387 K LUT routed (431 K out-of-context synth), against efield_CU's 35.7 K routed**, ~11x.
 - **~85 % of his LUTs come from three things, all cheap to fix:**
 
@@ -34,8 +68,8 @@ Meow.
 | resources, kernel routed | **35.8 K LUT, 33.7 K FF, 96 DSP, 234 BRAM, 0 URAM** (card build with the real 8-lane AIE) | **387 K LUT, 448 K FF, 768 DSP, 237 BRAM, 0 URAM** |
 | resources, full design routed | **56.8 K LUT, 65.5 K FF, 96 DSP, 266.5 BRAM, 24 AIE tiles; 13.0 % of slices** | 415 K LUT, 492 K FF, 768 DSP, 269 BRAM, 384 AIE tiles; 78.7 % of slices |
 | build time on build02 | link + package ~1.5 h | AIE ~1 h, xo ~20 min, link ~6.5 h |
-| card time per field solve | TBD | **4.69 ms** (first launch 14.3 ms) |
-| card accuracy vs field_solve_reference | TBD | Ex/Ey within 1.6e-6 (x0.25) |
+| card time per field solve | **14.40 ms** (first launch 24.6 ms) | **4.69 ms** (first launch 14.3 ms) |
+| card accuracy vs field_solve_reference | Ex 1.64e-6, Ey 3.3e-7 rel_rms (noise rho) | Ex/Ey within 1.6e-6 (x0.25) |
 
 ## Where his LUTs go (Vivado OOC synth at 300 MHz, per-module)
 Source: `pl/synth/geert_field/impl_check.tcl` + `impl_hier.tcl`, run on build02 `/pub/scratch/msears/geert_impl`.
@@ -87,13 +121,17 @@ which is likely what sets his 4.69 ms rather than his compute.
   measurement first.
 
 ## Open
-- **Our card run HANGS (2026-11-21):** every launch times out, and nothing is written to SCRATCH/EX/EY (pass 1
-  stalls before its first band is written). Geert's xclbin passes on the same card before and after it. Ruled out:
-  the AIE graph (aiesimulator on the compiled hw graph returns both frames on all 8 lanes at 128-bit PLIO), and the
-  memory mapping (both ports on MC_NOC0). Suspect: efield_CU itself, never RTL co-simulated, with HLS 200-1614
-  ("Cosimulation may deadlock ... dataflow_in_loop_bands") on its band DATAFLOW. Test in progress: `LOOPBACK=1`
-  build (fft_loopback in place of the AIE) on the card; if that also hangs, the PL is at fault.
-- **Our card run (TBD):** time per field solve and accuracy. Resources and clock are in (above; reports in
-  `.claude/2_ARTIFACTS/efield_card/`). The XRT host build on vck is not yet exercised.
+- **Where our 14.4 ms goes** (RTL alone 3.26 ms): AIE lanes or DDR. Measure with the `LOOPBACK=1` card build at
+  a7b573f (see Card result above).
+- **His DDR-bound inference is weaker now:** his per-lane rate (55 us a frame) and ours (18.8 us) are both far
+  slower than the PL alone sustains, so the AIE lane may bound both. Confirm with a profile, or by timing 1 vs 6 workers.
+
+<details><summary>Superseded 2026-11-24</summary>
+
+- Our card run HANGS (2026-11-21): every launch timed out with nothing written; suspect efield_CU's band DATAFLOW.
+  Resolved: see the section on the card hang.
+- Our card run (TBD): time and accuracy. Resolved: see Card result.
 - His DDR-bound inference: confirm with a profile, or by timing 1 vs 6 workers.
+</details>
+
 - The 2 potential passes: the placer does not use the potential. Dropping them saves 2 of his 8 passes.
