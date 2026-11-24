@@ -21,6 +21,9 @@ pass structure, fixed in a7b573f (see "The card hang" below). Meow.
   one 512-bit beat a cycle.
 - **More AIE lanes alone buy nothing.** The next speedup needs a wider PL path, i.e. two beats a cycle each way, with
   a second DDR port pair, and then more lanes to match. That costs BRAM against Mark's 33% budget.
+- **Per pass the two are close:** ours 3.19 / 6 = 0.53 ms, his 4.69 / 8 = 0.59 ms. Most of our lead is the 2
+  potential passes we skip. Ours gets there with 8 AIE lanes (24 tiles) and one PL datapath; his uses 96 lanes
+  (384 tiles) and 6 workers.
 - Geert's 4.69 ms is now the slower one. It may be bound by his own transposed writes; not checked.
 
 Logs: `.claude/2_ARTIFACTS/efield_card/v3_tiles/card_efield_card.log`, `card_efield_card_loopback.log`. Routed
@@ -40,7 +43,7 @@ Log: `.claude/2_ARTIFACTS/efield_card/card_20261124_150723.log`; routed reports 
 
 **Ours is 3.1x slower with 11.5x fewer LUTs and 16x fewer AIE tiles.**
 
-## Where the 14.4 ms goes: write_band's scattered DDR writes, not the AIE (2026-11-24)
+## Where the 14.4 ms goes: write_band_to_DDR's scattered DDR writes, not the AIE (2026-11-24)
 | build (a7b573f, card, 300 MHz) | time per solve |
 |---|---|
 | RTL co-simulation, instant loopback, idealized memory (`cosim_loop_nodd.tcl`) | 3.26 ms |
@@ -51,7 +54,7 @@ Log: `.claude/2_ARTIFACTS/efield_card/card_loop_20261124.log` (its accuracy chec
 times are what it measures). **Taking the AIE out changes nothing, so the AIE lanes are not the bound.** The
 extra ~11 ms over co-simulation is DDR, which co-simulation models as ideal memory.
 
-The cause is visible in the HLS log. `read_band` gets a 2,048-beat burst per band (214-115, `gmem0`). `write_band`
+The cause is visible in the HLS log. `read_band_from_DDR` gets a 2,048-beat burst per band (214-115, `gmem0`). `write_band_to_DDR`
 gets **no burst at all**. It does the corner turn on the way out, so each output row receives the band's 32 floats
 (two 64-byte beats) at a 4 KB stride: 65,536 lone single-beat writes per pass, 393,216 per solve. 14.4 ms over 6
 passes is ~2.4 ms a pass, or ~36 ns (11 cycles) a write. Reads overlap them (send_pass and recv_pass run
@@ -64,8 +67,8 @@ or a 16 x 1024 reorder buffer), so his time may also be DDR.
 ### The lever: make the corner turn's writes contiguous
 - **Tiled layout for the intermediates.** Store SCRATCH and A as 32x32 tiles, each 4 KB contiguous, tiles in
   row-major order. A band's transpose is then 32 whole tiles (64-beat bursts), and the next pass's band (a row of
-  tiles) is one contiguous 2,048-beat read, as now. It costs an index change in `write_band` (nested loops so HLS
-  infers the burst) and in `load_band`; no extra BRAM. It speeds **4 of 6 passes** (1, 2, 3, 5). Passes 4 and 6 write
+  tiles) is one contiguous 2,048-beat read, as now. It costs an index change in `write_band_to_DDR` (nested loops so HLS
+  infers the burst) and in `unpack_band`; no extra BRAM. It speeds **4 of 6 passes** (1, 2, 3, 5). Passes 4 and 6 write
   EX and EY in density_force_CU's layout and stay scattered, unless density_force_CU reads tiles. Estimate, not
   measured: ~2 x 2.4 + 4 x ~0.6 ≈ 7 ms, or ≈ 3.3 ms if EX/EY are tiled too.
 - **Taller bands** (64 rows: 256-byte runs) double `rows_BRAM`/`band_BRAM` (~234 → ~470 BRAM) for a partial gain.
@@ -106,7 +109,7 @@ the whole 6-pass solve in 3.26 ms (`cosim_loop_nodd.tcl`, 3,257,163 ns simulated
 DDR, and we cannot yet say which. The earlier estimate of an AIE floor of 2.3 ms (8 lanes x cascade 3) is contradicted by 18.8 us a frame.
 Next measurement: the `LOOPBACK=1` card build with a7b573f (PL + real DDR, no AIE). If it runs near 3.3 ms, the AIE
 lanes are the limit and more lanes (16 = 48 tiles) is the lever; if near 14 ms, it is DDR (the per-column 64-byte writes
-of write_band) and the lever is the write pattern.
+of write_band_to_DDR) and the lever is the write pattern.
 </details>
 
 ## The card hang (2026-11-21..23), fixed in a7b573f
@@ -142,7 +145,7 @@ send and recv wait on each other. Notes for whoever repeats this:
 | | efield_CU (ours) | Geert's `density_accelerator` (origin/geert a36dce8) |
 |---|---|---|
 | AIE | 8 lanes, Geert's DSPLib FFT lane (cascade 3), **128-bit PLIO** (2 cfloat a beat) | 96 lanes, same lane, 64-bit PLIO; 384 tiles |
-| PL structure | **one** pass datapath, time-shared by all passes: read_band → load_band → send_band → recv_band → write_band, a DATAFLOW per 32-row band | **6 workers** in parallel, each 16 lanes, each with its own pre- (mm2s) and post-processing (s2mm) for every transform mode |
+| PL structure | **one** pass datapath, time-shared by all passes: read_band_from_DDR → unpack_band → send_band_to_AIE → recv_band_from_AIE → write_band_to_DDR, a DATAFLOW per 32-row band | **6 workers** in parallel, each 16 lanes, each with its own pre- (mm2s) and post-processing (s2mm) for every transform mode |
 | passes | 6 (DCT, DCT, scaled IDCT, IDXST, scaled IDXST, IDCT) | 8: the same plus 2 for the potential (IDCT, IDCT), which the placer does not need |
 | DDR | one 16 MB buffer, 4 regions, **2 m_axi ports** (read, write) | one 24 MB buffer, 6 regions, **12 m_axi ports** (6 read, 6 write) |
 | row → column | reads a band of 32 rows as one 2,048-beat burst; corner-turns in **BRAM** (~235 tiles); writes one 512-bit beat a cycle | no corner turn on the read: each DDR word holds 16 columns' element n, so a worker streams 16 columns at once by reading **one beat per row at a 4 KB stride**. The transpose is on the write side: a 16x16 register tile (DCT) or a 16 x 1024 reorder buffer (IDCT) |

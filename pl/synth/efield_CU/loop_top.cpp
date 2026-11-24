@@ -10,7 +10,7 @@ using efield::FftBeat;
 constexpr int TOTAL_BEATS = efield::NUM_PASSES * efield::NUM_BANDS * efield::FRAMES_PER_LANE * efield::BEATS_PER_FRAME;
 
 #ifndef __SYNTHESIS__
-// C simulation runs dataflow processes one after another, so recv_band would wait on a loopback that has not run:
+// C simulation runs dataflow processes one after another, so recv_band_from_AIE would wait on a loopback that has not run:
 // there the stand-in hook moves each band's beats across instead, and loopback() is empty. Meow.
 static hls::stream<FftBeat>* sim_to;
 static hls::stream<FftBeat>* sim_from;

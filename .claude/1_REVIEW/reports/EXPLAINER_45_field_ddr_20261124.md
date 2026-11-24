@@ -82,8 +82,8 @@ again. Next to it, the 6-pass table:
 **send_pass** reads a band and feeds the AIE; **recv_pass** takes the AIE's results and writes them out.
 
 **Visual:** Two lanes of boxes.
-- Top: `read_band` (DDR) → `load_band` (on-chip RAM, `rows_BRAM`) → `send_band` → 8 AIE FFT lanes.
-- Bottom: 8 AIE FFT lanes → `recv_band` → on-chip RAM (`band_BRAM`) → `write_band` (DDR).
+- Top: `read_band_from_DDR` (DDR) → `unpack_band` (on-chip RAM, `rows_BRAM`) → `send_band_to_AIE` → 8 AIE FFT lanes.
+- Bottom: 8 AIE FFT lanes → `recv_band_from_AIE` → on-chip RAM (`band_BRAM`) → `write_band_to_DDR` (DDR).
 
 **Notes:**
 - A band is 32 rows x 1024 = 128 KB, held on chip. Each AIE lane gets 4 of the band's rows as 4 FFT frames.
@@ -116,7 +116,7 @@ and output rows are 4 KB apart. So each band writes **1,024 pairs of beats, each
 - Many short arrows fanning out.
 
 **Notes:**
-- Per pass that is 65,536 beats, every one a separate request: HLS found no burst in `write_band` (no 214-115 message
+- Per pass that is 65,536 beats, every one a separate request: HLS found no burst in `write_band_to_DDR` (no 214-115 message
   for the write port).
 - Over 6 passes, 393,216 lone writes.
 
@@ -208,7 +208,7 @@ transposed output is 32 whole tiles, each written as **one 64-beat burst**, and 
 
 **Notes:**
 - It works because a band is exactly 32 rows and a tile is 32 x 32: transposing a band turns it into whole tiles.
-- The change is to addresses only: `write_band` (nested loops so HLS sees a 64-beat burst) and `load_band` (where each
+- The change is to addresses only: `write_band_to_DDR` (nested loops so HLS sees a 64-beat burst) and `unpack_band` (where each
   beat of a tile goes). No extra on-chip RAM.
 - *(estimate)* Applied to SCRATCH and A only, passes 1, 2, 3 and 5 become fast. Passes 4 and 6 still write EX and EY
   scattered, because density_force_CU expects column order: ~2 x 2.4 + 4 x ~0.6 ≈ **7 ms**.

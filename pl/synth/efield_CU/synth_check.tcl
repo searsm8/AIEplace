@@ -1,5 +1,5 @@
 # C-synthesis check for efield_CU (tier 2, #45), at the 250 MHz link clock. Expected II=1 in load_steps, send_beats,
-# recv_beats and write_beats, 8 fdiv cores in load_band, and the band DATAFLOW overlapping the four (interval
+# recv_beats and write_beats, 8 fdiv cores in unpack_band, and the band DATAFLOW overlapping the four (interval
 # ~2,048 cycles per band, 4,096 on the scaling passes).
 # Run from pl/synth/efield_CU/:  vitis_hls -f synth_check.tcl   (source Vitis settings64.sh first). Meow.
 open_project synth_check_prj
