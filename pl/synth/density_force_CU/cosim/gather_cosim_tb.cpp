@@ -88,7 +88,7 @@ int main() {
     std::vector<float> field((size_t)GRID * GRID);
     for (float& e : field) e = (unit(rng) - 0.5f) * std::ldexp(1.0f, (int)(unit(rng) * 30.0f) - 20);
     std::vector<pinrec::SlotBeat> field_beats(GRID_BEATS);
-    std::memcpy(field_beats.data(), field.data(), field.size() * sizeof(float));
+    fieldtile::to_tiles(field.data(), &field_beats[0].v[0], GRID);   // efield_CU's DDR layout. Meow.
     static rho_word image[NUM_BANKS][BANK_WORDS];
     for (int col = 0; col < GRID; col++)
         for (int row = 0; row < GRID; row++) image[bank_of(col, row)][address_of(col, row)] = float_to_word(field[(size_t)col * GRID + row]);

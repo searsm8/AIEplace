@@ -100,9 +100,11 @@ inline void run_efield(std::vector<pinrec::SlotBeat>& field_DDR, float forward_s
     plalgo::efield::aie_standin = nullptr;
 }
 
-// sqrt(sum (got - want)^2 / sum want^2) over a whole matrix region of field_DDR. Meow.
+// sqrt(sum (got - want)^2 / sum want^2) over a whole matrix region of field_DDR, a tiled region (EX, EY: every one
+// efield_CU writes) against a column-order want. Meow.
 inline double rel_rms(const std::vector<pinrec::SlotBeat>& field_DDR, int region, const std::vector<float>& want) {
-    const float* got = &field_DDR[(size_t)region * plalgo::efield::MATRIX_BEATS].v[0];
+    std::vector<float> got(want.size());
+    fieldtile::from_tiles(&field_DDR[(size_t)region * plalgo::efield::MATRIX_BEATS].v[0], got.data(), plalgo::efield::GRID);
     double err = 0, ref = 0;
     for (size_t i = 0; i < want.size(); i++) {
         const double d = (double)got[i] - want[i];

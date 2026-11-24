@@ -46,7 +46,7 @@ struct Inputs {
 std::vector<float> run_device(const Placer& p, const DensityInputs& in, const Inputs& dev, const std::vector<float>& field,
                               const Walk& walk, long& beats_out) {
     std::vector<pinrec::SlotBeat> field_beats(field.size() / LANES);
-    std::memcpy(field_beats.data(), field.data(), field.size() * sizeof(float));
+    fieldtile::to_tiles(field.data(), &field_beats[0].v[0], p.bins);   // efield_CU's DDR layout. Meow.
     hls::stream<pinrec::SlotBeat> out;
     plalgo::density_force_CU(dev.pos_x.data(), dev.pos_y.data(), dev.index.data(), in.slow.data(), (int)in.slow.size(),
                              in.footprints.data(), (int)in.footprints.size(), field_beats.data(), p.bins, p.bin_w, p.bin_h,
@@ -79,7 +79,7 @@ int main(int argc, char** argv)
     Placer p;
     p.setup(cfg);
     const std::string tag = p.design.name + " (grid " + std::to_string(p.bins) + ")";
-    if (p.bins > densrec::GRID_MAX || p.bins % LANES || p.layout.first_filler_slot % LANES) {
+    if (p.bins > densrec::GRID_MAX || p.bins % fieldtile::TILE || p.layout.first_filler_slot % LANES) {
         printf("FAIL %s: grid outside the CU's range or filler tail not beat-aligned\n", tag.c_str());
         return 1;
     }

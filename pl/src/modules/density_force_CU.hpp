@@ -16,6 +16,7 @@
 // too wide for the window (the slow slots, densrec::fits_window) is summed per bank-aligned 4 x 4 tile, each
 // from zero, tile column then tile row, and the tiles added in that order. PLAN_48_density_force_20261106.md.
 //
+// FIELD IN DDR is efield_CU's 32 x 32 tiles (format/field_tiles.hpp); grid_bins must be a multiple of 32.
 // FIELD STORAGE is bin_density_CU's 64-bank layout (bank 8*(col%8) + row%8, address_of), each word a
 // rho_word holding the float's bits, so it runs on bin_density_CU's own URAM between deposits.
 //
@@ -29,6 +30,7 @@
 //   gather_finish   per lane F = sum ow * s in column order, times lambda * weight; one beat per 4 quads
 // HANDOFF_48_bin_density_routed_20261112.md "Step 4". Meow.
 
+#include "format/field_tiles.hpp"
 #include "modules/bin_density_CU.hpp"
 
 namespace plalgo {
@@ -124,16 +126,19 @@ tile_chain:
     return total;
 }
 
-// rho_URAM's load_base walk, carrying float bits: beat `beat` is rows 16k..16k+15 of column col, lanes 0..7
-// to address 2k and 8..15 to 2k+1 of bank column col % 8. Two writes per bank per cycle. Meow.
+// rho_URAM's load_base walk, carrying float bits, over efield_CU's tiled layout (format/field_tiles.hpp): each beat
+// is rows 16k..16k+15 of column col, lanes 0..7 to address 2k and 8..15 to 2k+1 of bank column col % 8. The
+// beats are read in DDR order, one burst; counters walk (column band, row tile, beat in tile) to find col and k.
+// Two writes per bank per cycle. Meow.
 static void load_field(const pinrec::SlotBeat* field_DDR, int grid_bins, rho_word field_URAM[NUM_BANKS][BANK_WORDS]) {
     const int grid_beats = grid_bins * grid_bins / pinrec::LANES;
-    const int beats_per_col = grid_bins / pinrec::LANES;
+    const int row_tiles = grid_bins / fieldtile::TILE;
 load_field_beats:
-    for (int beat = 0, col = 0, k = 0; beat < grid_beats; beat++) {
+    for (int beat = 0, band = 0, tile = 0, i = 0; beat < grid_beats; beat++) {
 #pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX*densrec::GRID_MAX/16
 #pragma HLS PIPELINE II=1
         const pinrec::SlotBeat in = field_DDR[beat];
+        const int col = band * fieldtile::TILE + i / 2, k = 2 * tile + i % 2;
         const int addr = (col / BANK_SIDE) * BANK_PITCH + 2 * k;
         for (int bank_col = 0; bank_col < BANK_SIDE; bank_col++)
             for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++)
@@ -141,7 +146,10 @@ load_field_beats:
                     field_URAM[BANK_SIDE * bank_col + bank_row][addr]     = float_to_word(in.v[bank_row]);
                     field_URAM[BANK_SIDE * bank_col + bank_row][addr + 1] = float_to_word(in.v[BANK_SIDE + bank_row]);
                 }
-        if (++k == beats_per_col) { k = 0; col++; }
+        if (++i == fieldtile::TILE_BEATS) {
+            i = 0;
+            if (++tile == row_tiles) { tile = 0; band++; }
+        }
     }
 }
 
@@ -509,7 +517,7 @@ static void density_force_CU(
         int                            num_slow,           // <= SLOW_MAX
         const densrec::Footprint*      footprints_DDR,     // [num_footprints] weight UNSCALED (not the deposit's fixed_scale)
         int                            num_footprints,
-        const pinrec::SlotBeat*        field_DDR,          // [bins*bins/16] this axis's E, col-major (bin = col * bins + row)
+        const pinrec::SlotBeat*        field_DDR,          // [bins*bins/16] this axis's E in 32 x 32 tiles (field_tiles.hpp)
         int                            grid_bins,
         float                          bin_w,
         float                          bin_h,

@@ -159,8 +159,9 @@ int main(int argc, char** argv) {
                         if (std::isfinite(got[i])) finite++;
                         else if (first_nan == REGION_FLOATS) first_nan = i;
                     }
-                    printf("[info] %s launch %d %-8s finite %zu of %zu, first non-finite at %zu (column %zu)\n", map,
-                           launch, REGION_NAMES[index], finite, REGION_FLOATS, first_nan, first_nan / GRID);
+                    printf("[info] %s launch %d %-8s finite %zu of %zu, first non-finite at %zu (tile %zu)\n", map,
+                           launch, REGION_NAMES[index], finite, REGION_FLOATS, first_nan,
+                           first_nan / (fieldtile::TILE * fieldtile::TILE));
                 }
                 return 1;   // later launches would queue behind the hung one. Meow.
             }
@@ -172,8 +173,11 @@ int main(int argc, char** argv) {
                        map, launch, REGION_NAMES[index], e.rel_rms, e.non_finite);
                 ok &= region_ok;
             }
-            const Error ex = compare(region(memory, plalgo::efield::EX), golden_ex.data(), REGION_FLOATS);
-            const Error ey = compare(region(memory, plalgo::efield::EY), golden_ey.data(), REGION_FLOATS);
+            std::vector<float> got_ex(REGION_FLOATS), got_ey(REGION_FLOATS);   // EX, EY are tiles; the reference is not. Meow.
+            fieldtile::from_tiles(region(memory, plalgo::efield::EX), got_ex.data(), GRID);
+            fieldtile::from_tiles(region(memory, plalgo::efield::EY), got_ey.data(), GRID);
+            const Error ex = compare(got_ex.data(), golden_ex.data(), REGION_FLOATS);
+            const Error ey = compare(got_ey.data(), golden_ey.data(), REGION_FLOATS);
             const bool golden_ok = ex.rel_rms < BOUND_CARD && ey.rel_rms < BOUND_CARD && ex.non_finite + ey.non_finite == 0;
             printf("%s [2] %s launch %d field vs field_solve_reference: rel_rms Ex %.3e  Ey %.3e\n",
                    golden_ok ? "ok  " : "FAIL", map, launch, ex.rel_rms, ey.rel_rms);
