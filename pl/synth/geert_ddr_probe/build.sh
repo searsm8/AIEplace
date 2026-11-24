@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# build.sh -- builds ddr_probe (Geert's field-solve DDR traffic alone, ddr_probe.cpp) into a PL-only xclbin for the
-# VCK5000, Vitis 2022.2: v++ -c -> .xo; v++ -l -> .xsa; v++ -p. No AIE. Run on build02 (#45).
+# build.sh -- builds ddr_probe (Geert's field-solve DDR traffic alone, ddr_probe.cpp) and efield_ddr_probe (efield_CU's,
+# efield_ddr_probe.cpp) into one PL-only xclbin for the VCK5000, Vitis 2022.2: v++ -c -> .xo; v++ -l -> .xsa;
+# v++ -p. No AIE. Run on build02 (#45).
 #   bash pl/synth/geert_ddr_probe/build.sh
 # Outputs in OUT (default build/geert_ddr_probe/hw), Vivado's temps in SCRATCH; the .xsa and .xclbin are written in
 # SCRATCH and copied, as efield_card/build.sh. Each step leaves <step>.done and is skipped on a rerun. Meow.
@@ -30,11 +31,13 @@ step() { [[ -f "$OUT/$1.done" ]] && { echo "== $1: done already"; return 1; }; e
 
 if step xo; then
     "${VPP[@]}" -c -k ddr_probe --hls.clock "$FREQ_HZ:ddr_probe" "$HERE/ddr_probe.cpp" -o "$OUT/ddr_probe.xo"
+    "${VPP[@]}" -c -k efield_ddr_probe --hls.clock "$FREQ_HZ:efield_ddr_probe" "$HERE/efield_ddr_probe.cpp" \
+        -o "$OUT/efield_ddr_probe.xo"
     date > "$OUT/xo.done"
 fi
 if step xsa; then
     "${VPP[@]}" -l --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --clock.freqHz "$FREQ_HZ:ddr_probe_1" \
-        "$OUT/ddr_probe.xo" -o "$SCRATCH/ddr_probe.xsa"
+        --clock.freqHz "$FREQ_HZ:efield_ddr_probe_1" "$OUT/ddr_probe.xo" "$OUT/efield_ddr_probe.xo" -o "$SCRATCH/ddr_probe.xsa"
     cp "$SCRATCH/ddr_probe.xsa" "$OUT/ddr_probe.xsa"
     date > "$OUT/xsa.done"
 fi
