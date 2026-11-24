@@ -64,9 +64,16 @@ places 96 lanes (384 tiles).
 times is the first real measurement of the AIE lanes. (2) Only if the AIE is then the bound: 16 lanes plus a second
 port pair.
 
-**Open for Mark / Geert:**
-- whether density_force_CU may read Ex/Ey as tiles, which would make all 6 passes contiguous;
-- how much PL the field solve may take.
+**PL budget (Mark, 2026-11-24):** the field solve may take **33% of the PL**, up to 50% if it later proves to be
+the constraint. Today: 6.3% of LUTs, but **27.6% of BRAM** (full design; kernel 24%). So BRAM, not LUT, bounds a
+wider efield_CU.
+
+**Ex/Ey as tiles:** density_force_CU reads the field once, sequentially (`load_field`), into URAM. A tiled beat is
+still 16 consecutive rows of one column, so only `load_field`'s address arithmetic changes *(from reading the code,
+not built)*. The checks that read Ex/Ey (`efield_CU_test`, `efield_check`, `efield_card`) need un-tiling. Teaching
+deck: [[EXPLAINER_45_field_ddr_20261124.md]].
+
+**Open:** `MC_NOC0`'s sustained read+write bandwidth; whether Geert's 4.69 ms is also write-bound.
 
 <details><summary>Superseded 2026-11-24: the question as posed before the loopback card run</summary>
 
