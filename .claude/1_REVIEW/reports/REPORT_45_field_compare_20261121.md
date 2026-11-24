@@ -35,7 +35,7 @@ utilization of this build not yet extracted; the change adds no BRAM (index arit
 | time per field solve, warm | **14.40 ms** (14.40-14.44 over 5 launches; first launch 24.6 ms) | **4.69 ms** (first 14.3 ms) |
 | Ex / Ey vs field_solve_reference, noise rho | 1.64e-6 / 3.3e-7 rel_rms | within 1.6e-6 |
 | Ex / Ey, placement-like rho | 2.0e-7 / 2.4e-7 | |
-| kernel LUT, routed | 33.7 K | 387 K |
+| kernel LUT, routed | 35.7 K (33.7 K was its FF count, misquoted until 2026-11-24) | 387 K |
 | AIE tiles | 24 | 384 |
 
 Log: `.claude/2_ARTIFACTS/efield_card/card_20261124_150723.log`; routed reports of this build in
@@ -79,7 +79,7 @@ More lanes buy nothing until the writes stream. After that, the PL path is one 5
 (3.26 ms for 6 passes), which already matches 8 lanes. Going past it needs **both** more lanes **and** a second
 read/write port pair, and the DDR must sustain it: 2 x 19.2 GB/s per port pair at 300 MHz. Which DDR controllers the
 platform gives field_DDR, and their real bandwidth, is the next thing to check. PL is not the constraint for 16
-lanes: efield_CU is 33.7 K LUT / 234 BRAM. The lane-proportional part (dividers ~12 K LUT per 8 lanes, send/recv
+lanes: efield_CU is 35.7 K LUT / 234 BRAM. The lane-proportional part (dividers ~12 K LUT per 8 lanes, send/recv
 logic, BRAM banks) would grow it to an estimated 50-70 K LUT. Against it: hpwl_gradient_CU ~103 K LUT (R24),
 bin_density_CU ~101 K, out of the VC1902's ~900 K less the shell. AIE tiles are not the constraint either: Geert
 places 96 lanes (384 tiles).
