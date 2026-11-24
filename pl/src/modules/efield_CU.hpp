@@ -34,6 +34,23 @@
 // scaling; the spectral scaling is new (legacy had it as a separate MODE_SPECTRAL pass over DDR); the transposed write
 // is one 512-bit beat a cycle instead of 32 scalar floats; DDR is pinrec::SlotBeat like bin_density_CU / density_force_CU.
 // Meow.
+//
+// A band's trip through DDR, AIE and back. "Line" = the 1024 floats one FFT transforms; a band = 32 lines = 128 KB.
+//   step 1  layout    every matrix this kernel writes is 32 x 32 tiles (fieldtile::beat_of); a band is its 32 tiles,
+//                     2,048 consecutive beats. RHO, written by bin_density_CU, is column order: also 2,048 a band.
+//   step 2  read      read_band: the whole band in ONE 2,048-beat burst (it already was before tiling).
+//   step 3  unpack    load_band: beats -> rows_BRAM, line r to AIE lane r % 8 as its frame r / 8. Only the index
+//                     arithmetic knows whether the beats came in column order or tile by tile.
+//   step 4  to AIE    send_band: PL pre-processing, 4 frames to each of 8 lanes, one beat per lane a cycle.
+//   step 5  FFT       the AIE graph, outside this file; send_pass and recv_pass meet only through it.
+//   step 6  from AIE  recv_band: PL post-processing, the band's 32 transformed lines into band_BRAM.
+//   step 7  transpose write_band: the band cut into 32 blocks of 32 points; block t is read ACROSS the 32 lines
+//                     (point oc of every line), 16 floats a beat, so it comes out transposed. No transpose buffer.
+//   step 8  write     each transposed block is tile (t, tr) of the destination: 64 consecutive beats, ONE burst.
+//                     In column order the same data was 2-beat pieces 4 KB apart: 14.4 ms vs 3.19 ms per solve.
+//   step 9  next pass reads destination band t at step 2 as one burst again; after passes 4 and 6, density_force_CU's
+//                     load_field reads EX and EY tile by tile.
+// Meow.
 
 #include "format/field_tiles.hpp"
 #include "format/pin_record.hpp"
@@ -130,6 +147,7 @@ static void read_band(const pinrec::SlotBeat* field_rd, int src_beat, int tr, hl
 read_beats:
     for (int i = 0; i < BAND * WORDS_PER_ROW; i++) {
 #pragma HLS PIPELINE II=1
+        // Step 2: one band, one burst. Meow.
         beats.write(field_rd[src_beat + tr * BAND_BEATS + i]);
     }
 }
@@ -155,6 +173,8 @@ load_steps:
         // II=1: a step takes a beat (first half) and scales 8 of its elements; the beat's last step writes all 16
         // bank slots. Unscaled passes are one step a beat. Meow.
         const int i = s >> half_shift, half = s & half_shift;
+        // Step 3: which line (r) and which 16 of its points (word) beat i holds. In tiles, beat i is line
+        // (i % 64) / 2 of tile i / 64. Meow.
         const int tile_beat = i % fieldtile::TILE_BEATS;
         const int r    = src_tiled ? tile_beat / 2 : i / WORDS_PER_ROW;
         const int word = src_tiled ? 2 * (i / fieldtile::TILE_BEATS) + tile_beat % 2 : i % WORDS_PER_ROW;
@@ -173,6 +193,7 @@ load_steps:
                 value[j] = (u == 0 && v == 0) ? 0.0f : scaled;
             }
         if (half != half_shift) continue;
+        // Step 3: line r becomes lane r % 8's frame r / 8. Meow.
         const int lane = r % LANES, frame_word = (r / LANES) * WORDS_PER_ROW;
         for (int k = 0; k < 2 * POINT_BANKS; k++) {
             int j, point;
@@ -222,6 +243,7 @@ send_beats:
     for (int i = 0; i < FRAMES_PER_LANE * BEATS_PER_FRAME; i++) {
 #pragma HLS PIPELINE II=1
         // II=1: 8 lanes x 2 frame-point reads (one even bank, one odd bank) and 8 x 4 multiplies a cycle. Meow.
+        // Step 4: one beat to every lane. Meow.
         const int frame = i / BEATS_PER_FRAME, b = i % BEATS_PER_FRAME;
         const float cos0 = twiddle_cos_ROM[2 * b], sin0 = twiddle_sin_ROM[2 * b];
         const float cos1 = twiddle_cos_ROM[2 * b + 1], sin1 = twiddle_sin_ROM[2 * b + 1];
@@ -269,6 +291,7 @@ recv_beats:
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=band_BRAM inter false   // writes only, each to a distinct element of the band
         // II=1: one beat from every lane, 2 band writes per lane (both ports of the lane's bank). Meow.
+        // Step 6: the transformed lines land in band_BRAM. Meow.
         const int frame = i / BEATS_PER_FRAME, b = i % BEATS_PER_FRAME;
         const float cos0 = twiddle_cos_ROM[2 * b], sin0 = twiddle_sin_ROM[2 * b];
         const float cos1 = twiddle_cos_ROM[2 * b + 1], sin1 = twiddle_sin_ROM[2 * b + 1];
@@ -295,12 +318,14 @@ write_tiles:
         for (int i = 0; i < fieldtile::TILE_BEATS; i++) {
 #pragma HLS PIPELINE II=1
             // II=1: 16 band reads (two per lane bank) -> one 512-bit beat. Meow.
+            // Step 7: the transpose is this read order. Point oc of lines 0..15 (half 0) or 16..31 (half 1). Meow.
             const int oc = t * fieldtile::TILE + i / 2, half = i % 2;
             pinrec::SlotBeat out;
             for (int j = 0; j < pinrec::LANES; j++) {
                 const int r = half * pinrec::LANES + j;
                 out.v[j] = band_BRAM[r % LANES][r / LANES][oc];
             }
+            // Step 8: tile (t, tr) is destination band t's slot tr; i runs over its 64 beats in order -> one burst. Meow.
             field_wr[dst_beat + t * BAND_BEATS + tr * fieldtile::TILE_BEATS + i] = out;
         }
     }
@@ -361,6 +386,7 @@ static void efield_pass(const pinrec::SlotBeat* field_rd, pinrec::SlotBeat* fiel
                         hls::stream<FftBeat>& from6, hls::stream<FftBeat>& from7) {
 #pragma HLS INLINE off
 #pragma HLS DATAFLOW
+    // Step 5: the AIE FFT sits between these two, on to_i -> from_i. Meow.
     send_pass(field_rd, src_beat, src_tiled, transform, scale, forward_scale, to0, to1, to2, to3, to4, to5, to6, to7);
     recv_pass(field_wr, dst_beat, transform, from0, from1, from2, from3, from4, from5, from6, from7);
 }

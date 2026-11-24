@@ -137,6 +137,7 @@ load_field_beats:
     for (int beat = 0, band = 0, tile = 0, i = 0; beat < grid_beats; beat++) {
 #pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX*densrec::GRID_MAX/16
 #pragma HLS PIPELINE II=1
+        // efield_CU.hpp step 9: the whole field in DDR order, one burst; the counters say which tile beat this is. Meow.
         const pinrec::SlotBeat in = field_DDR[beat];
         const int col = band * fieldtile::TILE + i / 2, k = 2 * tile + i % 2;
         const int addr = (col / BANK_SIDE) * BANK_PITCH + 2 * k;
