@@ -2,7 +2,8 @@
 
 **State: both measured on the card (2026-11-24). Ours passes at 14.40 ms per field solve and is as accurate as his.
 His is 4.69 ms. Ours first hung on the card; that was a deadlock in efield_CU's pass structure, fixed in a7b573f
-(see "The card hang" below). Why ours takes 14.4 ms when the RTL alone does the solve in 3.26 ms is open.** Meow.
+(see "The card hang" below). The 14.4 ms is write_band's scattered DDR writes, not the AIE: with the AIE swapped
+for a PL pass-through the card still takes 14.36 ms. Next: a tiled layout for the intermediates.** Meow.
 
 ## Card result (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
 | | efield_CU (ours) | Geert |
@@ -16,8 +17,61 @@ His is 4.69 ms. Ours first hung on the card; that was a deadlock in efield_CU's 
 Log: `.claude/2_ARTIFACTS/efield_card/card_20261124_150723.log`; routed reports of this build in
 `.claude/2_ARTIFACTS/efield_card/v2_split/` (kernel 33,714 LUT, 35,735 FF, 234 BRAM; WNS +0.030 ns at 300 MHz).
 
-**Ours is 3.1x slower with 11.5x fewer LUTs and 16x fewer AIE tiles.** Per lane, ours moves 768 frames in 14.4 ms
-(18.8 us a frame); his moves ~85 frames a lane in 4.69 ms (55 us a frame, over 8 passes x 1024 / 96 lanes).
+**Ours is 3.1x slower with 11.5x fewer LUTs and 16x fewer AIE tiles.**
+
+## Where the 14.4 ms goes: write_band's scattered DDR writes, not the AIE (2026-11-24)
+| build (a7b573f, card, 300 MHz) | time per solve |
+|---|---|
+| RTL co-simulation, instant loopback, idealized memory (`cosim_loop_nodd.tcl`) | 3.26 ms |
+| card, `LOOPBACK=1` (`fft_loopback`, a free-running II=1 PL pass-through; no AIE) | **14.36 ms** (14.35-14.42, 6 launches) |
+| card, real AIE (8 lanes, 24 tiles) | 14.40 ms |
+
+Log: `.claude/2_ARTIFACTS/efield_card/card_loop_20261124.log` (its accuracy checks FAIL, as they must with no FFT; the
+times are what it measures). **Taking the AIE out changes nothing, so the AIE lanes are not the bound.** The
+extra ~11 ms over co-simulation is DDR, which co-simulation models as ideal memory.
+
+The cause is visible in the HLS log. `read_band` gets a 2,048-beat burst per band (214-115, `gmem0`). `write_band`
+gets **no burst at all**. It does the corner turn on the way out, so each output row receives the band's 32 floats
+(two 64-byte beats) at a 4 KB stride: 65,536 lone single-beat writes per pass, 393,216 per solve. 14.4 ms over 6
+passes is ~2.4 ms a pass, or ~36 ns (11 cycles) a write. Reads overlap them (send_pass and recv_pass run
+concurrently), so the writes set the pace.
+
+**So the AIE's own rate is still unmeasured.** The "18.8 us a frame per lane" above was the DDR bound divided among
+the lanes, not the lane. The same caution now applies to Geert's 4.69 ms: his writes are also transposed (a 16x16 tile
+or a 16 x 1024 reorder buffer), so his time may also be DDR.
+
+### The lever: make the corner turn's writes contiguous
+- **Tiled layout for the intermediates.** Store SCRATCH and A as 32x32 tiles, each 4 KB contiguous, tiles in
+  row-major order. A band's transpose is then 32 whole tiles (64-beat bursts), and the next pass's band (a row of
+  tiles) is one contiguous 2,048-beat read, as now. It costs an index change in `write_band` (nested loops so HLS
+  infers the burst) and in `load_band`; no extra BRAM. It speeds **4 of 6 passes** (1, 2, 3, 5). Passes 4 and 6 write
+  EX and EY in density_force_CU's layout and stay scattered, unless density_force_CU reads tiles. Estimate, not
+  measured: ~2 x 2.4 + 4 x ~0.6 ≈ 7 ms, or ≈ 3.3 ms if EX/EY are tiled too.
+- **Taller bands** (64 rows: 256-byte runs) double `rows_BRAM`/`band_BRAM` (~234 → ~470 BRAM) for a partial gain.
+  The tiled layout is cheaper.
+
+### What this means for more AIE tiles
+More lanes buy nothing until the writes stream. After that, the PL path is one 512-bit beat a cycle each way
+(3.26 ms for 6 passes), which already matches 8 lanes. Going past it needs **both** more lanes **and** a second
+read/write port pair, and the DDR must sustain it: 2 x 19.2 GB/s per port pair at 300 MHz. Which DDR controllers the
+platform gives field_DDR, and their real bandwidth, is the next thing to check. PL is not the constraint for 16
+lanes: efield_CU is 33.7 K LUT / 234 BRAM. The lane-proportional part (dividers ~12 K LUT per 8 lanes, send/recv
+logic, BRAM banks) would grow it to an estimated 50-70 K LUT. Against it: hpwl_gradient_CU ~103 K LUT (R24),
+bin_density_CU ~101 K, out of the VC1902's ~900 K less the shell. AIE tiles are not the constraint either: Geert
+places 96 lanes (384 tiles).
+
+**Order of work:** (1) tiled intermediates, then re-time with LOOPBACK=1 and the real AIE. The gap between those two
+times is the first real measurement of the AIE lanes. (2) Only if the AIE is then the bound: 16 lanes plus a second
+port pair.
+
+**Open for Mark / Geert:**
+- whether density_force_CU may read Ex/Ey as tiles, which would make all 6 passes contiguous;
+- how much PL the field solve may take.
+
+<details><summary>Superseded 2026-11-24: the question as posed before the loopback card run</summary>
+
+Per lane, ours moves 768 frames in 14.4 ms (18.8 us a frame); his moves ~85 frames a lane in 4.69 ms (55 us a frame,
+over 8 passes x 1024 / 96 lanes).
 
 **The open question is where our 14.4 ms goes.** The RTL alone, against an instant loopback in co-simulation, does
 the whole 6-pass solve in 3.26 ms (`cosim_loop_nodd.tcl`, 3,257,163 ns simulated). That leaves ~11 ms to the AIE and
@@ -25,6 +79,7 @@ DDR, and we cannot yet say which. The earlier estimate of an AIE floor of 2.3 ms
 Next measurement: the `LOOPBACK=1` card build with a7b573f (PL + real DDR, no AIE). If it runs near 3.3 ms, the AIE
 lanes are the limit and more lanes (16 = 48 tiles) is the lever; if near 14 ms, it is DDR (the per-column 64-byte writes
 of write_band) and the lever is the write pattern.
+</details>
 
 ## The card hang (2026-11-21..23), fixed in a7b573f
 Every launch timed out with nothing written, with the AIE and with `fft_loopback` in its place alike. Each pass
