@@ -279,6 +279,12 @@ static void load_and_send(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<p
 #pragma HLS ARRAY_PARTITION variable=omega_sq_ROM cyclic factor=16
 #pragma HLS BIND_STORAGE variable=omega_ROM type=rom_2p impl=lutram
 #pragma HLS BIND_STORAGE variable=omega_sq_ROM type=rom_2p impl=lutram
+    // Twiddles at 2b and 2b + 1: two banks (even, odd) of 512, one read each a cycle, in LUT ROM. In BRAM they took 4
+    // BRAM18 per process (Vivado OOC 5a0f79a). Meow.
+#pragma HLS ARRAY_PARTITION variable=twiddle_cos_ROM cyclic factor=2
+#pragma HLS ARRAY_PARTITION variable=twiddle_sin_ROM cyclic factor=2
+#pragma HLS BIND_STORAGE variable=twiddle_cos_ROM type=rom_1p impl=lutram
+#pragma HLS BIND_STORAGE variable=twiddle_sin_ROM type=rom_1p impl=lutram
     const bool load = tr < NUM_BANDS, send = tr > 0;
     const int load_base = (tr & 1) * LANE_FRAME_WORDS, send_base = ((tr + 1) & 1) * LANE_FRAME_WORDS;
 band_steps:
@@ -334,6 +340,12 @@ static void recv_band_from_AIE(int transform, float band_BRAM[LANES][FRAMES_PER_
 #ifndef __SYNTHESIS__
     if (aie_standin) aie_standin();
 #endif
+    // Twiddles at 2b and 2b + 1: two banks (even, odd) of 512, one read each a cycle, in LUT ROM. In BRAM they took 4
+    // BRAM18 per process (Vivado OOC 5a0f79a). Meow.
+#pragma HLS ARRAY_PARTITION variable=twiddle_cos_ROM cyclic factor=2
+#pragma HLS ARRAY_PARTITION variable=twiddle_sin_ROM cyclic factor=2
+#pragma HLS BIND_STORAGE variable=twiddle_cos_ROM type=rom_1p impl=lutram
+#pragma HLS BIND_STORAGE variable=twiddle_sin_ROM type=rom_1p impl=lutram
 recv_beats:
     for (int i = 0; i < FRAMES_PER_LANE * BEATS_PER_FRAME; i++) {
 #pragma HLS PIPELINE II=1
