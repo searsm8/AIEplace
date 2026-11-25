@@ -48,6 +48,21 @@ read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_pro
 - **Ours: DDR is 75% of the solve, the AIE ~1%** (real AIE minus loopback, above). Each of our ports runs at the
   one-port rate: 24 MB read in 2.04 ms = 12.3 GB/s, 24 MB written in 1.93 ms = 12.5 GB/s. Together, 48 MB in 2.39
   ms = 20 GB/s, the known 1R+1W rate (21.4 GB/s): read and write overlap well on separate ports.
+- **The stall-free datapath needs 2.34 ms; the other ~0.85 ms is DDR stalls** (corrected 2026-11-25, csynth
+  per-process reports of aaab4a7, same cycle counts as 7757f6b). Csynth's 803,642 is the max, which assumes all 6
+  passes scale. The real mix is 4 x 108,618 (unscaled, `recv_pass`-bound) + 2 x 133,938 (scaling, `send_pass`-bound)
+  = 702,348 cycles = 2.34 ms at the 300 MHz v++ ran (see "The two designs": we asked 250, it picked 300).
+- **Where the non-beat cycles are:** `write_band_to_DDR` takes 3,329 cycles for a band's 2,048 beats. Each 64-beat
+  tile is its own inner loop, and each pays ~37 cycles of loop entry and write-response wait, 1,024 times a pass. On
+  the scaling passes `unpack_band`'s 8 shared dividers set 4,096 cycles a band.
+- **Consequence for the second port pair:** it targets the ~0.85 ms of stalls, so the solve gains at most that
+  (3.19 -> ~2.4 ms). Removing the per-tile write cost (one II=1 loop over the band's 2,048 beats, write requests issued
+  ahead and responses collected late, e.g. `hls::burst_maxi`) would cut the unscaled passes to ~68 K cycles and the
+  floor to ~541 K cycles = 1.80 ms. At that rate those passes need 19.2 GB/s each way, which only the port pair can
+  supply: the two changes are needed together.
+
+<details><summary>Superseded 2026-11-25 (same day): the non-beat cycles were attributed before reading the per-process reports</summary>
+
 - **The other 0.8 ms is our PL datapath not overlapping DDR**, not the AIE. Csynth's stall-free count is 803,642
   cycles (2.68 ms at 300 MHz) against 393,216 beats a solve (6 passes x 65,536): about half the cycles move no
   beat. Where they go (the 2 scaling passes at II=2 account for 131 K; pass and band fill/drain is the suspect for
@@ -55,6 +70,7 @@ read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_pro
 - **Consequence for the second port pair:** it can at most halve the DDR-only time (2.39 -> ~1.2-1.4 ms), but the
   datapath's own 2.68 ms then binds, so the solve gains at most ~0.5 ms (3.19 -> ~2.7). Shrinking the datapath's
   idle cycles costs no BRAM and is the larger lever once the port pair is in.
+</details>
 
 ## Card result before tiling (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
 | | efield_CU (ours) | Geert |
@@ -236,9 +252,10 @@ which is likely what sets his 4.69 ms rather than his compute.
 
 ## Open
 - **Second DDR port pair: decided 2026-11-24 by Mark, add it; no second pipeline** (keep the module small until the
-  other modules are integrated). Not built. Its gain is capped at ~0.5 ms by the datapath's 2.68 ms (see "DDR
-  traffic alone").
-- Where csynth's ~410 K non-beat cycles go (half of 803,642), and whether they can overlap DDR. Not measured.
+  other modules are integrated). Built in aaab4a7 (tier-1 and csynth pass); card build running. Its gain is
+  capped at the ~0.85 ms of DDR stalls (see "DDR traffic alone").
+- The per-tile write cost in `write_band_to_DDR` (~37 cycles x 1,024 tiles a pass): a single II=1 write loop would
+  take the floor from 2.34 to ~1.80 ms. Not built.
 - BRAM cuts (proposed, not tried): `band_BRAM` to URAM (-64 BRAM36, +16 URAM); `rows_BRAM`'s ping-pong in one block
   per bank (-64); a smaller write-port buffer (-10-15). 234 -> roughly 95-110 BRAM36.
 
