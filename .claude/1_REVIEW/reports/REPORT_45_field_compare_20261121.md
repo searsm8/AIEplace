@@ -101,8 +101,14 @@ Field rel_rms vs the double reference is unchanged (1.2e-7 / 1.4e-7).
 | m_axi ports, BRAM18 | read 29 + 29, write 16 + 16 | same |
 
 The DSP scaling saves 7.4 K LUT for +184 DSP and +12.3 K FF. Its +40 BRAM18 in `unpack_band` is the omega / omega_sq
-ROMs, partitioned 16 ways for 16 lanes: each bank is 64 entries, yet takes a whole BRAM18. Binding them to LUT ROM
-would return the BRAM for ~1-2 K LUT (not tried). The second port pair costs ~3.5 K LUT, 3.3 K FF and 45 BRAM18.
+ROMs, partitioned 16 ways for 16 lanes: each bank is 64 entries, yet takes a whole BRAM18. The second port pair costs
+~3.5 K LUT, 3.3 K FF and 45 BRAM18.
+
+**5a0f79a: those ROMs as 16 cyclic LUT-ROM banks** (2 read ports each; Mark): Vivado OOC kernel **35,240 LUT, 51,369 FF,
+280 DSP, 486 BRAM18**, post-synth 3.318 ns; `unpack_band` 8,865 LUT, 22,819 FF, 0 BRAM. Against 6ba4bc0: -56 BRAM18
+(all of unpack_band's, not just the +40) for +1.9 K LUT, +2.6 K FF. Against a8972d8 (LUT dividers, BRAM ROMs): -5.5 K
+LUT, -28 BRAM18, +14.9 K FF, +184 DSP. Binding the ROMs to LUT ROM without the cyclic split kept each 1,024-entry
+table whole with 17 read ports, ~12 K LUT in csynth: the split is what makes it cheap.
 
 ## Card result before tiling (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
 | | efield_CU (ours) | Geert |
