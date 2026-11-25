@@ -15,7 +15,8 @@
 // scale_x(A)[u][v] = (A * forward_scale * w_u) / (w_u^2 + w_v^2), scale_y with w_v, 0 at u = v = 0: field_solve's
 // compute_eField_DCT, applied as passes 3 and 5 LOAD the rows of A, so A is written once and never scaled in DDR.
 // forward_scale = 1/N^2 is dct_normalize's 1/N on each forward DCT: a power of two, so moving it from the
-// transforms to here changes no rounding, and the scaling then rounds exactly as the golden's.
+// transforms to here changes no rounding. The divide by denom is a DSP reciprocal (reciprocal_dsp), within about an
+// ulp of the golden divide, not bit-exact (Mark, 2026-11-25).
 // Meow.
 //
 // The four matrices share one DDR buffer, field_DDR (16 MB), at fixed regions: RHO (in, bin_density_CU's rho_DDR
@@ -29,7 +30,7 @@
 // One pass, per band of BAND = 32 rows (32 bands), six processes in two halves (send_pass, recv_pass) (the legacy dct_transpose_pass,
 // vck5000/bring_up/dct_fft_aie, kept where it was verified: fused corner-turn, twiddle ROM, 8 lanes beat-interleaved):
 //   read_band_from_DDR  x2: DDR -> beats_lo/hi_FIFO, one 1,024-beat burst per read port, half a beat a cycle each
-//   unpack_band         beats -> rows_BRAM, 16 floats a cycle (8 on scaling passes 3, 5)  2,048 (4,096) cycles
+//   unpack_band         beats -> rows_BRAM, 16 floats a cycle, scaled or not                        2,048 cycles
 //   send_band_to_AIE    rows_BRAM -> 8 AIE lanes, the pre-processing, one beat per lane a cycle      2,048 cycles
 //   recv_band_from_AIE  8 AIE lanes -> band_BRAM, the post-processing, one beat per lane a cycle     2,048 cycles
 //   write_band_to_DDR   band_BRAM -> DDR transposed, one 16-float beat a cycle, tiles alternating ports  2,048 cycles
@@ -150,8 +151,7 @@ static inline void frame_slot(int k, int word, int transform, int& j, int& point
 // tiles (the rest) alike. Two of these run per band, one per read port: one port sustains ~12.3 GB/s, short of the
 // 19.2 GB/s a beat a cycle needs at 300 MHz (REPORT_45_field_compare, "DDR traffic alone"). Each half is contiguous,
 // so HLS still infers one burst per port with its requests issued ahead. Its own process so the read is
-// unconditional; unpack_band takes a beat only every other cycle on passes 3 and 5, and a read inside that branch
-// loses the burst (HLS 214-232). Meow.
+// unconditional; a DDR read inside unpack_band's branches would lose the burst (HLS 214-232). Meow.
 static void read_band_from_DDR(const pinrec::SlotBeat* field_rd, int src_beat, int tr, int half,
                                hls::stream<pinrec::SlotBeat>& beats) {
 read_beats:
@@ -162,30 +162,36 @@ read_beats:
     }
 }
 
+// 1/d for a positive normal float d, on DSPs: HLS's float divider is LUT-only (~1.55 K LUT each), and 16 of them a
+// cycle would be ~25 K LUT. The seed is the integer trick 0x7EF311C3 - bits(d) (~4 correct bits, no table to copy 16
+// times); each Newton step y <- y (2 - d y) doubles the correct bits, so three reach float's 24. Within about an ulp of
+// a true divide, not bit-exact: Mark accepted that 2026-11-25 (#45). d = 0 (u = v = 0) gives garbage the caller masks.
+// Meow.
+static inline float reciprocal_dsp(float d) {
+#pragma HLS INLINE
+    float y = bits_float(0x7EF311C3u - float_bits(d));
+    y = y * (2.0f - d * y);
+    y = y * (2.0f - d * y);
+    y = y * (2.0f - d * y);
+    return y;
+}
+
 // ---- unpack_band ----
 // The band's beats into rows_BRAM: row r goes to lane r % 8 as that lane's frame r / 8, each element to its frame
-// point (frame_slot). Passes 3 and 5 scale each element on the way in (row u, column v of A), two cycles a beat at 8
-// elements a cycle: 8 float dividers instead of 16 (~1.55 K LUT each). Their band then costs 4,096 cycles, still under
-// the AIE's ~4.7 us x 4 frames a lane at cascade 1; the other four passes keep one beat a cycle. A tiled source
-// (every pass but the first) gives the band's rows two beats at a time, tile by tile. Beats alternate between the two
-// halves' streams, beat k being band beat i: each half then needs only half a beat a cycle from its port, and every
-// beat still lands by its own index, so the order changes nothing in rows_BRAM. Meow.
-constexpr int SCALE_LANES = pinrec::LANES / 2;
-
+// point (frame_slot). Passes 3 and 5 scale each element on the way in (row u, column v of A), all 16 a cycle with
+// reciprocal_dsp, so every pass is one beat a cycle (8 LUT dividers at two cycles a beat made those bands 4,096
+// cycles). A tiled source (every pass but the first) gives the band's rows two beats at a time, tile by tile. Beats
+// alternate between the two halves' streams, beat k being band beat i: each half then needs only half a beat a cycle
+// from its port, and every beat still lands by its own index, so the order changes nothing in rows_BRAM. Meow.
 static void unpack_band(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<pinrec::SlotBeat>& beats_hi, int tr,
                       bool src_tiled, int transform, int scale,
                       float forward_scale, float rows_BRAM[LANES][2][POINT_BANKS][LANE_FRAME_WORDS]) {
-    const int half_shift = (scale == SCALE_NONE) ? 0 : 1;
-    pinrec::SlotBeat in;
     float value[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=value complete
 load_steps:
-    for (int s = 0; s < (BAND * WORDS_PER_ROW) << half_shift; s++) {
-#pragma HLS LOOP_TRIPCOUNT min=2048 max=4096
+    for (int k = 0; k < BAND_BEATS; k++) {
 #pragma HLS PIPELINE II=1
-        // II=1: a step takes a beat (first half) and scales 8 of its elements; the beat's last step writes all 16
-        // bank slots. Unscaled passes are one step a beat. Meow.
-        const int k = s >> half_shift, half = s & half_shift;
+        // II=1: a beat in, 16 elements scaled (passes 3, 5) or copied, all 16 bank slots written. Meow.
         const bool from_hi = k & 1;
         const int i = (from_hi ? BAND_BEATS / 2 : 0) + (k >> 1);
         // Step 3: which line (r) and which 16 of its points (word) beat i holds. In tiles, beat i is line
@@ -194,20 +200,18 @@ load_steps:
         const int r    = src_tiled ? tile_beat / 2 : i / WORDS_PER_ROW;
         const int word = src_tiled ? 2 * (i / fieldtile::TILE_BEATS) + tile_beat % 2 : i % WORDS_PER_ROW;
         const int u = tr * BAND + r;
-        if (half == 0) in = from_hi ? beats_hi.read() : beats_lo.read();
+        const pinrec::SlotBeat in = from_hi ? beats_hi.read() : beats_lo.read();
         if (scale == SCALE_NONE)
             for (int j = 0; j < pinrec::LANES; j++) value[j] = in.v[j];
         else
-            for (int m = 0; m < SCALE_LANES; m++) {
-                const int j = half * SCALE_LANES + m;
+            for (int j = 0; j < pinrec::LANES; j++) {
                 const int v = word * pinrec::LANES + j;
                 // field_solve: w = 2 pi k / N rounded to float, denom = w_u*w_u + w_v*w_v, E = a_uv * w / denom. Meow.
                 const float w_scaled = (scale == SCALE_X) ? omega_ROM[u] : omega_ROM[v];
                 const float denom = omega_sq_ROM[u] + omega_sq_ROM[v];
-                const float scaled = (in.v[j] * forward_scale) * w_scaled / denom;
+                const float scaled = ((in.v[j] * forward_scale) * w_scaled) * reciprocal_dsp(denom);
                 value[j] = (u == 0 && v == 0) ? 0.0f : scaled;
             }
-        if (half != half_shift) continue;
         // Step 3: line r becomes lane r % 8's frame r / 8. Meow.
         const int lane = r % LANES, frame_word = (r / LANES) * WORDS_PER_ROW;
         for (int k = 0; k < 2 * POINT_BANKS; k++) {

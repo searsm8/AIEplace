@@ -9,13 +9,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 names=("twiddle sign (DCT post-twiddle)" "IDXST odd-sign flip missing" "transpose off by one column"
-       "scaling: second half-beat rescales the first" "tiled read: a tile row's two beats merged"
+       "scaling: reciprocal seed off" "tiled read: a tile row's two beats merged"
        "two-port read: band halves swapped" "write address: tile slots of a band pair swapped")
 from=('re0 \* cos0 + im0 \* sin0' 'flip = (transform == TF_IDXST);' 'oc = t \* fieldtile::TILE + i \/ 2,'
-      'const int j = half \* SCALE_LANES + m;' 'TILE_BEATS) + tile_beat % 2 :' 'from_hi ? BAND_BEATS \/ 2 : 0'
+      '0x7EF311C3u' 'TILE_BEATS) + tile_beat % 2 :' 'from_hi ? BAND_BEATS \/ 2 : 0'
       'tr \* fieldtile::TILE_BEATS;')
 to=('re0 * cos0 - im0 * sin0' 'flip = false;' 'oc = t * fieldtile::TILE + (i \/ 2 + 1) % fieldtile::TILE,'
-    'const int j = m;' 'TILE_BEATS) :' 'from_hi ? 0 : BAND_BEATS \/ 2' '(tr ^ 1) * fieldtile::TILE_BEATS;')
+    '0x7F3311C3u' 'TILE_BEATS) :' 'from_hi ? 0 : BAND_BEATS \/ 2' '(tr ^ 1) * fieldtile::TILE_BEATS;')
 
 fail=0
 for i in "${!names[@]}"; do

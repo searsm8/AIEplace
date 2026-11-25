@@ -5,6 +5,7 @@
 //                golden's 1D transforms, linked), double FFT stand-in, on two synthetic rho maps: rel_rms < BOUND_DOUBLE
 //   [3] float    the same with a float FFT stand-in (what a cfloat AIE roughly adds): rel_rms < BOUND_FLOAT
 //   [4] protocol every lane carried 6 x 128 frames, TKEEP all ones, TLAST 0, nothing left on any stream
+//   [5] recip    the DSP reciprocal of the scaling passes vs the float divide, every denominator: worst ulp bounded
 // Real designs against Placer::field_solve itself are host/sw_flat's `make check-efield`. The code mutants (twiddle
 // sign, IDXST sign flip, transpose offset) are efield_mutants.sh, which rebuilds this harness on each and expects a
 // FAIL. Meow.
@@ -31,6 +32,10 @@ namespace {
 constexpr double BOUND_DOUBLE = 1e-6;
 // Float stand-in, observed 2026-11-19: 2.2e-07 .. 1.67e-06 (the FFT's own float rounding); ~10x margin. Meow.
 constexpr double BOUND_FLOAT  = 2e-5;
+// DSP reciprocal vs the golden's divide (Mark accepted ~1 ulp, 2026-11-25). Observed 2026-11-25 over every
+// denominator: worst 2 ulp (1/d), 3 ulp (n/d). The check is exhaustive and deterministic, so the bound is the
+// observation itself; a lost Newton step is thousands of ulp. Meow.
+constexpr int MAX_RECIP_ULP = 2, MAX_QUOTIENT_ULP = 3;
 
 int failures = 0;
 void verdict(bool ok, const char* what) {
@@ -58,6 +63,36 @@ void check_tables() {
     verdict(bad == 0, "[1] ROM entries differ from the golden's expressions");
 }
 
+int ulps_apart(float a, float b) {
+    int32_t ia, ib;
+    std::memcpy(&ia, &a, sizeof a);
+    std::memcpy(&ib, &b, sizeof b);
+    return std::abs(ia - ib);   // both positive here, so the bit patterns are ordered like the values. Meow.
+}
+
+// [5] efield_CU's DSP reciprocal against the golden's divide, over every denominator the scaling passes use
+// (w_u^2 + w_v^2, all u, v but 0, 0): 1/d alone, and the scaled quotient n / d with n = w_u. Meow.
+void check_reciprocal() {
+    int worst_recip = 0, worst_quotient = 0;
+    long recip_over_1 = 0, quotient_over_1 = 0;
+    for (int u = 0; u < efield::GRID; u++)
+        for (int v = 0; v < efield::GRID; v++) {
+            if (u == 0 && v == 0) continue;
+            const float d = omega_sq_ROM[u] + omega_sq_ROM[v];
+            const float n = omega_ROM[u] + omega_ROM[v];   // nonzero for every u, v but 0, 0
+            const float y = efield::reciprocal_dsp(d);
+            const int recip_ulps = ulps_apart(y, 1.0f / d), quotient_ulps = ulps_apart(n * y, n / d);
+            worst_recip = std::max(worst_recip, recip_ulps);
+            worst_quotient = std::max(worst_quotient, quotient_ulps);
+            recip_over_1 += recip_ulps > 1;
+            quotient_over_1 += quotient_ulps > 1;
+        }
+    std::printf("[5] reciprocal_dsp over %d denominators: worst %d ulp (1/d), %d ulp (n/d) vs float divide; "
+                "over 1 ulp: %ld (1/d), %ld (n/d)\n", efield::GRID * efield::GRID - 1, worst_recip, worst_quotient,
+                recip_over_1, quotient_over_1);
+    verdict(worst_recip <= MAX_RECIP_ULP && worst_quotient <= MAX_QUOTIENT_ULP, "[5] DSP reciprocal vs divide");
+}
+
 void check_protocol(AieStandin& standin, const char* what) {
     bool frames_ok = true;
     for (int lane = 0; lane < efield::LANES; lane++)
@@ -74,6 +109,7 @@ void check_protocol(AieStandin& standin, const char* what) {
 
 int main() {
     check_tables();
+    check_reciprocal();
     const float forward_scale = 1.0f / ((float)efield::GRID * efield::GRID);   // dct_normalize: 1/N per forward DCT
     std::vector<pinrec::SlotBeat> field_DDR((size_t)efield::NUM_REGIONS * efield::MATRIX_BEATS);
     for (int kind = 0; kind < 2; kind++) {
