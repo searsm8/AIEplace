@@ -74,7 +74,15 @@ read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_pro
 
 ## Port pair, one-loop write, DSP scaling (2026-11-25; aaab4a7, a8972d8, 6ba4bc0)
 Mark: add a second DDR port pair, no second pipeline; then the two changes below, as separate commits. All three pass
-pl tier-1 (8/8, mutants 7/7). Card: aaab4a7 building; the other two not yet built for the card.
+pl tier-1 (8/8, mutants 7/7).
+
+**Card, aaab4a7 (port pair alone), 2026-11-25: SLOWER, 3.64 ms per solve** (3.631-3.674 over 11 warm launches, both
+maps; first noise launch 12.9 ms, cold) against 7757f6b's 3.19 ms, same 300 MHz kernel clock (v++ log of both builds).
+Accuracy unchanged and PASS: Ex/Ey vs field_solve_reference 1.98e-7 / 2.42e-7 (placement-like). Cause not measured.
+Candidates: (a) the per-tile write loops, which each wait for their response, now alternate between two ports whose
+NoC paths may differ; (b) unpack_band takes the two read streams in strict turn, so either port's pause stalls both;
+(c) v++'s default NMU / INI placement of four ports. Log: `.claude/2_ARTIFACTS/efield_card/v4_2port/`. Next: 5a0f79a
+on the card (removes (a)'s per-tile wait), building on build02.
 
 | commit | change | csynth stall-free solve (real pass mix, 300 MHz) |
 |---|---|---|
