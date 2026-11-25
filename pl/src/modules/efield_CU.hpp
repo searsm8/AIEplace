@@ -32,8 +32,8 @@
 //   read_band_from_DDR  x2: DDR -> beats_lo/hi_FIFO, one 1,024-beat burst per read port, half a beat a cycle each
 //   load_and_send       beats -> rows_BRAM, 16 floats a cycle, scaled or not; and, one band behind,
 //                       rows_BRAM -> 8 AIE lanes, the pre-processing, one beat per lane a cycle      2,048 cycles
-//   recv_band_from_AIE  8 AIE lanes -> band_BRAM, the post-processing, one beat per lane a cycle     2,048 cycles
-//   write_band_to_DDR   band_BRAM -> DDR transposed, one 16-float beat a cycle, tiles alternating ports  2,048 cycles
+//   recv_band_from_AIE  8 AIE lanes -> band_URAM, the post-processing, one beat per lane a cycle     2,048 cycles
+//   write_band_to_DDR   band_URAM -> DDR transposed, one 16-float beat a cycle, tiles alternating ports  2,048 cycles
 // What changed from the legacy pass: send and recv are separate processes (legacy sent 8 frames and only then read
 // them back, so the AIE idled half the time); the row buffer holds a band, not one batch of 8 rows; the ROMs are
 // generated constants (efield/efield_tables.hpp), not cosf/sinf cores; the forward DCT's 1/N moved into the spectral
@@ -49,7 +49,7 @@
 //                     frame r / 8. Only the index arithmetic knows whether the beats came in column order or tiles.
 //   step 4  to AIE    load_and_send, one band later: PL pre-processing, 4 frames to each of 8 lanes, one beat per lane a cycle.
 //   step 5  FFT       the AIE graph, outside this file; send_pass and recv_pass meet only through it.
-//   step 6  from AIE  recv_band_from_AIE: PL post-processing, the band's 32 transformed lines into band_BRAM.
+//   step 6  from AIE  recv_band_from_AIE: PL post-processing, the band's 32 transformed lines into band_URAM.
 //   step 7  transpose write_band_to_DDR: the band cut into 32 blocks of 32 points; block t is read ACROSS the 32 lines
 //                     (point oc of every line), 16 floats a beat, so it comes out transposed. No transpose buffer.
 //   step 8  write     each transposed block is tile (t, tr) of the destination: 64 consecutive beats, ONE burst,
@@ -333,7 +333,7 @@ static inline void recv_beat(hls::stream<FftBeat>& from, int frame, int b, int t
 }
 
 // ---- recv_band_from_AIE ----
-static void recv_band_from_AIE(int transform, float band_BRAM[LANES][FRAMES_PER_LANE][GRID],
+static void recv_band_from_AIE(int transform, float band_URAM[LANES][FRAMES_PER_LANE][GRID],
                       hls::stream<FftBeat>& from0, hls::stream<FftBeat>& from1, hls::stream<FftBeat>& from2,
                       hls::stream<FftBeat>& from3, hls::stream<FftBeat>& from4, hls::stream<FftBeat>& from5,
                       hls::stream<FftBeat>& from6, hls::stream<FftBeat>& from7) {
@@ -349,20 +349,20 @@ static void recv_band_from_AIE(int transform, float band_BRAM[LANES][FRAMES_PER_
 recv_beats:
     for (int i = 0; i < FRAMES_PER_LANE * BEATS_PER_FRAME; i++) {
 #pragma HLS PIPELINE II=1
-#pragma HLS DEPENDENCE variable=band_BRAM inter false   // writes only, each to a distinct element of the band
+#pragma HLS DEPENDENCE variable=band_URAM inter false   // writes only, each to a distinct element of the band
         // II=1: one beat from every lane, 2 band writes per lane (both ports of the lane's bank). Meow.
-        // Step 6: the transformed lines land in band_BRAM. Meow.
+        // Step 6: the transformed lines land in band_URAM. Meow.
         const int frame = i / BEATS_PER_FRAME, b = i % BEATS_PER_FRAME;
         const float cos0 = twiddle_cos_ROM[2 * b], sin0 = twiddle_sin_ROM[2 * b];
         const float cos1 = twiddle_cos_ROM[2 * b + 1], sin1 = twiddle_sin_ROM[2 * b + 1];
-        recv_beat(from0, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[0]);
-        recv_beat(from1, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[1]);
-        recv_beat(from2, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[2]);
-        recv_beat(from3, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[3]);
-        recv_beat(from4, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[4]);
-        recv_beat(from5, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[5]);
-        recv_beat(from6, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[6]);
-        recv_beat(from7, frame, b, transform, cos0, sin0, cos1, sin1, band_BRAM[7]);
+        recv_beat(from0, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[0]);
+        recv_beat(from1, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[1]);
+        recv_beat(from2, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[2]);
+        recv_beat(from3, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[3]);
+        recv_beat(from4, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[4]);
+        recv_beat(from5, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[5]);
+        recv_beat(from6, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[6]);
+        recv_beat(from7, frame, b, transform, cos0, sin0, cos1, sin1, band_URAM[7]);
     }
 }
 
@@ -378,7 +378,7 @@ recv_beats:
 constexpr int RESPONSE_LAG_TILES = 8;   // even, so tile t and t - lag share a port; 4 in flight a port, under its 32
 static_assert(RESPONSE_LAG_TILES % 2 == 0, "a tile's response must be collected on its own port");
 
-static void write_band_to_DDR(const float band_BRAM[LANES][FRAMES_PER_LANE][GRID],
+static void write_band_to_DDR(const float band_URAM[LANES][FRAMES_PER_LANE][GRID],
                               hls::burst_maxi<pinrec::SlotBeat> field_wr0, hls::burst_maxi<pinrec::SlotBeat> field_wr1,
                               int dst_beat, int tr) {
 write_beats:
@@ -398,7 +398,7 @@ write_beats:
         pinrec::SlotBeat out;
         for (int j = 0; j < pinrec::LANES; j++) {
             const int r = half * pinrec::LANES + j;
-            out.v[j] = band_BRAM[r % LANES][r / LANES][oc];
+            out.v[j] = band_URAM[r % LANES][r / LANES][oc];
         }
         if (odd_tile) field_wr1.write(out);
         else          field_wr0.write(out);
@@ -436,7 +436,7 @@ send_bands:
 }
 
 // The DDR-facing half: per band, recv -> write, a DATAFLOW so band tr + 1 is received while band tr is written
-// (band_BRAM ping-pongs). band_BRAM: 8 lane banks (recv writes two per lane, write reads two per lane). Meow.
+// (band_URAM ping-pongs). band_URAM: 8 lane banks (recv writes two per lane, write reads two per lane). Meow.
 static void recv_pass(hls::burst_maxi<pinrec::SlotBeat> field_wr0, hls::burst_maxi<pinrec::SlotBeat> field_wr1,
                       int dst_beat, int transform,
                       hls::stream<FftBeat>& from0, hls::stream<FftBeat>& from1, hls::stream<FftBeat>& from2,
@@ -445,11 +445,13 @@ static void recv_pass(hls::burst_maxi<pinrec::SlotBeat> field_wr0, hls::burst_ma
 recv_bands:
     for (int tr = 0; tr < NUM_BANDS; tr++) {
 #pragma HLS DATAFLOW
-        float band_BRAM[LANES][FRAMES_PER_LANE][GRID];
-#pragma HLS ARRAY_PARTITION variable=band_BRAM complete dim=1
-#pragma HLS BIND_STORAGE variable=band_BRAM type=ram_t2p impl=bram
-        recv_band_from_AIE(transform, band_BRAM, from0, from1, from2, from3, from4, from5, from6, from7);
-        write_band_to_DDR(band_BRAM, field_wr0, field_wr1, dst_beat, tr);
+        float band_URAM[LANES][FRAMES_PER_LANE][GRID];
+#pragma HLS ARRAY_PARTITION variable=band_URAM complete dim=1
+        // URAM: each lane bank is 4,096 floats, one 4K-deep URAM per ping-pong half (16 in all). In BRAM it took 128
+        // BRAM18 (Vivado OOC 5a0f79a). Meow.
+#pragma HLS BIND_STORAGE variable=band_URAM type=ram_t2p impl=uram
+        recv_band_from_AIE(transform, band_URAM, from0, from1, from2, from3, from4, from5, from6, from7);
+        write_band_to_DDR(band_URAM, field_wr0, field_wr1, dst_beat, tr);
     }
 }
 
