@@ -4,7 +4,8 @@
 the same accuracy.** The field now lives in DDR as 32x32 tiles, so every pass writes whole-tile bursts. That cut
 14.40 ms to 3.19 ms (4.5x). With the AIE swapped for a PL pass-through the card takes 3.15 ms, so the AIE is ~1%.
 **Our DDR traffic alone takes 2.39 ms (75% of the solve); Geert's takes 4.31 ms (92% of his)** (2026-11-25, "DDR
-traffic alone"): both designs are DDR-bound, his more so. Ours first hung on the card; that was a deadlock in efield_CU's
+traffic alone"): both designs are DDR-bound, his more so. At 5a0f79a (two port pairs) our DDR traffic alone takes
+1.96 ms and the datapath 1.45, so 0.72 ms of the 2.68 is the two not overlapping ("one vs two port pairs"). Ours first hung on the card; that was a deadlock in efield_CU's
 pass structure, fixed in a7b573f (see "The card hang" below). Meow.
 
 ## Tiled field on the card (2026-11-24, 7757f6b, vck, card 0000:c1:00.1, 300 MHz)
@@ -71,6 +72,32 @@ read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_pro
   datapath's own 2.68 ms then binds, so the solve gains at most ~0.5 ms (3.19 -> ~2.7). Shrinking the datapath's
   idle cycles costs no BRAM and is the larger lever once the port pair is in.
 </details>
+
+## DDR traffic alone, one vs two port pairs (2026-11-25, d4aa6e1, vck, card 0000:c1:00.1, 300 MHz)
+`pl/synth/efield_ddr_probe2/`: 5a0f79a's DDR traffic with no AIE and no arithmetic (per-band DATAFLOW reads of two
+1,024-beat halves into depth-4 FIFOs; one-loop `burst_maxi` writes, responses 8 tiles late), same ports and pragmas.
+"Lockstep" consumes the two halves alternately, a beat a cycle, as `unpack_band`; "free" gives each half its own
+consumer at II=2, the same total rate, uncoupled. Medians of 5 launches (spread under 1%). Reads checked by XOR every
+pass; the writes-only buffer is identical on 1 and 2 pairs. Log: `.claude/2_ARTIFACTS/efield_card/ddr_probe2/`.
+NoC placement (link log): 1 pair rd M00, wr M01; 2 pairs rd0 + wr1 M00, rd1 M01, wr0 M02, as the 5a0f79a card build.
+
+| | reads + writes | reads only | writes only |
+|---|---|---|---|
+| 1 pair, lockstep | 2.32 ms | 1.98 ms | 1.83 ms |
+| 2 pairs, lockstep (as 5a0f79a) | **1.96 ms** | 1.76 ms | 1.82 ms |
+| 2 pairs, free | 1.97 ms | 1.76 ms | |
+
+**What it settles:**
+- **The port pair's DDR traffic is faster, not slower:** 1.96 ms against 2.32 on one pair. Neither the read
+  alternation (lockstep = free) nor the NoC placement (rd0 and wr1 sharing M00) costs anything measurable. Both
+  candidates (b) and (c) below are ruled out.
+- **A second write port adds nothing** (1.82 vs 1.83 ms, 13.8 GB/s); a second read port adds 13% (1.76 vs 1.98 ms,
+  14.3 GB/s). The pair's gain is reads overlapping writes better.
+- **The "stalls" framing below was wrong.** Card minus csynth stall-free time treats DDR as a cost on top of the
+  datapath; they run concurrently, so the floor is max(1.96 DDR, 1.45 datapath) = 1.96 ms. 5a0f79a's 2.68 ms is
+  **0.72 ms over its own DDR traffic**; 7757f6b was 0.80 ms over its (3.19 vs 2.39). That gap is DDR and datapath not
+  overlapping inside the real kernel (per-band DATAFLOW restarts, the send / recv coupling through the AIE), not the
+  ports. Why aaab4a7 alone was slower (3.64 ms) is still unexplained; its tile-loop writes are not in this probe.
 
 ## Port pair, one-loop write, DSP scaling (2026-11-25; aaab4a7, a8972d8, 6ba4bc0)
 Mark: add a second DDR port pair, no second pipeline; then the two changes below, as separate commits. All three pass
@@ -307,9 +334,11 @@ which is likely what sets his 4.69 ms rather than his compute.
 
 ## Open
 - **Second DDR port pair: decided 2026-11-24 by Mark, add it; no second pipeline** (keep the module small until the
-  other modules are integrated). Built in aaab4a7; on the card it adds ~0.4 ms of stalls (alone 3.64 ms vs 3.19;
-  with the fixes below, 2.68 ms with 1.23 ms of stalls vs 7757f6b's 0.85). Cause not measured: strict read
-  alternation in `unpack_band`, or NMU / INI placement. Decision for Mark: keep it, or back it out on top of 5a0f79a.
+  other modules are integrated). Built in aaab4a7. Keep it: the DDR probe (d4aa6e1) shows its traffic is faster
+  than one pair's (1.96 vs 2.32 ms), with no cost from read alternation or NoC placement. aaab4a7's own slowdown on
+  the card (3.64 vs 3.19 ms) is unexplained but superseded by 5a0f79a (2.68 ms).
+- **0.72 ms of 5a0f79a's 2.68 ms is DDR and datapath not overlapping** (DDR alone 1.96, datapath alone 1.45).
+  Not measured where; cycle counters in efield_CU (per-band DATAFLOW starts, AIE back-pressure) would show it.
 - Done 2026-11-25: one-loop write (a8972d8), DSP scaling (6ba4bc0), LUT-ROM tables (5a0f79a); card 2.68 ms.
 - BRAM cuts (proposed, not tried): `band_BRAM` to URAM (-64 BRAM36, +16 URAM); `rows_BRAM`'s ping-pong in one block
   per bank (-64); a smaller write-port buffer (-10-15). 234 -> roughly 95-110 BRAM36.
