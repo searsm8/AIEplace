@@ -32,7 +32,8 @@ loop_beats:
 }
 
 extern "C" void efield_loop_top(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
-                                pinrec::SlotBeat* field_wr0, pinrec::SlotBeat* field_wr1, float forward_scale) {
+                                hls::burst_maxi<pinrec::SlotBeat> field_wr0,
+                                hls::burst_maxi<pinrec::SlotBeat> field_wr1, float forward_scale) {
 #pragma HLS INTERFACE m_axi port=field_rd0 bundle=gmem0 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
 #pragma HLS INTERFACE m_axi port=field_rd1 bundle=gmem2 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
 #pragma HLS INTERFACE m_axi port=field_wr0 bundle=gmem1 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32

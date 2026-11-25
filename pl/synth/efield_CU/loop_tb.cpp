@@ -5,7 +5,8 @@
 #include <vector>
 
 extern "C" void efield_loop_top(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
-                                pinrec::SlotBeat* field_wr0, pinrec::SlotBeat* field_wr1, float forward_scale);
+                                hls::burst_maxi<pinrec::SlotBeat> field_wr0,
+                                hls::burst_maxi<pinrec::SlotBeat> field_wr1, float forward_scale);
 
 int main() {
     using namespace plalgo::efield;

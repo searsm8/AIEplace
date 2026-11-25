@@ -11,7 +11,8 @@
 #include <vector>
 
 extern "C" void efield_CU_top(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
-                              pinrec::SlotBeat* field_wr0, pinrec::SlotBeat* field_wr1, float forward_scale,
+                              hls::burst_maxi<pinrec::SlotBeat> field_wr0,
+                                hls::burst_maxi<pinrec::SlotBeat> field_wr1, float forward_scale,
                               hls::stream<plalgo::efield::FftBeat>& t0, hls::stream<plalgo::efield::FftBeat>& t1,
                               hls::stream<plalgo::efield::FftBeat>& t2, hls::stream<plalgo::efield::FftBeat>& t3,
                               hls::stream<plalgo::efield::FftBeat>& t4, hls::stream<plalgo::efield::FftBeat>& t5,

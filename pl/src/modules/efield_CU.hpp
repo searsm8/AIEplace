@@ -63,6 +63,7 @@
 #include "modules/efield/efield_tables.hpp"
 
 #include <ap_axi_sdata.h>
+#include <hls_burst_maxi.h>
 #include <ap_int.h>
 #include <hls_stream.h>
 #include <cstdint>
@@ -324,14 +325,29 @@ recv_beats:
 // The corner turn: output row oc gets the band's column oc, 32 floats = two beats, at columns tr*32 .. +31. Band row
 // r is lane r % 8's frame r / 8. In tiles, output rows 32t .. 32t + 31 of this band are tile (t, tr): 64 consecutive
 // beats, one burst. Even tiles go out on field_wr0, odd on field_wr1: the process still makes a beat a cycle, and each
-// port drains half of them, under the ~12.5 GB/s one port sustains. Meow.
-static void write_tile(const float band_BRAM[LANES][FRAMES_PER_LANE][GRID], pinrec::SlotBeat* field_wr, int dst_beat,
-                       int tr, int t) {
-#pragma HLS INLINE
+// port drains half of them, under the ~12.5 GB/s one port sustains.
+// One II=1 loop over the band's 2,048 beats, requests and responses by hand (hls::burst_maxi): a plain pointer needs a
+// loop per tile for its burst, and each such loop paid ~37 cycles of entry and write-response wait, 3,329 cycles a band
+// (REPORT_45_field_compare). Here a tile's response is collected RESPONSE_LAG_TILES tiles later, when it has normally
+// arrived, and the last ones once at the band's end. Meow.
+constexpr int RESPONSE_LAG_TILES = 8;   // even, so tile t and t - lag share a port; 4 in flight a port, under its 32
+static_assert(RESPONSE_LAG_TILES % 2 == 0, "a tile's response must be collected on its own port");
+
+static void write_band_to_DDR(const float band_BRAM[LANES][FRAMES_PER_LANE][GRID],
+                              hls::burst_maxi<pinrec::SlotBeat> field_wr0, hls::burst_maxi<pinrec::SlotBeat> field_wr1,
+                              int dst_beat, int tr) {
 write_beats:
-    for (int i = 0; i < fieldtile::TILE_BEATS; i++) {
+    for (int k = 0; k < BAND_BEATS; k++) {
 #pragma HLS PIPELINE II=1
-        // II=1: 16 band reads (two per lane bank) -> one 512-bit beat. Meow.
+        // II=1: 16 band reads (two per lane bank) -> one 512-bit beat, written to one of the two ports. Meow.
+        const int t = k / fieldtile::TILE_BEATS, i = k % fieldtile::TILE_BEATS;
+        const bool odd_tile = t & 1;
+        // Step 8: tile (t, tr) is destination band t's slot tr: one 64-beat request, then its beats in order. Meow.
+        if (i == 0) {
+            const size_t tile_beat = dst_beat + t * BAND_BEATS + tr * fieldtile::TILE_BEATS;
+            if (odd_tile) field_wr1.write_request(tile_beat, fieldtile::TILE_BEATS);
+            else          field_wr0.write_request(tile_beat, fieldtile::TILE_BEATS);
+        }
         // Step 7: the transpose is this read order. Point oc of lines 0..15 (half 0) or 16..31 (half 1). Meow.
         const int oc = t * fieldtile::TILE + i / 2, half = i % 2;
         pinrec::SlotBeat out;
@@ -339,17 +355,17 @@ write_beats:
             const int r = half * pinrec::LANES + j;
             out.v[j] = band_BRAM[r % LANES][r / LANES][oc];
         }
-        // Step 8: tile (t, tr) is destination band t's slot tr; i runs over its 64 beats in order -> one burst. Meow.
-        field_wr[dst_beat + t * BAND_BEATS + tr * fieldtile::TILE_BEATS + i] = out;
+        if (odd_tile) field_wr1.write(out);
+        else          field_wr0.write(out);
+        if (i == fieldtile::TILE_BEATS - 1 && t >= RESPONSE_LAG_TILES) {
+            if (odd_tile) field_wr1.write_response();
+            else          field_wr0.write_response();
+        }
     }
-}
-
-static void write_band_to_DDR(const float band_BRAM[LANES][FRAMES_PER_LANE][GRID], pinrec::SlotBeat* field_wr0,
-                              pinrec::SlotBeat* field_wr1, int dst_beat, int tr) {
-write_tile_pairs:
-    for (int t = 0; t < GRID / fieldtile::TILE; t += 2) {
-        write_tile(band_BRAM, field_wr0, dst_beat, tr, t);
-        write_tile(band_BRAM, field_wr1, dst_beat, tr, t + 1);
+drain_responses:
+    for (int n = 0; n < RESPONSE_LAG_TILES / 2; n++) {
+        field_wr0.write_response();
+        field_wr1.write_response();
     }
 }
 
@@ -382,7 +398,8 @@ send_bands:
 
 // The DDR-facing half: per band, recv -> write, a DATAFLOW so band tr + 1 is received while band tr is written
 // (band_BRAM ping-pongs). band_BRAM: 8 lane banks (recv writes two per lane, write reads two per lane). Meow.
-static void recv_pass(pinrec::SlotBeat* field_wr0, pinrec::SlotBeat* field_wr1, int dst_beat, int transform,
+static void recv_pass(hls::burst_maxi<pinrec::SlotBeat> field_wr0, hls::burst_maxi<pinrec::SlotBeat> field_wr1,
+                      int dst_beat, int transform,
                       hls::stream<FftBeat>& from0, hls::stream<FftBeat>& from1, hls::stream<FftBeat>& from2,
                       hls::stream<FftBeat>& from3, hls::stream<FftBeat>& from4, hls::stream<FftBeat>& from5,
                       hls::stream<FftBeat>& from6, hls::stream<FftBeat>& from7) {
@@ -401,8 +418,9 @@ recv_bands:
 // recv_pass are separate processes, each over all 32 bands, coupled only through the AIE, as Geert's mm2s / s2mm.
 // One DATAFLOW per band holding both send and recv deadlocked on the card and in co-simulation (cosim_loop.tcl): send
 // of band 0 never started while recv waited on the AIE. Meow.
-static void efield_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1, pinrec::SlotBeat* field_wr0,
-                        pinrec::SlotBeat* field_wr1, int src_beat, bool src_tiled,
+static void efield_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
+                        hls::burst_maxi<pinrec::SlotBeat> field_wr0,
+                        hls::burst_maxi<pinrec::SlotBeat> field_wr1, int src_beat, bool src_tiled,
                         int dst_beat, int transform, int scale, float forward_scale,
                         hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
                         hls::stream<FftBeat>& to3, hls::stream<FftBeat>& to4, hls::stream<FftBeat>& to5,
@@ -424,7 +442,8 @@ static void efield_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBea
 // EY); rho in, Ex and Ey out. Two ports each way because one port carries ~12 GB/s and a beat a cycle is 19.2.
 // forward_scale = 1/N^2 when dct_normalize (sw_flat's default), else 1. The AIE FFT lanes are to_i / from_i. Meow.
 static void efield_CU(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
-                      pinrec::SlotBeat* field_wr0, pinrec::SlotBeat* field_wr1, float forward_scale,
+                      hls::burst_maxi<pinrec::SlotBeat> field_wr0, hls::burst_maxi<pinrec::SlotBeat> field_wr1,
+                      float forward_scale,
                       hls::stream<efield::FftBeat>& to0, hls::stream<efield::FftBeat>& to1,
                       hls::stream<efield::FftBeat>& to2, hls::stream<efield::FftBeat>& to3,
                       hls::stream<efield::FftBeat>& to4, hls::stream<efield::FftBeat>& to5,

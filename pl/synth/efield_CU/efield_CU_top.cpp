@@ -11,8 +11,8 @@ using efield::FftBeat;
 extern "C" void efield_CU_top(
         const pinrec::SlotBeat* field_rd0,
         const pinrec::SlotBeat* field_rd1,
-        pinrec::SlotBeat*       field_wr0,
-        pinrec::SlotBeat*       field_wr1,
+        hls::burst_maxi<pinrec::SlotBeat> field_wr0,
+        hls::burst_maxi<pinrec::SlotBeat> field_wr1,
         float                   forward_scale,
         hls::stream<FftBeat>& fft_to_aie_0, hls::stream<FftBeat>& fft_to_aie_1,
         hls::stream<FftBeat>& fft_to_aie_2, hls::stream<FftBeat>& fft_to_aie_3,
