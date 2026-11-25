@@ -188,6 +188,13 @@ static void unpack_band(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<pin
                       float forward_scale, float rows_BRAM[LANES][2][POINT_BANKS][LANE_FRAME_WORDS]) {
     float value[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=value complete
+    // 16 lanes read omega / omega_sq at v = 16 word + j: 16 cyclic banks of 64 entries, each one v read plus at most the
+    // one u read a cycle (two ports). In BRAM each bank took a whole BRAM18 (+40 BRAM18, Vivado OOC 6ba4bc0); unsplit
+    // LUT ROM was ~12 K LUT. Meow.
+#pragma HLS ARRAY_PARTITION variable=omega_ROM cyclic factor=16
+#pragma HLS ARRAY_PARTITION variable=omega_sq_ROM cyclic factor=16
+#pragma HLS BIND_STORAGE variable=omega_ROM type=rom_2p impl=lutram
+#pragma HLS BIND_STORAGE variable=omega_sq_ROM type=rom_2p impl=lutram
 load_steps:
     for (int k = 0; k < BAND_BEATS; k++) {
 #pragma HLS PIPELINE II=1
