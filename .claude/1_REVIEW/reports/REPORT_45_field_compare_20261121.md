@@ -1,6 +1,6 @@
 # HANDOFF #45: efield_CU vs Geert's field solve, approaches and resources (2026-11-21)
 
-**State (2026-11-24, 7757f6b): ours passes on the card at 3.19 ms per field solve, faster than Geert's 4.69 ms, at
+**State (2026-11-25, 5a0f79a): ours passes on the card at 2.68 ms per field solve (7757f6b: 3.19 ms), faster than Geert's 4.69 ms, at
 the same accuracy.** The field now lives in DDR as 32x32 tiles, so every pass writes whole-tile bursts. That cut
 14.40 ms to 3.19 ms (4.5x). With the AIE swapped for a PL pass-through the card takes 3.15 ms, so the AIE is ~1%.
 **Our DDR traffic alone takes 2.39 ms (75% of the solve); Geert's takes 4.31 ms (92% of his)** (2026-11-25, "DDR
@@ -76,13 +76,22 @@ read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_pro
 Mark: add a second DDR port pair, no second pipeline; then the two changes below, as separate commits. All three pass
 pl tier-1 (8/8, mutants 7/7).
 
+**Card, 5a0f79a (port pair + one-loop write + DSP scaling + LUT-ROM tables), 2026-11-25: 2.68 ms per solve**
+(2.681-2.697 over 11 warm launches, both maps; first noise launch 2.71 ms), against 3.19 ms (7757f6b) and 3.64 ms
+(aaab4a7), same 300 MHz kernel clock (v++ log). -16% vs 7757f6b, -26% vs aaab4a7. Accuracy PASS: Ex/Ey vs
+field_solve_reference 2.03e-7 / 2.57e-7 (placement-like; was 1.98e-7 / 2.42e-7, the DSP reciprocal's ulps). Still
+1.23 ms over the 1.45 ms stall-free floor, so stalls are ~46% of the solve. Card minus floor, per build: 7757f6b
+0.85 ms, aaab4a7 1.30, 5a0f79a 1.23. The gain from aaab4a7 (0.96 ms) is almost all the 0.89 ms of csynth cycles
+removed; stall time barely moved, so the one-loop write did not undo the port pair's extra ~0.4 ms of stalls, and
+candidate (a) is not confirmed. (b) and (c) stay open; a 2-port DDR probe would isolate them. Log: `.claude/2_ARTIFACTS/efield_card/v5_dsp/`.
+
 **Card, aaab4a7 (port pair alone), 2026-11-25: SLOWER, 3.64 ms per solve** (3.631-3.674 over 11 warm launches, both
 maps; first noise launch 12.9 ms, cold) against 7757f6b's 3.19 ms, same 300 MHz kernel clock (v++ log of both builds).
 Accuracy unchanged and PASS: Ex/Ey vs field_solve_reference 1.98e-7 / 2.42e-7 (placement-like). Cause not measured.
 Candidates: (a) the per-tile write loops, which each wait for their response, now alternate between two ports whose
 NoC paths may differ; (b) unpack_band takes the two read streams in strict turn, so either port's pause stalls both;
-(c) v++'s default NMU / INI placement of four ports. Log: `.claude/2_ARTIFACTS/efield_card/v4_2port/`. Next: 5a0f79a
-on the card (removes (a)'s per-tile wait), building on build02.
+(c) v++'s default NMU / INI placement of four ports. Log: `.claude/2_ARTIFACTS/efield_card/v4_2port/`. 5a0f79a
+on the card: above.
 
 | commit | change | csynth stall-free solve (real pass mix, 300 MHz) |
 |---|---|---|
@@ -298,10 +307,10 @@ which is likely what sets his 4.69 ms rather than his compute.
 
 ## Open
 - **Second DDR port pair: decided 2026-11-24 by Mark, add it; no second pipeline** (keep the module small until the
-  other modules are integrated). Built in aaab4a7 (tier-1 and csynth pass); card build running. Its gain is
-  capped at the ~0.85 ms of DDR stalls (see "DDR traffic alone").
-- The per-tile write cost in `write_band_to_DDR` (~37 cycles x 1,024 tiles a pass): a single II=1 write loop would
-  take the floor from 2.34 to ~1.80 ms. Not built.
+  other modules are integrated). Built in aaab4a7; on the card it adds ~0.4 ms of stalls (alone 3.64 ms vs 3.19;
+  with the fixes below, 2.68 ms with 1.23 ms of stalls vs 7757f6b's 0.85). Cause not measured: strict read
+  alternation in `unpack_band`, or NMU / INI placement. Decision for Mark: keep it, or back it out on top of 5a0f79a.
+- Done 2026-11-25: one-loop write (a8972d8), DSP scaling (6ba4bc0), LUT-ROM tables (5a0f79a); card 2.68 ms.
 - BRAM cuts (proposed, not tried): `band_BRAM` to URAM (-64 BRAM36, +16 URAM); `rows_BRAM`'s ping-pong in one block
   per bank (-64); a smaller write-port buffer (-10-15). 234 -> roughly 95-110 BRAM36.
 
