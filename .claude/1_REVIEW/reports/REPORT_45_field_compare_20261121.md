@@ -72,6 +72,38 @@ read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_pro
   idle cycles costs no BRAM and is the larger lever once the port pair is in.
 </details>
 
+## Port pair, one-loop write, DSP scaling (2026-11-25; aaab4a7, a8972d8, 6ba4bc0)
+Mark: add a second DDR port pair, no second pipeline; then the two changes below, as separate commits. All three pass
+pl tier-1 (8/8, mutants 7/7). Card: aaab4a7 building; the other two not yet built for the card.
+
+| commit | change | csynth stall-free solve (real pass mix, 300 MHz) |
+|---|---|---|
+| 7757f6b | tiled, one port pair (on the card: 3.19 ms) | 702,348 cycles = 2.34 ms |
+| aaab4a7 | + second read and write port: band halves on 2 read ports, alternate tiles on 2 write ports | 702,348 (cycles unchanged; targets the ~0.85 ms of DDR stalls) |
+| a8972d8 | + `write_band_to_DDR` as one II=1 loop, `hls::burst_maxi` writes, responses collected 8 tiles late | 557,196 = 1.86 ms |
+| 6ba4bc0 | + scaling on DSPs, 16 lanes a cycle (`reciprocal_dsp`: seed + 3 Newton steps) | 433,994 = **1.45 ms** (every pass 72,330) |
+
+**Accuracy of 6ba4bc0** (tier-1 check [5], exhaustive over all 1,048,575 denominators): worst 2 ulp for 1/d (0.9% of
+them over 1 ulp), 3 ulp for the scaled quotient (3.1%), against the float divide. Mark accepted ~1 ulp; a 4th Newton
+step and a correction-form last step do not lower it, because the residual 1 - d*y rounds to the float grid next to
+1. Reaching <= 1 ulp needs that residual exact (a fused multiply-add, or a 24 x 24 integer multiply on one DSP58).
+Field rel_rms vs the double reference is unchanged (1.2e-7 / 1.4e-7).
+
+**Resources, Vivado OOC synthesis at a 4 ns target** (`impl_check.tcl` on build02; BRAM18 halves):
+
+| | a8972d8 (LUT dividers) | 6ba4bc0 (DSP scaling) |
+|---|---|---|
+| kernel LUT / FF | 40,742 / 36,445 | **33,339** / 48,793 |
+| DSP | 96 | 280 |
+| BRAM18 | 514 | 542 |
+| `unpack_band` LUT / FF / DSP / BRAM18 | 17,843 / 7,913 / 24 / 16 | 6,750 / 20,234 / 208 / 56 |
+| post-synth period | 3.485 ns | 3.318 ns |
+| m_axi ports, BRAM18 | read 29 + 29, write 16 + 16 | same |
+
+The DSP scaling saves 7.4 K LUT for +184 DSP and +12.3 K FF. Its +40 BRAM18 in `unpack_band` is the omega / omega_sq
+ROMs, partitioned 16 ways for 16 lanes: each bank is 64 entries, yet takes a whole BRAM18. Binding them to LUT ROM
+would return the BRAM for ~1-2 K LUT (not tried). The second port pair costs ~3.5 K LUT, 3.3 K FF and 45 BRAM18.
+
 ## Card result before tiling (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
 | | efield_CU (ours) | Geert |
 |---|---|---|
@@ -82,7 +114,7 @@ read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_pro
 | AIE tiles | 24 | 384 |
 
 Log: `.claude/2_ARTIFACTS/efield_card/card_20261124_150723.log`; routed reports of this build in
-`.claude/2_ARTIFACTS/efield_card/v2_split/` (kernel 33,714 LUT, 35,735 FF, 234 BRAM; WNS +0.030 ns at 300 MHz).
+`.claude/2_ARTIFACTS/efield_card/v2_split/` (kernel 35,735 LUT, 33,714 FF, 234 BRAM; LUT and FF were swapped here until 2026-11-25; WNS +0.030 ns at 300 MHz).
 
 **Ours is 3.1x slower with 11.5x fewer LUTs and 16x fewer AIE tiles.**
 
