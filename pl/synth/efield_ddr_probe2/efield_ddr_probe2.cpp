@@ -16,6 +16,14 @@
 
 typedef ap_uint<512> ddr;
 
+// Bursts in flight per port; build.sh sets them (RD_OUTSTANDING / WR_OUTSTANDING) to test smaller port buffers. Meow.
+#ifndef PROBE_RD_OUTSTANDING
+#define PROBE_RD_OUTSTANDING 16
+#endif
+#ifndef PROBE_WR_OUTSTANDING
+#define PROBE_WR_OUTSTANDING 32
+#endif
+
 namespace efield_probe2 {
 
 constexpr unsigned MATRIX_BEATS = 1024 * 1024 / 16;
@@ -149,10 +157,10 @@ static void probe_pass(const ddr* field_rd0, const ddr* field_rd1, hls::burst_ma
 // Ports and pragmas as efield_CU_top.cpp at 5a0f79a. Meow.
 extern "C" void efield_ddr_probe2(const ddr* field_rd0, const ddr* field_rd1, hls::burst_maxi<ddr> field_wr0,
                                   hls::burst_maxi<ddr> field_wr1, ddr* sink, int enable) {
-#pragma HLS INTERFACE m_axi port=field_rd0 bundle=gmem0 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
-#pragma HLS INTERFACE m_axi port=field_wr0 bundle=gmem1 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32
-#pragma HLS INTERFACE m_axi port=field_rd1 bundle=gmem2 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
-#pragma HLS INTERFACE m_axi port=field_wr1 bundle=gmem3 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32
+#pragma HLS INTERFACE m_axi port=field_rd0 bundle=gmem0 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=PROBE_RD_OUTSTANDING
+#pragma HLS INTERFACE m_axi port=field_wr0 bundle=gmem1 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=PROBE_WR_OUTSTANDING
+#pragma HLS INTERFACE m_axi port=field_rd1 bundle=gmem2 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=PROBE_RD_OUTSTANDING
+#pragma HLS INTERFACE m_axi port=field_wr1 bundle=gmem3 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=PROBE_WR_OUTSTANDING
 #pragma HLS INTERFACE m_axi port=sink bundle=gmem4
     const bool reads = enable & 1, writes = enable & 2, two_ports = enable & 4, lockstep = enable & 8;
 PASSES:

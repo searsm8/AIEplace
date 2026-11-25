@@ -31,6 +31,7 @@ step() { [[ -f "$OUT/$1.done" ]] && { echo "== $1: done already"; return 1; }; e
 
 if step xo; then
     "${VPP[@]}" -c -k efield_ddr_probe2 --hls.clock "$FREQ_HZ:efield_ddr_probe2" "$HERE/efield_ddr_probe2.cpp" \
+        -D PROBE_RD_OUTSTANDING="${RD_OUTSTANDING:-16}" -D PROBE_WR_OUTSTANDING="${WR_OUTSTANDING:-32}" \
         -o "$OUT/efield_ddr_probe2.xo"
     date > "$OUT/xo.done"
 fi
