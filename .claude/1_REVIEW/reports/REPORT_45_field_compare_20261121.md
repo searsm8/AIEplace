@@ -2,8 +2,9 @@
 
 **State (2026-11-24, 7757f6b): ours passes on the card at 3.19 ms per field solve, faster than Geert's 4.69 ms, at
 the same accuracy.** The field now lives in DDR as 32x32 tiles, so every pass writes whole-tile bursts. That cut
-14.40 ms to 3.19 ms (4.5x). With the AIE swapped for a PL pass-through the card takes 3.15 ms, so the PL's one beat
-a cycle is now the bound, not the AIE and not DDR. Ours first hung on the card; that was a deadlock in efield_CU's
+14.40 ms to 3.19 ms (4.5x). With the AIE swapped for a PL pass-through the card takes 3.15 ms, so the AIE is ~1%.
+**Our DDR traffic alone takes 2.39 ms (75% of the solve); Geert's takes 4.31 ms (92% of his)** (2026-11-25, "DDR
+traffic alone"): both designs are DDR-bound, his more so. Ours first hung on the card; that was a deadlock in efield_CU's
 pass structure, fixed in a7b573f (see "The card hang" below). Meow.
 
 ## Tiled field on the card (2026-11-24, 7757f6b, vck, card 0000:c1:00.1, 300 MHz)
@@ -28,6 +29,32 @@ pass structure, fixed in a7b573f (see "The card hang" below). Meow.
 
 Logs: `.claude/2_ARTIFACTS/efield_card/v3_tiles/card_efield_card.log`, `card_efield_card_loopback.log`. Routed
 utilization of this build not yet extracted; the change adds no BRAM (index arithmetic only), so expect ~a7b573f's.
+
+## DDR traffic alone (2026-11-25, ce8540a, vck, card 0000:c1:00.1, 300 MHz)
+`pl/synth/geert_ddr_probe/`: each design's exact DDR access pattern (same ports, pragmas, loops, addresses), with no
+AIE and no arithmetic, both kernels in one PL-only xclbin. 5 launches per mode; median shown (spread under 1%). The
+reads-only runs XOR everything read and match the host's XOR on every pass of every launch, so the kernels really
+read what they were timed reading. Log: `.claude/2_ARTIFACTS/efield_card/ddr_probe/probe_20261125_010942.log`.
+
+| | reads + writes | reads only | writes only | full solve on the card | DDR share |
+|---|---|---|---|---|---|
+| Geert (8 passes, 12 ports, lone beats) | **4.31 ms** | 2.56 ms | 2.41 ms | 4.69 ms | **92%** |
+| efield_CU (6 passes, 2 ports, bursts) | **2.39 ms** | 2.04 ms | 1.93 ms | 3.19 ms | **75%** |
+
+**What it settles:**
+- **Geert's solve is DDR-bound.** His DDR traffic alone takes 4.31 of his 4.69 ms; the AIE and his datapath add 0.38
+  ms. His reads and writes barely overlap (2.56 + 2.41 = 4.97 alone vs 4.31 together): his 12 ports compete for
+  the same controllers. Adding AIE lanes or workers to his design cannot help.
+- **Ours: DDR is 75% of the solve, the AIE ~1%** (real AIE minus loopback, above). Each of our ports runs at the
+  one-port rate: 24 MB read in 2.04 ms = 12.3 GB/s, 24 MB written in 1.93 ms = 12.5 GB/s. Together, 48 MB in 2.39
+  ms = 20 GB/s, the known 1R+1W rate (21.4 GB/s): read and write overlap well on separate ports.
+- **The other 0.8 ms is our PL datapath not overlapping DDR**, not the AIE. Csynth's stall-free count is 803,642
+  cycles (2.68 ms at 300 MHz) against 393,216 beats a solve (6 passes x 65,536): about half the cycles move no
+  beat. Where they go (the 2 scaling passes at II=2 account for 131 K; pass and band fill/drain is the suspect for
+  the rest) is not yet measured.
+- **Consequence for the second port pair:** it can at most halve the DDR-only time (2.39 -> ~1.2-1.4 ms), but the
+  datapath's own 2.68 ms then binds, so the solve gains at most ~0.5 ms (3.19 -> ~2.7). Shrinking the datapath's
+  idle cycles costs no BRAM and is the larger lever once the port pair is in.
 
 ## Card result before tiling (2026-11-24, vck, card 0000:c1:00.1, xclbin a7b573f, 300 MHz)
 | | efield_CU (ours) | Geert |
@@ -97,7 +124,8 @@ still 16 consecutive rows of one column, so only `load_field`'s address arithmet
 not built)*. The checks that read Ex/Ey (`efield_CU_test`, `efield_check`, `efield_card`) need un-tiling. Teaching
 deck: [[EXPLAINER_45_field_ddr_20261124.md]].
 
-**Open:** `MC_NOC0`'s sustained read+write bandwidth; whether Geert's 4.69 ms is also write-bound.
+**Open:** `MC_NOC0`'s sustained read+write bandwidth. *(Geert's bound: DDR, measured 2026-11-25; see "DDR traffic
+alone".)*
 
 <details><summary>Superseded 2026-11-24: the question as posed before the loopback card run</summary>
 
@@ -207,9 +235,20 @@ which is likely what sets his 4.69 ms rather than his compute.
   measurement first.
 
 ## Open
+- **Second DDR port pair: decided 2026-11-24 by Mark, add it; no second pipeline** (keep the module small until the
+  other modules are integrated). Not built. Its gain is capped at ~0.5 ms by the datapath's 2.68 ms (see "DDR
+  traffic alone").
+- Where csynth's ~410 K non-beat cycles go (half of 803,642), and whether they can overlap DDR. Not measured.
+- BRAM cuts (proposed, not tried): `band_BRAM` to URAM (-64 BRAM36, +16 URAM); `rows_BRAM`'s ping-pong in one block
+  per bank (-64); a smaller write-port buffer (-10-15). 234 -> roughly 95-110 BRAM36.
+
+<details><summary>Superseded 2026-11-25</summary>
+
 - **Whether to widen the PL path** (two beats a cycle, second DDR port pair, 16 lanes) toward ~1.6 ms: a BRAM cost
   against the 33% budget, and `MC_NOC0`'s sustained read+write bandwidth is unchecked. Mark's call.
-- What bounds Geert's 4.69 ms (his own transposed writes, or his AIE lanes): not checked.
+- What bounds Geert's 4.69 ms (his own transposed writes, or his AIE lanes): not checked. Resolved: DDR, 4.31 of
+  4.69 ms.
+</details>
 
 <details><summary>Superseded 2026-11-24 (resolved by the tiled card run)</summary>
 
