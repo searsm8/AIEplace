@@ -30,8 +30,8 @@
 // One pass, per band of BAND = 32 rows (32 bands), six processes in two halves (send_pass, recv_pass) (the legacy dct_transpose_pass,
 // vck5000/bring_up/dct_fft_aie, kept where it was verified: fused corner-turn, twiddle ROM, 8 lanes beat-interleaved):
 //   read_band_from_DDR  x2: DDR -> beats_lo/hi_FIFO, one 1,024-beat burst per read port, half a beat a cycle each
-//   unpack_band         beats -> rows_BRAM, 16 floats a cycle, scaled or not                        2,048 cycles
-//   send_band_to_AIE    rows_BRAM -> 8 AIE lanes, the pre-processing, one beat per lane a cycle      2,048 cycles
+//   load_and_send       beats -> rows_BRAM, 16 floats a cycle, scaled or not; and, one band behind,
+//                       rows_BRAM -> 8 AIE lanes, the pre-processing, one beat per lane a cycle      2,048 cycles
 //   recv_band_from_AIE  8 AIE lanes -> band_BRAM, the post-processing, one beat per lane a cycle     2,048 cycles
 //   write_band_to_DDR   band_BRAM -> DDR transposed, one 16-float beat a cycle, tiles alternating ports  2,048 cycles
 // What changed from the legacy pass: send and recv are separate processes (legacy sent 8 frames and only then read
@@ -45,9 +45,9 @@
 //   step 1  layout    every matrix this kernel writes is 32 x 32 tiles (fieldtile::beat_of); a band is its 32 tiles,
 //                     2,048 consecutive beats. RHO, written by bin_density_CU, is column order: also 2,048 a band.
 //   step 2  read      read_band_from_DDR: each half of the band in ONE 1,024-beat burst, one half per read port.
-//   step 3  unpack    unpack_band: beats -> rows_BRAM, taking the two halves in turn, line r to AIE lane r % 8 as its
+//   step 3  unpack    load_and_send: beats -> rows_BRAM, taking the two halves in turn, line r to AIE lane r % 8 as its
 //                     frame r / 8. Only the index arithmetic knows whether the beats came in column order or tiles.
-//   step 4  to AIE    send_band_to_AIE: PL pre-processing, 4 frames to each of 8 lanes, one beat per lane a cycle.
+//   step 4  to AIE    load_and_send, one band later: PL pre-processing, 4 frames to each of 8 lanes, one beat per lane a cycle.
 //   step 5  FFT       the AIE graph, outside this file; send_pass and recv_pass meet only through it.
 //   step 6  from AIE  recv_band_from_AIE: PL post-processing, the band's 32 transformed lines into band_BRAM.
 //   step 7  transpose write_band_to_DDR: the band cut into 32 blocks of 32 points; block t is read ACROSS the 32 lines
@@ -101,7 +101,7 @@ typedef qdma_axis<128, 0, 0, 0> FftBeat;   // one PLIO beat: | re[2b] | im[2b] |
 
 #ifndef __SYNTHESIS__
 // The offline harness's AIE. g++ runs a band's dataflow processes one after another, so before recv_band_from_AIE reads
-// the band's frames, this transforms what send_band_to_AIE left on the to-AIE streams. Absent from synthesis. Meow.
+// the band's frames, this transforms what load_and_send left on the to-AIE streams. Absent from synthesis. Meow.
 static void (*aie_standin)() = nullptr;
 #endif
 
@@ -154,9 +154,11 @@ static inline void frame_slot(int k, int word, int transform, int& j, int& point
 // unconditional; a DDR read inside unpack_band's branches would lose the burst (HLS 214-232). Meow.
 static void read_band_from_DDR(const pinrec::SlotBeat* field_rd, int src_beat, int tr, int half,
                                hls::stream<pinrec::SlotBeat>& beats) {
+    const int band_beats = tr < NUM_BANDS ? BAND_BEATS / 2 : 0;   // the pass's last band step only sends. Meow.
 read_beats:
-    for (int i = 0; i < BAND_BEATS / 2; i++) {
+    for (int i = 0; i < band_beats; i++) {
 #pragma HLS PIPELINE II=1
+#pragma HLS LOOP_TRIPCOUNT max=1024
         // Step 2: half a band, one burst on this port. Meow.
         beats.write(field_rd[src_beat + tr * BAND_BEATS + half * (BAND_BEATS / 2) + i]);
     }
@@ -176,56 +178,53 @@ static inline float reciprocal_dsp(float d) {
     return y;
 }
 
-// ---- unpack_band ----
-// The band's beats into rows_BRAM: row r goes to lane r % 8 as that lane's frame r / 8, each element to its frame
-// point (frame_slot). Passes 3 and 5 scale each element on the way in (row u, column v of A), all 16 a cycle with
-// reciprocal_dsp, so every pass is one beat a cycle (8 LUT dividers at two cycles a beat made those bands 4,096
+// ---- load_and_send ----
+// rows_BRAM ping-pongs between loading band tr and sending band tr - 1, the half picked by band parity as the top
+// address bit. HLS's own ping-pong (rows_BRAM as a channel between two processes) builds each half as a separate
+// 256 x 32-bit memory, each alone in a BRAM18 at under half full: 256 BRAM18 (Vivado OOC 5a0f79a). Both halves in one
+// 512-deep bank fill it: 128. So load and send are one process, one band apart, and a pass takes NUM_BANDS + 1 bands
+// (the first only loads, the last only sends). Meow.
+constexpr int ROWS_BANK_WORDS = 2 * LANE_FRAME_WORDS;
+static_assert(FRAMES_PER_LANE * BEATS_PER_FRAME == BAND_BEATS, "load and send must take the same steps a band");
+
+// Load: the band's beats into rows_BRAM: row r goes to lane r % 8 as that lane's frame r / 8, each element to its
+// frame point (frame_slot). Passes 3 and 5 scale each element on the way in (row u, column v of A), all 16 a cycle
+// with reciprocal_dsp, so every pass is one beat a cycle (8 LUT dividers at two cycles a beat made those bands 4,096
 // cycles). A tiled source (every pass but the first) gives the band's rows two beats at a time, tile by tile. Beats
 // alternate between the two halves' streams, beat k being band beat i: each half then needs only half a beat a cycle
 // from its port, and every beat still lands by its own index, so the order changes nothing in rows_BRAM. Meow.
-static void unpack_band(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<pinrec::SlotBeat>& beats_hi, int tr,
-                      bool src_tiled, int transform, int scale,
-                      float forward_scale, float rows_BRAM[LANES][2][POINT_BANKS][LANE_FRAME_WORDS]) {
+static inline void load_beat(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<pinrec::SlotBeat>& beats_hi, int k,
+                             int tr, bool src_tiled, int transform, int scale, float forward_scale, int base,
+                             float rows_BRAM[LANES][2][POINT_BANKS][ROWS_BANK_WORDS]) {
+#pragma HLS INLINE
     float value[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=value complete
-    // 16 lanes read omega / omega_sq at v = 16 word + j: 16 cyclic banks of 64 entries, each one v read plus at most the
-    // one u read a cycle (two ports). In BRAM each bank took a whole BRAM18 (+40 BRAM18, Vivado OOC 6ba4bc0); unsplit
-    // LUT ROM was ~12 K LUT. Meow.
-#pragma HLS ARRAY_PARTITION variable=omega_ROM cyclic factor=16
-#pragma HLS ARRAY_PARTITION variable=omega_sq_ROM cyclic factor=16
-#pragma HLS BIND_STORAGE variable=omega_ROM type=rom_2p impl=lutram
-#pragma HLS BIND_STORAGE variable=omega_sq_ROM type=rom_2p impl=lutram
-load_steps:
-    for (int k = 0; k < BAND_BEATS; k++) {
-#pragma HLS PIPELINE II=1
-        // II=1: a beat in, 16 elements scaled (passes 3, 5) or copied, all 16 bank slots written. Meow.
-        const bool from_hi = k & 1;
-        const int i = (from_hi ? BAND_BEATS / 2 : 0) + (k >> 1);
-        // Step 3: which line (r) and which 16 of its points (word) beat i holds. In tiles, beat i is line
-        // (i % 64) / 2 of tile i / 64. Meow.
-        const int tile_beat = i % fieldtile::TILE_BEATS;
-        const int r    = src_tiled ? tile_beat / 2 : i / WORDS_PER_ROW;
-        const int word = src_tiled ? 2 * (i / fieldtile::TILE_BEATS) + tile_beat % 2 : i % WORDS_PER_ROW;
-        const int u = tr * BAND + r;
-        const pinrec::SlotBeat in = from_hi ? beats_hi.read() : beats_lo.read();
-        if (scale == SCALE_NONE)
-            for (int j = 0; j < pinrec::LANES; j++) value[j] = in.v[j];
-        else
-            for (int j = 0; j < pinrec::LANES; j++) {
-                const int v = word * pinrec::LANES + j;
-                // field_solve: w = 2 pi k / N rounded to float, denom = w_u*w_u + w_v*w_v, E = a_uv * w / denom. Meow.
-                const float w_scaled = (scale == SCALE_X) ? omega_ROM[u] : omega_ROM[v];
-                const float denom = omega_sq_ROM[u] + omega_sq_ROM[v];
-                const float scaled = ((in.v[j] * forward_scale) * w_scaled) * reciprocal_dsp(denom);
-                value[j] = (u == 0 && v == 0) ? 0.0f : scaled;
-            }
-        // Step 3: line r becomes lane r % 8's frame r / 8. Meow.
-        const int lane = r % LANES, frame_word = (r / LANES) * WORDS_PER_ROW;
-        for (int k = 0; k < 2 * POINT_BANKS; k++) {
-            int j, point;
-            frame_slot(k, word, transform, j, point);
-            rows_BRAM[lane][k & 1][k >> 1][frame_word + (point >> 4)] = value[j];
+    const bool from_hi = k & 1;
+    const int i = (from_hi ? BAND_BEATS / 2 : 0) + (k >> 1);
+    // Step 3: which line (r) and which 16 of its points (word) beat i holds. In tiles, beat i is line
+    // (i % 64) / 2 of tile i / 64. Meow.
+    const int tile_beat = i % fieldtile::TILE_BEATS;
+    const int r    = src_tiled ? tile_beat / 2 : i / WORDS_PER_ROW;
+    const int word = src_tiled ? 2 * (i / fieldtile::TILE_BEATS) + tile_beat % 2 : i % WORDS_PER_ROW;
+    const int u = tr * BAND + r;
+    const pinrec::SlotBeat in = from_hi ? beats_hi.read() : beats_lo.read();
+    if (scale == SCALE_NONE)
+        for (int j = 0; j < pinrec::LANES; j++) value[j] = in.v[j];
+    else
+        for (int j = 0; j < pinrec::LANES; j++) {
+            const int v = word * pinrec::LANES + j;
+            // field_solve: w = 2 pi k / N rounded to float, denom = w_u*w_u + w_v*w_v, E = a_uv * w / denom. Meow.
+            const float w_scaled = (scale == SCALE_X) ? omega_ROM[u] : omega_ROM[v];
+            const float denom = omega_sq_ROM[u] + omega_sq_ROM[v];
+            const float scaled = ((in.v[j] * forward_scale) * w_scaled) * reciprocal_dsp(denom);
+            value[j] = (u == 0 && v == 0) ? 0.0f : scaled;
         }
+    // Step 3: line r becomes lane r % 8's frame r / 8. Meow.
+    const int lane = r % LANES, frame_word = base + (r / LANES) * WORDS_PER_ROW;
+    for (int slot = 0; slot < 2 * POINT_BANKS; slot++) {
+        int j, point;
+        frame_slot(slot, word, transform, j, point);
+        rows_BRAM[lane][slot & 1][slot >> 1][frame_word + (point >> 4)] = value[j];
     }
 }
 
@@ -235,10 +234,10 @@ load_steps:
 //             gives the conjugate of its inverse FFT, whose real part is all recv keeps
 //   TF_IDXST  the same on the reversed row r[0] = x[0], r[n] = x[N - n] (IDXST_fft)
 // Meow.
-static inline FftBeat send_beat(const float lane_rows[2][POINT_BANKS][LANE_FRAME_WORDS], int frame, int b, int transform,
-                                float cos0, float sin0, float cos1, float sin1) {
+static inline FftBeat send_beat(const float lane_rows[2][POINT_BANKS][ROWS_BANK_WORDS], int base, int frame, int b,
+                                int transform, float cos0, float sin0, float cos1, float sin1) {
 #pragma HLS INLINE
-    const int word = frame * WORDS_PER_ROW + (b >> 3);
+    const int word = base + frame * WORDS_PER_ROW + (b >> 3);
     const float x0 = lane_rows[0][b & 7][word], x1 = lane_rows[1][b & 7][word];
     float re0, im0, re1, im1;
     if (transform == TF_DCT) {
@@ -258,29 +257,52 @@ static inline FftBeat send_beat(const float lane_rows[2][POINT_BANKS][LANE_FRAME
     return beat;
 }
 
-// ---- send_band_to_AIE ----
-// Each lane's 4 frames of the band, beat-interleaved across the 8 lanes: one beat to every lane per cycle. The
-// twiddles of the beat's two points are looked up once and shared by the lanes. Meow.
-static void send_band_to_AIE(const float rows_BRAM[LANES][2][POINT_BANKS][LANE_FRAME_WORDS], int transform,
-                      hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
-                      hls::stream<FftBeat>& to3, hls::stream<FftBeat>& to4, hls::stream<FftBeat>& to5,
-                      hls::stream<FftBeat>& to6, hls::stream<FftBeat>& to7) {
-send_beats:
-    for (int i = 0; i < FRAMES_PER_LANE * BEATS_PER_FRAME; i++) {
+// Band step tr of a pass: load band tr (tr < NUM_BANDS) while sending band tr - 1 (tr > 0), each lane's 4 frames
+// beat-interleaved across the 8 lanes, one beat to every lane per cycle. The twiddles of the beat's two points are
+// looked up once and shared by the lanes. rows_BRAM is this process's own state across calls, not a channel. Meow.
+static void load_and_send(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<pinrec::SlotBeat>& beats_hi, int tr,
+                          bool src_tiled, int transform, int scale, float forward_scale,
+                          hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
+                          hls::stream<FftBeat>& to3, hls::stream<FftBeat>& to4, hls::stream<FftBeat>& to5,
+                          hls::stream<FftBeat>& to6, hls::stream<FftBeat>& to7) {
+    // rows_BRAM: 8 lanes x 16 slot banks of 512 x 32 bits, one write (load) and one read (send) each: simple dual
+    // port, one BRAM18 a bank. Meow.
+    static float rows_BRAM[LANES][2][POINT_BANKS][ROWS_BANK_WORDS];
+#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=1
+#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=2
+#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=3
+#pragma HLS BIND_STORAGE variable=rows_BRAM type=ram_s2p impl=bram
+    // 16 lanes read omega / omega_sq at v = 16 word + j: 16 cyclic banks of 64 entries, each one v read plus at most the
+    // one u read a cycle (two ports). In BRAM each bank took a whole BRAM18 (+40 BRAM18, Vivado OOC 6ba4bc0); unsplit
+    // LUT ROM was ~12 K LUT. Meow.
+#pragma HLS ARRAY_PARTITION variable=omega_ROM cyclic factor=16
+#pragma HLS ARRAY_PARTITION variable=omega_sq_ROM cyclic factor=16
+#pragma HLS BIND_STORAGE variable=omega_ROM type=rom_2p impl=lutram
+#pragma HLS BIND_STORAGE variable=omega_sq_ROM type=rom_2p impl=lutram
+    const bool load = tr < NUM_BANDS, send = tr > 0;
+    const int load_base = (tr & 1) * LANE_FRAME_WORDS, send_base = ((tr + 1) & 1) * LANE_FRAME_WORDS;
+band_steps:
+    for (int k = 0; k < BAND_BEATS; k++) {
 #pragma HLS PIPELINE II=1
-        // II=1: 8 lanes x 2 frame-point reads (one even bank, one odd bank) and 8 x 4 multiplies a cycle. Meow.
-        // Step 4: one beat to every lane. Meow.
-        const int frame = i / BEATS_PER_FRAME, b = i % BEATS_PER_FRAME;
-        const float cos0 = twiddle_cos_ROM[2 * b], sin0 = twiddle_sin_ROM[2 * b];
-        const float cos1 = twiddle_cos_ROM[2 * b + 1], sin1 = twiddle_sin_ROM[2 * b + 1];
-        to0.write(send_beat(rows_BRAM[0], frame, b, transform, cos0, sin0, cos1, sin1));
-        to1.write(send_beat(rows_BRAM[1], frame, b, transform, cos0, sin0, cos1, sin1));
-        to2.write(send_beat(rows_BRAM[2], frame, b, transform, cos0, sin0, cos1, sin1));
-        to3.write(send_beat(rows_BRAM[3], frame, b, transform, cos0, sin0, cos1, sin1));
-        to4.write(send_beat(rows_BRAM[4], frame, b, transform, cos0, sin0, cos1, sin1));
-        to5.write(send_beat(rows_BRAM[5], frame, b, transform, cos0, sin0, cos1, sin1));
-        to6.write(send_beat(rows_BRAM[6], frame, b, transform, cos0, sin0, cos1, sin1));
-        to7.write(send_beat(rows_BRAM[7], frame, b, transform, cos0, sin0, cos1, sin1));
+        // Load writes one half and send reads the other, so no access here waits on another. Meow.
+#pragma HLS DEPENDENCE variable=rows_BRAM inter false
+#pragma HLS DEPENDENCE variable=rows_BRAM intra false
+        // II=1: a beat in (16 bank writes), and 8 lanes x 2 frame-point reads and 8 x 4 multiplies out. Meow.
+        if (load) load_beat(beats_lo, beats_hi, k, tr, src_tiled, transform, scale, forward_scale, load_base, rows_BRAM);
+        if (send) {
+            // Step 4: one beat to every lane. Meow.
+            const int frame = k / BEATS_PER_FRAME, b = k % BEATS_PER_FRAME;
+            const float cos0 = twiddle_cos_ROM[2 * b], sin0 = twiddle_sin_ROM[2 * b];
+            const float cos1 = twiddle_cos_ROM[2 * b + 1], sin1 = twiddle_sin_ROM[2 * b + 1];
+            to0.write(send_beat(rows_BRAM[0], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+            to1.write(send_beat(rows_BRAM[1], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+            to2.write(send_beat(rows_BRAM[2], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+            to3.write(send_beat(rows_BRAM[3], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+            to4.write(send_beat(rows_BRAM[4], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+            to5.write(send_beat(rows_BRAM[5], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+            to6.write(send_beat(rows_BRAM[6], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+            to7.write(send_beat(rows_BRAM[7], send_base, frame, b, transform, cos0, sin0, cos1, sin1));
+        }
     }
 }
 
@@ -380,8 +402,8 @@ drain_responses:
     }
 }
 
-// The AIE-facing half of a pass: per band, read -> load -> send, a DATAFLOW so band tr + 1 is read and loaded while
-// band tr is sent (rows_BRAM ping-pongs). Meow.
+// The AIE-facing half of a pass: per band step, read -> load_and_send, a DATAFLOW so band tr + 1's reads start while
+// step tr runs. NUM_BANDS + 1 steps: load_and_send sends each band one step after loading it. Meow.
 static void send_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1, int src_beat, bool src_tiled,
                       int transform, int scale,
                       float forward_scale,
@@ -389,21 +411,15 @@ static void send_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat*
                       hls::stream<FftBeat>& to3, hls::stream<FftBeat>& to4, hls::stream<FftBeat>& to5,
                       hls::stream<FftBeat>& to6, hls::stream<FftBeat>& to7) {
 send_bands:
-    for (int tr = 0; tr < NUM_BANDS; tr++) {
+    for (int tr = 0; tr <= NUM_BANDS; tr++) {
 #pragma HLS DATAFLOW
-        // rows_BRAM: 8 lanes x 16 slot banks, 32 bits, one write (load) and one read (send) each: simple dual port. Meow.
-        float rows_BRAM[LANES][2][POINT_BANKS][LANE_FRAME_WORDS];
-#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=1
-#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=2
-#pragma HLS ARRAY_PARTITION variable=rows_BRAM complete dim=3
-#pragma HLS BIND_STORAGE variable=rows_BRAM type=ram_s2p impl=bram
         hls::stream<pinrec::SlotBeat> beats_lo_FIFO("beats_lo_FIFO"), beats_hi_FIFO("beats_hi_FIFO");
 #pragma HLS STREAM variable=beats_lo_FIFO depth=4
 #pragma HLS STREAM variable=beats_hi_FIFO depth=4
         read_band_from_DDR(field_rd0, src_beat, tr, 0, beats_lo_FIFO);
         read_band_from_DDR(field_rd1, src_beat, tr, 1, beats_hi_FIFO);
-        unpack_band(beats_lo_FIFO, beats_hi_FIFO, tr, src_tiled, transform, scale, forward_scale, rows_BRAM);
-        send_band_to_AIE(rows_BRAM, transform, to0, to1, to2, to3, to4, to5, to6, to7);
+        load_and_send(beats_lo_FIFO, beats_hi_FIFO, tr, src_tiled, transform, scale, forward_scale,
+                      to0, to1, to2, to3, to4, to5, to6, to7);
     }
 }
 

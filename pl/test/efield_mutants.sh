@@ -10,12 +10,13 @@ trap 'rm -rf "$tmp"' EXIT
 
 names=("twiddle sign (DCT post-twiddle)" "IDXST odd-sign flip missing" "transpose off by one column"
        "scaling: reciprocal seed off" "tiled read: a tile row's two beats merged"
-       "two-port read: band halves swapped" "write address: tile slots of a band pair swapped")
+       "two-port read: band halves swapped" "write address: tile slots of a band pair swapped"
+       "row ping-pong: send reads the half being loaded")
 from=('re0 \* cos0 + im0 \* sin0' 'flip = (transform == TF_IDXST);' 'oc = t \* fieldtile::TILE + i \/ 2,'
       '0x7EF311C3u' 'TILE_BEATS) + tile_beat % 2 :' 'from_hi ? BAND_BEATS \/ 2 : 0'
-      'tr \* fieldtile::TILE_BEATS;')
+      'tr \* fieldtile::TILE_BEATS;' 'send_base = ((tr + 1) \& 1)')
 to=('re0 * cos0 - im0 * sin0' 'flip = false;' 'oc = t * fieldtile::TILE + (i \/ 2 + 1) % fieldtile::TILE,'
-    '0x7F3311C3u' 'TILE_BEATS) :' 'from_hi ? 0 : BAND_BEATS \/ 2' '(tr ^ 1) * fieldtile::TILE_BEATS;')
+    '0x7F3311C3u' 'TILE_BEATS) :' 'from_hi ? 0 : BAND_BEATS \/ 2' '(tr ^ 1) * fieldtile::TILE_BEATS;' 'send_base = (tr \& 1)')
 
 fail=0
 for i in "${!names[@]}"; do
