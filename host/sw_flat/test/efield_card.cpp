@@ -85,9 +85,8 @@ struct Device {
         bo.write(memory.data());
         bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
         xrt::run run(kernel);
-        run.set_arg(0, bo);
-        run.set_arg(1, bo);
-        run.set_arg(2, forward_scale);
+        for (int port = 0; port < 4; port++) run.set_arg(port, bo);   // field_rd0, field_rd1, field_wr0, field_wr1. Meow.
+        run.set_arg(4, forward_scale);
         const auto start = std::chrono::steady_clock::now();
         run.start();
         const ert_cmd_state state = run.wait(std::chrono::duration_cast<std::chrono::milliseconds>(LAUNCH_TIMEOUT));

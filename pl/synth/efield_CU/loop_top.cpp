@@ -31,9 +31,12 @@ loop_beats:
     }
 }
 
-extern "C" void efield_loop_top(const pinrec::SlotBeat* field_rd, pinrec::SlotBeat* field_wr, float forward_scale) {
-#pragma HLS INTERFACE m_axi port=field_rd bundle=gmem0 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
-#pragma HLS INTERFACE m_axi port=field_wr bundle=gmem1 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32
+extern "C" void efield_loop_top(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
+                                pinrec::SlotBeat* field_wr0, pinrec::SlotBeat* field_wr1, float forward_scale) {
+#pragma HLS INTERFACE m_axi port=field_rd0 bundle=gmem0 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
+#pragma HLS INTERFACE m_axi port=field_rd1 bundle=gmem2 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
+#pragma HLS INTERFACE m_axi port=field_wr0 bundle=gmem1 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32
+#pragma HLS INTERFACE m_axi port=field_wr1 bundle=gmem3 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32
 #pragma HLS DATAFLOW
     hls::stream<FftBeat> to[efield::LANES], from[efield::LANES];
 #pragma HLS STREAM variable=to depth=4
@@ -43,7 +46,7 @@ extern "C" void efield_loop_top(const pinrec::SlotBeat* field_rd, pinrec::SlotBe
     sim_from = from;
     efield::aie_standin = sim_loopback;
 #endif
-    efield_CU(field_rd, field_wr, forward_scale, to[0], to[1], to[2], to[3], to[4], to[5], to[6], to[7],
+    efield_CU(field_rd0, field_rd1, field_wr0, field_wr1, forward_scale, to[0], to[1], to[2], to[3], to[4], to[5], to[6], to[7],
               from[0], from[1], from[2], from[3], from[4], from[5], from[6], from[7]);
     loopback(to, from);
 }

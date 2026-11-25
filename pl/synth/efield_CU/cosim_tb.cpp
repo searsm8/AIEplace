@@ -10,7 +10,8 @@
 #include <cstdio>
 #include <vector>
 
-extern "C" void efield_CU_top(const pinrec::SlotBeat* field_rd, pinrec::SlotBeat* field_wr, float forward_scale,
+extern "C" void efield_CU_top(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
+                              pinrec::SlotBeat* field_wr0, pinrec::SlotBeat* field_wr1, float forward_scale,
                               hls::stream<plalgo::efield::FftBeat>& t0, hls::stream<plalgo::efield::FftBeat>& t1,
                               hls::stream<plalgo::efield::FftBeat>& t2, hls::stream<plalgo::efield::FftBeat>& t3,
                               hls::stream<plalgo::efield::FftBeat>& t4, hls::stream<plalgo::efield::FftBeat>& t5,
@@ -42,7 +43,7 @@ static void run_efield(std::vector<pinrec::SlotBeat>& memory, float forward_scal
     aie_standin = recording_standin;
     auto& s = standin;
     auto& r = reference_from;
-    plalgo::efield_CU(memory.data(), memory.data(), forward_scale, s.to[0], s.to[1], s.to[2], s.to[3], s.to[4],
+    plalgo::efield_CU(memory.data(), memory.data(), memory.data(), memory.data(), forward_scale, s.to[0], s.to[1], s.to[2], s.to[3], s.to[4],
                       s.to[5], s.to[6], s.to[7], r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
     aie_standin = nullptr;
 }
@@ -63,7 +64,7 @@ int main() {
     static hls::stream<FftBeat> to[LANES], from[LANES];
     for (int lane = 0; lane < LANES; lane++)
         for (const FftBeat& beat : recorded[lane]) from[lane].write(beat);
-    efield_CU_top(field_DDR.data(), field_DDR.data(), forward_scale, to[0], to[1], to[2], to[3], to[4], to[5], to[6],
+    efield_CU_top(field_DDR.data(), field_DDR.data(), field_DDR.data(), field_DDR.data(), forward_scale, to[0], to[1], to[2], to[3], to[4], to[5], to[6],
                   to[7], from[0], from[1], from[2], from[3], from[4], from[5], from[6], from[7]);
 
     bool ok = true;

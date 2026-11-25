@@ -94,7 +94,7 @@ inline void run_efield(std::vector<pinrec::SlotBeat>& field_DDR, float forward_s
     active_standin = &standin;
     plalgo::efield::aie_standin = run_active_standin;
     auto& s = standin;
-    plalgo::efield_CU(field_DDR.data(), field_DDR.data(), forward_scale,
+    plalgo::efield_CU(field_DDR.data(), field_DDR.data(), field_DDR.data(), field_DDR.data(), forward_scale,
                       s.to[0], s.to[1], s.to[2], s.to[3], s.to[4], s.to[5], s.to[6], s.to[7],
                       s.from[0], s.from[1], s.from[2], s.from[3], s.from[4], s.from[5], s.from[6], s.from[7]);
     plalgo::efield::aie_standin = nullptr;
