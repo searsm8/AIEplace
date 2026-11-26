@@ -83,7 +83,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-efield check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-density-chain density-chain-xrt check-efield check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
 check-wa-fixed: $(BUILD)/sw_flat_place
 	bash test/wa_fixed_check.sh
 
@@ -115,6 +115,23 @@ check-efield: $(BUILD)/efield_check
 $(BUILD)/efield_check.o: CPPFLAGS += -I$(REPO)/pl/test -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label
 $(BUILD)/efield_check: $(BUILD)/flat_database.o $(BUILD)/efield_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+# #45: deposit -> field -> gather as one chain (test/density_chain.cpp), the kernel tops in g++ vs sw_flat at grid
+# 1024, with a mutant per interface. density-chain-xrt builds the same checks as the card host (-DCHAIN_XRT). Meow.
+check-density-chain: $(BUILD)/density_chain
+	bash test/density_chain.sh
+
+CHAIN_FLAGS = -Ipacker -I$(REPO)/pl/test -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label
+$(BUILD)/density_chain.o: CPPFLAGS += $(CHAIN_FLAGS)
+$(BUILD)/density_chain: $(BUILD)/flat_database.o $(BUILD)/density_chain.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+density-chain-xrt: $(BUILD)/density_chain_xrt
+$(BUILD)/density_chain_xrt.o: test/density_chain.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CHAIN_FLAGS) -I$(XILINX_XRT)/include -DCHAIN_XRT $(CXXFLAGS) -c $< -o $@
+$(BUILD)/density_chain_xrt: $(BUILD)/flat_database.o $(BUILD)/density_chain_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
 
 check-geert-field: $(PLACER_LIB) $(COMMON_OBJS) $(BUILD)/flat_database.o
 	bash test/geert_field_check.sh
