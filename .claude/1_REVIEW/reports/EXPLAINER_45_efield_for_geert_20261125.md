@@ -55,18 +55,22 @@ We kept:
 6. **Frequency tables in LUT ROM** (5a0f79a: **2.68 ms**, 32.6 K LUT, 280 DSP, 243 BRAM36).
    - Split 16 ways, each table bank had 64 entries but still used a whole BRAM18.
    - As 16 cyclic LUT-ROM banks they use no BRAM, saving 56 BRAM18 for 1.9 K LUT.
+7. **BRAM cuts** (2b1750c..8820653: **2.69 ms**, 24.3 K LUT, 280 DSP, 95 BRAM36 + 16 URAM).
+   - HLS builds a ping-pong buffer between two processes as one memory per half, and each small half took a whole
+     BRAM18. Doing the ping-pong by hand inside one process halves that and removes ~12 K LUT of muxing.
+   - The band buffer moved to URAM, the twiddle tables to LUT ROM, and the DDR ports keep fewer bursts in flight.
+   - Speed is unchanged; the design now uses 10% of the user BRAM, down from 26%.
 
 ## Where both designs stand
 | | Geert | efield_CU |
 |---|---|---|
-| time per solve | 4.69 ms (0.59 ms a pass, 8 passes) | **2.68 ms** (0.45 ms a pass, 6 passes) |
+| time per solve | 4.69 ms (0.59 ms a pass, 8 passes) | **2.69 ms** (0.45 ms a pass, 6 passes) |
 | DDR traffic alone | 4.31 ms | 1.96 ms |
-| LUT / DSP / BRAM36 | 387 K / 768 / 237 | 32.6 K / 280 / 243 |
+| LUT / DSP / BRAM36 | 387 K / 768 / 237 | 24.3 K / 280 / 95 (+16 URAM) |
 | AIE tiles | 384 | 24 |
 
 - **What remains for us:** about 0.7 ms of our time is DDR and the datapath not running at the same time. It isn't
   the AIE or the port count.
-- **BRAM is what limits making our design wider.**
 
 ## If Geert wants to shrink his design
 (Not tried on his code.)

@@ -1,12 +1,33 @@
 # HANDOFF #45: efield_CU vs Geert's field solve, approaches and resources (2026-11-21)
 
-**State (2026-11-25, 5a0f79a): ours passes on the card at 2.68 ms per field solve (7757f6b: 3.19 ms), faster than Geert's 4.69 ms, at
-the same accuracy.** The field now lives in DDR as 32x32 tiles, so every pass writes whole-tile bursts. That cut
+**State (2026-11-25, 8820653): ours passes on the card at 2.69 ms per field solve (7757f6b: 3.19 ms), faster than Geert's 4.69 ms, at
+the same accuracy, now at 95 BRAM36 + 16 URAM and 24.3 K LUT routed (5a0f79a: 243 BRAM36, 32.6 K LUT; see "BRAM cuts").** The field now lives in DDR as 32x32 tiles, so every pass writes whole-tile bursts. That cut
 14.40 ms to 3.19 ms (4.5x). With the AIE swapped for a PL pass-through the card takes 3.15 ms, so the AIE is ~1%.
 **Our DDR traffic alone takes 2.39 ms (75% of the solve); Geert's takes 4.31 ms (92% of his)** (2026-11-25, "DDR
 traffic alone"): both designs are DDR-bound, his more so. At 5a0f79a (two port pairs) our DDR traffic alone takes
 1.96 ms and the datapath 1.45, so 0.72 ms of the 2.68 is the two not overlapping ("one vs two port pairs"). Ours first hung on the card; that was a deadlock in efield_CU's
 pass structure, fixed in a7b573f (see "The card hang" below). Meow.
+
+## BRAM cuts (2026-11-25; 2b1750c, 30065d1, 3886b4c, 8820653; vck, card 0000:c1:00.1, 300 MHz)
+Mark: all four, to make routing easier. Each commit passed pl tier-1 8/8 and the mutation script (8/8 with the new
+"send reads the half being loaded" mutant).
+
+| commit | cut | routed kernel LUT / FF / BRAM36 / URAM | WNS | card ms (6 + 6 launches) |
+|---|---|---|---|---|
+| 5a0f79a | (before) | 32.6 K / 50.5 K / 243 / 0 | +0.069 | 2.68 |
+| 2b1750c | rows_BRAM ping-pong by hand: `unpack_band` + `send_band_to_AIE` -> one `load_and_send` owning 512-deep banks, band parity the top address bit | csynth only: 260 -> 132 BRAM18, -11.5 K LUT | | |
+| 30065d1 | twiddle ROMs to LUT ROM, even / odd banks | csynth only: -8 BRAM18, +2.7 K LUT | | |
+| 3886b4c | band_BRAM -> URAM (`band_URAM`) | 24.5 K / 50.5 K / 109 / 16 | +0.077 | 2.69-2.71 |
+| 8820653 | m_axi 8 read / 16 write outstanding (was 16 / 32) | **24.3 K / 50.4 K / 95 / 16** | +0.029 | **2.68-2.72** |
+
+- **Why rows_BRAM was 256 BRAM18:** HLS builds a PIPO channel as one memory per buffer half, and each 256 x 32 half sat
+  alone in a BRAM18. The PIPO's muxing was also ~12 K LUT, which is most of the LUT drop.
+- **No speed change from any cut.** The pass stays 72,330 cycles in csynth.
+- **Fewer bursts in flight did not speed up the kernel**, though it sped up the probe's two-pair DDR traffic (1.69 vs
+  1.96 ms). So at 2.68 ms the kernel is not set by its DDR traffic alone; where the time goes is still unmeasured (Open).
+- **Slack:** WNS fell to +0.029 ns. csynth flags the merged `band_steps` loop's stall signal at fanout 17,401.
+- Logs `.claude/2_ARTIFACTS/efield_card/{v6_bram,v7_bram}/`; OOC `ooc_20261125/{3886b4c,8820653}.rpt`; routed reports
+  on build02 `~/efield_card_v{6,7}/build/efield_card/hw/reports/link/imp/`. Meow.
 
 ## Tiled field on the card (2026-11-24, 7757f6b, vck, card 0000:c1:00.1, 300 MHz)
 | build | time per solve, warm | accuracy |
@@ -339,9 +360,9 @@ which is likely what sets his 4.69 ms rather than his compute.
   the card (3.64 vs 3.19 ms) is unexplained but superseded by 5a0f79a (2.68 ms).
 - **0.72 ms of 5a0f79a's 2.68 ms is DDR and datapath not overlapping** (DDR alone 1.96, datapath alone 1.45).
   Not measured where; cycle counters in efield_CU (per-band DATAFLOW starts, AIE back-pressure) would show it.
+  8820653's faster DDR settings (probe 1.69 ms) left the card at 2.69, so the gap is now ~1.0 ms over the DDR floor.
 - Done 2026-11-25: one-loop write (a8972d8), DSP scaling (6ba4bc0), LUT-ROM tables (5a0f79a); card 2.68 ms.
-- BRAM cuts (proposed, not tried): `band_BRAM` to URAM (-64 BRAM36, +16 URAM); `rows_BRAM`'s ping-pong in one block
-  per bank (-64); a smaller write-port buffer (-10-15). 234 -> roughly 95-110 BRAM36.
+- Done 2026-11-25: BRAM cuts, 243 -> 95 BRAM36 + 16 URAM, card 2.69 ms (see "BRAM cuts").
 
 <details><summary>Superseded 2026-11-25</summary>
 
