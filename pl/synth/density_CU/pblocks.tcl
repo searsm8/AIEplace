@@ -17,12 +17,19 @@ set groups {
     X1Y1 {7}
 }
 # The HLS instance of bank b (bd_gather, ac96348): banks 0..9 keep the plain name, numbered oddly (0 -> rho_URAM_U,
-# 1..9 -> rho_URAM_28_U..rho_URAM_36_U), banks 10..63 the static's mangled one. Read off the order of the banks'
-# ports on the bin_density module in the HLS Verilog; an inference, which only placement depends on (a wrong bank in a
-# Pblock is slower, never wrong). The count check below stops the build if a rebuild renames them. Meow.
+# 1..9 -> rho_URAM_<k+1>_U..rho_URAM_<k+9>_U), banks 10..63 the static's mangled one. Read off the order of the banks'
+# ports on load_field in the HLS Verilog; an inference, which only placement depends on (a wrong bank in a Pblock is
+# slower, never wrong). The offset k moves whenever HLS numbers other arrays first (27 before bc4eace, 30 after its
+# four slow lists), so it is read from the netlist: the lowest plain number is bank 1. The count check below stops the
+# build if a rebuild renames them some other way. Meow.
+set plain_bank_lowest 1000
+foreach name [get_property NAME [get_cells -quiet $kernel/rho_URAM_*_U]] {
+    if {[regexp {rho_URAM_(\d+)_U$} $name -> n] && $n < $plain_bank_lowest} { set plain_bank_lowest $n }
+}
 proc bank_instance {b} {
+    global plain_bank_lowest
     if {$b == 0} { return rho_URAM_U }
-    if {$b < 10} { return rho_URAM_[expr {27 + $b}]_U }
+    if {$b < 10} { return rho_URAM_[expr {$plain_bank_lowest - 1 + $b}]_U }
     return p_ZZ14density_CU_topE8rho_URAM_${b}_U
 }
 # A nested Pblock must lie inside the dynamic region's Pblock (HDPR-23), and a whole clock region does not (the
