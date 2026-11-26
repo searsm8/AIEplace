@@ -26,7 +26,7 @@ extern "C" void gather_cosim_top(const pinrec::SlotBeat*, const pinrec::SlotBeat
                                  float, float, float, float, float, int, const pinrec::ChunkDesc*, int, int,
                                  pinrec::SlotBeat*, int);
 
-constexpr int BEATS_MAX = 64, TABLE_DEPTH = 16, SLOW_DEPTH = 8, CHUNKS_DEPTH = 4;
+constexpr int BEATS_MAX = 64, TABLE_DEPTH = 16, SLOW_DEPTH = 16, CHUNKS_DEPTH = 4;
 constexpr int GRID = densrec::GRID_MAX, GRID_BEATS = GRID * GRID / pinrec::LANES;
 constexpr float BIN_W = 4.0f, BIN_H = 4.0f, TD = 0.8f, LAMBDA = 0.37f;
 constexpr uint32_t FILLER = 3, MACRO = 4;
@@ -76,8 +76,14 @@ int main() {
             index[b].idx[j] = filler ? FILLER : (j % 11 == 5 ? densrec::NO_DEPOSIT : (uint32_t)((b + j) % 3));
         }
     }
-    // Slow macros: lane 0 on two consecutive quads (slots 16b+0, 16b+1), lane 3, lane 1 in the second chunk. Meow.
-    const int slow_slots[] = {3 * 16 + 0, 3 * 16 + 1, 5 * 16 + 14, chunks[1].slot_beat_offset * 16 + 16 * 2 + 6};
+    // Slow macros: lane 0 on two consecutive quads (slots 16b+0, 16b+1), lane 3, lane 1 in the second chunk. And
+    // the card's deadlock (adaptec1, bigblue4): lane 1 early (beat 2), then 8 lane-0 macros on beats 3..12, then lane
+    // 1's next (beat 13), and none in lane 2. A single feeder in slot order deadlocks the RTL (co-sim, 2026-11-26):
+    // the lane-0 run fills lane 0's 4-deep FIFO while the walk waits on lane 2's first read, its sentinel, which
+    // comes last. Ascending slot order. Meow.
+    const int slow_slots[] = {2 * 16 + 4, 3 * 16 + 0, 3 * 16 + 1, 5 * 16 + 14,
+                              6 * 16 + 2, 7 * 16 + 2, 8 * 16 + 2, 9 * 16 + 2, 10 * 16 + 2, 11 * 16 + 2, 12 * 16 + 2,
+                              13 * 16 + 5, chunks[1].slot_beat_offset * 16 + 16 * 2 + 6};
     for (int s : slow_slots) {
         pos_x[s / 16].v[s % 16] = 70.0f + 10.0f * num_slow; pos_y[s / 16].v[s % 16] = 30.0f + 20.0f * num_slow;
         index[s / 16].idx[s % 16] = densrec::NO_DEPOSIT;

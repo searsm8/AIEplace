@@ -31,6 +31,12 @@ check_one() {   # check_one <logs> <check> <here> <iterations> <extra> <suite/na
     local tag=${6/\//_}
     python3 "$3/d6_config.py" "$6" "$1/$tag.sw_only" "$1/$tag.toml" \
         && "$2" "$1/$tag.toml" "$4" $5 > "$1/$tag.txt" 2> "$1/$tag.err" || echo "FAIL $6: did not run" >> "$1/$tag.txt"
+    # A hung CU stays busy into the next process (the same xclbin is not reloaded), so every later design would
+    # hang too: reset the card after a hang. Meow.
+    if [[ -n ${XCLBIN:-} ]] && grep -q 'did not finish' "$1/$tag.txt"; then
+        "${XILINX_XRT:-/opt/xilinx/xrt}/bin/xbutil" reset -d "$XRT_DEVICE_BDF" --force > /dev/null 2>&1 \
+            && echo "[info] card reset after a hang" >> "$1/$tag.txt"
+    fi
 }
 export -f check_one
 printf '%s\n' "${DESIGNS[@]}" | xargs -P "$JOBS" -I{} bash -c 'check_one "$0" "$1" "$2" "$3" "$4" "$5"' \
