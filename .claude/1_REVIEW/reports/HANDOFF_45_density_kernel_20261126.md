@@ -98,8 +98,13 @@ The bench's old 4 slow slots could never fill a lane's FIFO. That is why the ear
 
 ## Next
 
-1. **Rebuild with the fix**, on build02 from 15:39 CET: `build/density_kernel/hw`, the AIE graph and efield .xo
-   reused, log `~/density_kernel/build.log`. Expect ~7 h.
+1. **Rebuild with the fix**, on build02: `build/density_kernel/hw`, the AIE graph and efield .xo reused, log
+   `~/density_kernel/build.log`. Expect ~7 h.
+   - The first attempt (from 15:39 CET) stopped at place_design, 17:32. HLS numbered the four new slow-list arrays
+     first, so rho banks 1..9 became `rho_URAM_31..39_U` (were 28..36), and `pblocks.tcl`'s count check stopped the
+     build (13 of 16 banks found). Fixed in `06142cb`: the offset is read from the netlist, checked against the new
+     Verilog's port order. Relaunched at 17:47 CET; the failed run is in `_x/link_failed_pblock` and
+     `build_failed_pblock.log`.
    - Check the routed WNS of `density_CU_top_1` again: the slow lists move from ~15 BRAM36 to about 8 URAM.
 2. **Card:** `ssh vck`, `cd ~/density_kernel && bash pl/synth/density_kernel/run_card.sh` (3 designs × 3 runs).
    - Done means 3/3 PASS, with times per stage.
