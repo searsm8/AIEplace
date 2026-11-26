@@ -375,7 +375,7 @@ recv_beats:
 // loop per tile for its burst, and each such loop paid ~37 cycles of entry and write-response wait, 3,329 cycles a band
 // (REPORT_45_field_compare). Here a tile's response is collected RESPONSE_LAG_TILES tiles later, when it has normally
 // arrived, and the last ones once at the band's end. Meow.
-constexpr int RESPONSE_LAG_TILES = 8;   // even, so tile t and t - lag share a port; 4 in flight a port, under its 32
+constexpr int RESPONSE_LAG_TILES = 8;   // even, so tile t and t - lag share a port; 4 in flight a port, under its 16
 static_assert(RESPONSE_LAG_TILES % 2 == 0, "a tile's response must be collected on its own port");
 
 static void write_band_to_DDR(const float band_URAM[LANES][FRAMES_PER_LANE][GRID],

@@ -22,10 +22,12 @@ extern "C" void efield_CU_top(
         hls::stream<FftBeat>& fft_from_aie_2, hls::stream<FftBeat>& fft_from_aie_3,
         hls::stream<FftBeat>& fft_from_aie_4, hls::stream<FftBeat>& fft_from_aie_5,
         hls::stream<FftBeat>& fft_from_aie_6, hls::stream<FftBeat>& fft_from_aie_7) {
-#pragma HLS INTERFACE m_axi port=field_rd0 bundle=gmem0 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
-#pragma HLS INTERFACE m_axi port=field_wr0 bundle=gmem1 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32
-#pragma HLS INTERFACE m_axi port=field_rd1 bundle=gmem2 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=16
-#pragma HLS INTERFACE m_axi port=field_wr1 bundle=gmem3 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=32
+    // 8 read / 16 write bursts in flight, not 16 / 32: half the read buffers (29 -> ~15 BRAM18 a port) and, on the card,
+    // faster: efield_ddr_probe2's two-pair traffic 1.69 ms vs 1.96 (REPORT_45_field_compare). Why is unmeasured. Meow.
+#pragma HLS INTERFACE m_axi port=field_rd0 bundle=gmem0 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=8
+#pragma HLS INTERFACE m_axi port=field_wr0 bundle=gmem1 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=16
+#pragma HLS INTERFACE m_axi port=field_rd1 bundle=gmem2 offset=slave depth=262144 max_read_burst_length=64 num_read_outstanding=8
+#pragma HLS INTERFACE m_axi port=field_wr1 bundle=gmem3 offset=slave depth=262144 max_write_burst_length=64 num_write_outstanding=16
 #pragma HLS INTERFACE axis port=fft_to_aie_0
 #pragma HLS INTERFACE axis port=fft_to_aie_1
 #pragma HLS INTERFACE axis port=fft_to_aie_2
