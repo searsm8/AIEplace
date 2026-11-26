@@ -243,7 +243,7 @@ void Placer::setup(const PlacerConfig& config)
     const int num_rows = (int)(die_ysize / std::max(1.0f, row_height));
     const int row_cap = 1 << std::clamp((int)std::floor(std::log2((float)std::max(1, num_rows))), 3, 12);
     formula_bins_per_row = std::min(formula_bins, row_cap);
-    bins = cfg.bins_per_row > 0 ? std::min(cfg.bins_per_row, row_cap) : formula_bins_per_row;
+    bins = cfg.bins_per_row > 0 ? std::min(cfg.bins_per_row, cfg.grid_row_cap ? row_cap : cfg.bins_per_row) : formula_bins_per_row;
 
     // setupGrid: bins start at 0, whatever the die's lower-left. Each bin's own Box area. Meow.
     die_w = (int)die_xsize;

@@ -33,7 +33,7 @@
 // (address, new value) in registers; a read whose address matches one takes the newest. The DEPENDENCE
 // pragma tells HLS the URAM need not wait, which is only correct because of this. C simulation runs the
 // processes one after another, so it cannot tell whether FORWARD_DEPTH covers the real read-to-write
-// distance; RTL co-simulation can (pl/synth/bin_density_CU/cosim).
+// distance; RTL co-simulation can (pl/synth/density_CU/cosim).
 //
 // Footprints that may span more than WINDOW_BINS bins (macros, very large cells) are NO_DEPOSIT in the
 // stream and arrive on a separate list (slow_slots_DDR), deposited one bin at a time.
@@ -88,7 +88,7 @@ public:
 
 #ifndef BIN_FORWARD_DEPTH
 // >= drain_banks' scheduled read-to-write distance, 4: co-sim of this CU on a stream that re-hits bank
-// words across producers, depths 1-3 FAIL, 4-6 PASS (pl/synth/bin_density_CU/cosim/run_depths.sh,
+// words across producers, depths 1-3 FAIL, 4-6 PASS (pl/synth/density_CU/cosim/run_depths.sh,
 // 2026-10-29; banked_top measured the same). 6 leaves two spare. Re-run it whenever drain_banks changes. Meow.
 #define BIN_FORWARD_DEPTH 6
 #endif

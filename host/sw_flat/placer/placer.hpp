@@ -54,6 +54,8 @@ struct PlacerConfig {
     bool  enable_momentum = true, enable_preconditioning = true, precond_coef_escalation = true;
     bool  enable_density_clamp = true, dct_normalize = true, enable_filler = true, enable_phase2 = true;
     int   bins_per_row = 0;                      // 0 = the ePlace formula
+    bool  grid_row_cap = true;                   // false: bins_per_row as given, not capped at the row count
+                                                 // (no TOML key; efield_check sets it for grid 1024). Meow.
     int   ignore_net_degree = 96;                // #46: the record stream's largest net. Meow.
     int   random_seed = -1;
     int   partition_fm_passes = 1;               // slot layout only; never changes the arithmetic

@@ -25,7 +25,7 @@
 //                 bin the URAM word would wrap shows up here)
 //   [8] PATHS     both the fast (banked) and the slow path deposit something, cells and fillers alike
 // C simulation runs the pipeline sequentially, so it cannot test the forwarding; RTL co-simulation
-// does (pl/synth/bin_density_CU/cosim).
+// does (pl/synth/density_CU/cosim).
 //
 // Real designs vs sw_flat are host/sw_flat's `make check-bin-density` (bit-exact). Meow.
 
