@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hier_groups.py <worst.txt.hier>: fold analyze.tcl's routed utilization-by-hierarchy of bin_density_CU_top into
+"""hier_groups.py <worst.txt.hier>: fold analyze.tcl's routed utilization-by-hierarchy of density_CU_top into
 its structures (producers, bank-column units, the bank FIFOs, drain_banks, the reader, ...), so builds compare by structure, not
 by HLS instance number. Only leaf rows and "(self)" rows are summed, so every cell counts once. Meow."""
 import re

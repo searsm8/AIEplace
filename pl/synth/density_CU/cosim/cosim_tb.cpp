@@ -33,7 +33,7 @@
 
 using namespace plalgo;
 
-extern "C" void bin_density_CU_top(const pinrec::SlotBeat*, const pinrec::SlotBeat*, const densrec::FootprintBeat*, int, int,
+extern "C" void density_CU_top(const pinrec::SlotBeat*, const pinrec::SlotBeat*, const densrec::FootprintBeat*, int, int,
                                    const densrec::SlowSlot*, int, int, const densrec::Footprint*, int,
                                    const densrec::FixedBeat*, int, float, float, float, float, float, float, unsigned int,
                                    pinrec::SlotBeat*, unsigned long long*);
@@ -144,7 +144,7 @@ static int check_grid(int grid, std::mt19937& rng) {
     std::vector<pinrec::SlotBeat> rho(GRID_BEATS_MAX);
     unsigned long long excess = 0;
 
-    bin_density_CU_top(pos_x.data(), pos_y.data(), index.data(), num_beats, cell_beats, slow.data(), num_slow, num_slow,
+    density_CU_top(pos_x.data(), pos_y.data(), index.data(), num_beats, cell_beats, slow.data(), num_slow, num_slow,
                        table.data(), num_footprints, fixed_base.data(), grid, BIN_W, BIN_H, 1.0f / BIN_W, 1.0f / BIN_H,
                        fixed_scale, rho_unit, cap, rho.data(), &excess);
 

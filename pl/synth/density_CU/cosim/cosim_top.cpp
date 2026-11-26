@@ -1,11 +1,11 @@
-// cosim_top.cpp -- bin_density_CU_top for RTL co-simulation: ../bin_density_CU_top.cpp plus `depth=` on
+// cosim_top.cpp -- density_CU_top for RTL co-simulation: ../density_CU_top.cpp plus `depth=` on
 // every m_axi port, which co-simulation needs to size its memories (cosim_tb.cpp pads its arrays to them). Meow.
 
 #include "modules/bin_density_CU.hpp"
 
 using namespace plalgo;
 
-extern "C" void bin_density_CU_top(
+extern "C" void density_CU_top(
         const pinrec::SlotBeat*        pos_x,
         const pinrec::SlotBeat*        pos_y,
         const densrec::FootprintBeat*  footprint_idx,

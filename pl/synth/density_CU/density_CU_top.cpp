@@ -1,7 +1,8 @@
-// bin_density_CU_top.cpp -- standalone kernel top for the density CU (#48): the deposit (bin_density_CU) and,
+// density_CU_top.cpp -- standalone kernel top for the density CU (#48): the deposit (bin_density_CU) and,
 // on the same 64 URAM banks, one axis of the force gather (density_force_CU), selected by `mode`. On the device
 // the two run in turn each iteration on one set of banks; this kernel is how they are routed together, alone.
-// Scalars and the overflow excess on control. Meow.
+// Scalars and the overflow excess on control. Named for both outputs, the density map and the density force:
+// renamed from bin_density_CU_top (and pl/synth/bin_density_CU) by Mark, 2026-11-26. Meow.
 
 #include "modules/density_force_CU.hpp"
 
@@ -10,7 +11,7 @@ using namespace plalgo;
 constexpr int MODE_DEPOSIT = 0;   // rho and the overflow excess from the positions
 constexpr int MODE_GATHER  = 1;   // one axis's forces from that axis's field
 
-extern "C" void bin_density_CU_top(
+extern "C" void density_CU_top(
         int                            mode,
         const pinrec::SlotBeat*        pos_x,
         const pinrec::SlotBeat*        pos_y,

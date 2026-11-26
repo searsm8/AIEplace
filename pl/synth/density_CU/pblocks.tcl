@@ -7,7 +7,7 @@
 # FIFOs' shift registers into carry chains that straddle a Pblock edge, Place 30-305 x 100, "failed to commit all
 # instances"). Whole instances are added, and collections are never turned into Tcl lists (Vivado truncates those
 # at 500). Meow.
-set kernel top_i/ulp/bin_density_CU_top_1/inst
+set kernel top_i/ulp/density_CU_top_1/inst
 set groups {
     X1Y3 {0 1}
     X1Y2 {2 3}
@@ -23,7 +23,7 @@ set groups {
 proc bank_instance {b} {
     if {$b == 0} { return rho_URAM_U }
     if {$b < 10} { return rho_URAM_[expr {27 + $b}]_U }
-    return p_ZZ18bin_density_CU_topE8rho_URAM_${b}_U
+    return p_ZZ14density_CU_topE8rho_URAM_${b}_U
 }
 # A nested Pblock must lie inside the dynamic region's Pblock (HDPR-23), and a whole clock region does not (the
 # static shell owns some of its sites). So each child is the parent's own ranges cut to the clock region's box, per

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# build.sh -- the density kernel (#45): bin_density_CU_top (deposit, and the gather on the same URAM banks; synth/
-# bin_density_CU) and efield_CU_top (synth/efield_CU) with its 8-lane AIE FFT graph (efield_card/efield_graph.cpp),
+# build.sh -- the density kernel (#45): density_CU_top (deposit, and the gather on the same URAM banks; synth/
+# density_CU) and efield_CU_top (synth/efield_CU) with its 8-lane AIE FFT graph (efield_card/efield_graph.cpp),
 # linked into one xclbin, Vitis 2022.2:
 #   aiecompiler -> libadf.a;  v++ -c x 2 (HLS at HLS_FREQ_HZ) -> .xo;  v++ -l -> .xsa;  routed analysis;  v++ -p.
 #
 #   bash pl/synth/density_kernel/build.sh [TARGET=hw|sw_emu] [STOP_AFTER=aie|xo_density|xo_field|xsa|analysis]
 #
 # Two kernels, not one: both tops are the ones already routed and card- or route-verified alone, unchanged, and the
-# AIE streams stay on the one kernel that has them. bin_density_CU_top gets its own fixed clock (DENSITY_FREQ_HZ, the
+# AIE streams stay on the one kernel that has them. density_CU_top gets its own fixed clock (DENSITY_FREQ_HZ, the
 # 250 MHz it routed at alone, bd_gather_pb4); efield_CU_top sits on the platform's data clock with the AIE PLIOs, as
 # in efield_card (300 MHz). The bd_gather_pb4 recipe stays: URAM bank-column Pblocks before placement (PBLOCKS=1) and
 # phys_opt after routing (POST_PHYS_OPT=1); the routed WNS is reported as it is (no v++ clock rescaling).
@@ -68,8 +68,8 @@ if step aie; then
 fi
 
 if step xo_density; then
-    "${VPP[@]}" -c --hls.jobs "$JOBS" -I "$REPO/pl/src" -k bin_density_CU_top --hls.clock "$HLS_FREQ_HZ:bin_density_CU_top" \
-        "$REPO/pl/synth/bin_density_CU/bin_density_CU_top.cpp" -o "$OUT/bin_density_CU_top.xo"
+    "${VPP[@]}" -c --hls.jobs "$JOBS" -I "$REPO/pl/src" -k density_CU_top --hls.clock "$HLS_FREQ_HZ:density_CU_top" \
+        "$REPO/pl/synth/density_CU/density_CU_top.cpp" -o "$OUT/density_CU_top.xo"
     finish xo_density
 fi
 
@@ -82,12 +82,12 @@ fi
 if step xsa; then
     LINK_OPTS=(--vivado.prop "run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$HERE/no_bufg.tcl"
                --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1)
-    [[ $PBLOCKS == 1 ]] && LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$REPO/pl/synth/bin_density_CU/pblocks.tcl")
+    [[ $PBLOCKS == 1 ]] && LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$REPO/pl/synth/density_CU/pblocks.tcl")
     [[ $POST_PHYS_OPT == 1 ]] && LINK_OPTS+=(--vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true
                                              --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore)
     "${VPP[@]}" -l --save-temps --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --config "$HERE/density_link.ini" \
-        --clock.freqHz "$DENSITY_FREQ_HZ:bin_density_CU_top_1" "${LINK_OPTS[@]}" \
-        "$OUT/bin_density_CU_top.xo" "$OUT/efield_CU_top.xo" "$OUT/libadf.a" -o "$SCRATCH/density_kernel.xsa"
+        --clock.freqHz "$DENSITY_FREQ_HZ:density_CU_top_1" "${LINK_OPTS[@]}" \
+        "$OUT/density_CU_top.xo" "$OUT/efield_CU_top.xo" "$OUT/libadf.a" -o "$SCRATCH/density_kernel.xsa"
     cp "$SCRATCH/density_kernel.xsa" "$OUT/density_kernel.xsa"
     finish xsa
 fi

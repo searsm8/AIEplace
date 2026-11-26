@@ -20,5 +20,5 @@ awk -F'|' '
 source /tools/Xilinx/Vitis/2022.2/settings64.sh
 dcp=$(ls pl/build/hw_bin_density/_x/link/vivado/vpl/prj/prj.runs/impl_1/*_routed.dcp | head -1)
 vivado -mode batch -nojournal -log window_tiles.vlog -source $scripts/window_tiles.tcl \
-       -tclargs $dcp windows.txt windows_grid.csv calib.csv bin_density_CU_top_1 > /dev/null 2>&1
+       -tclargs $dcp windows.txt windows_grid.csv calib.csv density_CU_top_1 > /dev/null 2>&1
 echo $? > win.done

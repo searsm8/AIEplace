@@ -3,7 +3,7 @@
 # host/sw_flat/ (tracked and untracked-not-ignored files, so uncommitted work goes too) to
 # build02:/pub/scratch/msears/<run_name> and launches build.sh there, detached, under krenew. OOC_ONLY=1 stops after
 # the C-synthesis + out-of-context synthesis; SKIP_OOC=1 goes straight to the routed link. GIT_DIR/GIT_WORK_TREE: WSL git cannot follow this worktree's
-# Windows-path .git file. Adapted from synth/bin_density_CU/route/send.sh. Meow.
+# Windows-path .git file. Adapted from synth/density_CU/route/send.sh. Meow.
 set -e
 host=${BUILD_HOST:-build02}
 name=$1; freq=${2:-250000000}; hls_freq=${3:-300000000}

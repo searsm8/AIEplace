@@ -17,4 +17,4 @@ timeout 300 scp -q $tmp/$name.tar $host:$remote/
 rm -rf $tmp
 timeout 120 ssh -o BatchMode=yes $host "cd $remote && tar xf $name.tar && rm $name.tar && echo $rev > source_rev && \
   cp \${KRB5CCNAME#FILE:} /tmp/krb5cc_bd_$name && \
-  { KRB5CCNAME=FILE:/tmp/krb5cc_bd_$name PBLOCKS=${PBLOCKS:-0} POST_PHYS_OPT=${POST_PHYS_OPT:-0} setsid nohup krenew -K 30 -- bash pl/synth/bin_density_CU/route/build.sh $remote $freq $hls_freq > nohup.out 2>&1 < /dev/null & } ; echo launched $name"
+  { KRB5CCNAME=FILE:/tmp/krb5cc_bd_$name PBLOCKS=${PBLOCKS:-0} POST_PHYS_OPT=${POST_PHYS_OPT:-0} setsid nohup krenew -K 30 -- bash pl/synth/density_CU/route/build.sh $remote $freq $hls_freq > nohup.out 2>&1 < /dev/null & } ; echo launched $name"

@@ -492,7 +492,7 @@ static void gather_region_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::S
     write_forces(force_FIFO, force_DDR, num_force_beats);
 }
 
-// density_force with the forces to DDR: the combined kernel's gather mode (synth/bin_density_CU). Meow.
+// density_force with the forces to DDR: the combined kernel's gather mode (synth/density_CU). Meow.
 static void density_force_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
                               const densrec::FootprintBeat* footprint_idx_DDR, const densrec::SlowSlot* slow_slots_DDR,
                               int num_slow, const densrec::Footprint* footprints_DDR, int num_footprints,

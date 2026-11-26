@@ -3,7 +3,7 @@
 # by send.sh: (1) C-synthesis + Vivado out-of-context synthesis of efield_CU_top at 250 MHz (impl_check.tcl), then
 # (2) one routed hw link of efield_CU_top ALONE, its 16 AIE streams looped back (loopback.ini; *.cfg is gitignored), then the kernel-clock
 # analysis of the routed dcp (ef.txt, ef.util/.hier/.congestion; worst.txt the runme congestion). Adapted from
-# synth/bin_density_CU/route/build.sh. Writes ooc.done, build.done (make's exit code) and analysis.done. Meow.
+# synth/density_CU/route/build.sh. Writes ooc.done, build.done (make's exit code) and analysis.done. Meow.
 dir=$1
 freq=${2:-250000000}
 hls_freq=${3:-300000000}

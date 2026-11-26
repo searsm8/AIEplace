@@ -1,6 +1,6 @@
 // density_chain -- #45: the whole density path, deposit -> field -> gather, against sw_flat on a real design at grid
 // 1024, phase 1. The device is two kernels in one xclbin (pl/synth/density_kernel):
-//   bin_density_CU_top  mode 0: rho_DDR from the positions (bin_density_CU); mode 1: one axis's forces from that
+//   density_CU_top  mode 0: rho_DDR from the positions (bin_density_CU); mode 1: one axis's forces from that
 //                       axis's field (density_force_CU), on the same 64 URAM banks
 //   efield_CU_top       Ex, Ey from rho, each FFT on the 8-lane AIE graph
 // rho, Ex and Ey live in one 16 MB buffer, efield_CU's field_DDR: bin_density_CU drains rho into its RHO region and
@@ -34,7 +34,7 @@
 #include "xrt/xrt_device.h"
 #include "xrt/xrt_kernel.h"
 #else
-#include "../../../pl/synth/bin_density_CU/bin_density_CU_top.cpp"
+#include "../../../pl/synth/density_CU/density_CU_top.cpp"
 #endif
 
 #include <chrono>
@@ -64,7 +64,7 @@ constexpr size_t MATRIX_FLOATS = (size_t)efield::GRID * efield::GRID;
 
 bool same_bits(float a, float b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
-// Everything bin_density_CU_top reads, in DDR form (density_force_check's and bin_density_check's inputs). Meow.
+// Everything density_CU_top reads, in DDR form (density_force_check's and bin_density_check's inputs). Meow.
 struct ChainInputs {
     DensityInputs in;
     std::vector<pinrec::SlotBeat> pos_x, pos_y;
@@ -122,7 +122,7 @@ struct Device {
 
     Device(const std::string& bdf, const std::string& xclbin, const ChainInputs& inputs)
         : device(bdf), uuid(device.load_xclbin(xclbin)),
-          density(device, uuid, "bin_density_CU_top:{bin_density_CU_top_1}"),
+          density(device, uuid, "density_CU_top:{density_CU_top_1}"),
           field_solve(device, uuid, "efield_CU_top:{efield_CU_top_1}"), c(inputs) {
         const size_t matrix_bytes = (size_t)efield::MATRIX_BEATS * sizeof(pinrec::SlotBeat);
         field = xrt::bo(device, efield::NUM_REGIONS * matrix_bytes, xrt::bo::flags::normal, field_solve.group_id(0));
@@ -207,7 +207,7 @@ struct Model {
 
     void deposit(const Placer& p, Memory& memory) {
         unsigned long long excess = 0;
-        bin_density_CU_top(MODE_DEPOSIT, c.pos_x.data(), c.pos_y.data(), c.index.data(), c.num_slot_beats, c.num_cell_beats,
+        density_CU_top(MODE_DEPOSIT, c.pos_x.data(), c.pos_y.data(), c.index.data(), c.num_slot_beats, c.num_cell_beats,
                            c.in.slow.data(), c.in.num_slow_cells, (int)c.in.slow.size(), c.in.footprints.data(),
                            (int)c.in.footprints.size(), c.in.fixed_base.data(), p.bins, p.bin_w, p.bin_h, c.in.inv_bin_w,
                            c.in.inv_bin_h, c.in.fixed_scale, c.in.rho_unit, c.in.overflow_cap,
@@ -232,7 +232,7 @@ struct Model {
     void gather(const Placer& p, Memory& memory, int field_region, std::vector<pinrec::SlotBeat>& force) {
         force.assign(c.walk.size(), pinrec::SlotBeat{});
         unsigned long long unused = 0;
-        bin_density_CU_top(MODE_GATHER, c.pos_x.data(), c.pos_y.data(), c.index.data(), c.num_slot_beats, c.num_cell_beats,
+        density_CU_top(MODE_GATHER, c.pos_x.data(), c.pos_y.data(), c.index.data(), c.num_slot_beats, c.num_cell_beats,
                            c.in.slow.data(), c.in.num_slow_cells, (int)c.in.slow.size(), c.in.footprints.data(),
                            (int)c.in.footprints.size(), c.in.fixed_base.data(), p.bins, p.bin_w, p.bin_h, c.in.inv_bin_w,
                            c.in.inv_bin_h, c.in.fixed_scale, c.in.rho_unit, c.in.overflow_cap, nullptr, &unused,
