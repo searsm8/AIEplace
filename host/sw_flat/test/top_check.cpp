@@ -291,10 +291,14 @@ int main(int argc, char** argv)
         const bool ok = report("[F] field from the device's rho", check);
         if (!refresh) return ok;   // mutant stale_field: the previous iteration's field stays in the buffer
         const bool swap = mutant == Mutant::SWAP_FIELD_AXES;
+        // The gather reads efield_CU's 32 x 32 tile layout (format/field_tiles.hpp), not column order. Meow.
+        std::vector<float> column_x(grid_bins_sq), column_y(grid_bins_sq);
         for (long bin = 0; bin < grid_bins_sq; bin++) {
-            field[bin / LANES].v[bin % LANES] = swap ? host_field[bin].y : host_field[bin].x;
-            field[(grid_bins_sq + bin) / LANES].v[bin % LANES] = swap ? host_field[bin].x : host_field[bin].y;
+            column_x[bin] = swap ? host_field[bin].y : host_field[bin].x;
+            column_y[bin] = swap ? host_field[bin].x : host_field[bin].y;
         }
+        fieldtile::to_tiles(column_x.data(), &field[0].v[0], p.bins);
+        fieldtile::to_tiles(column_y.data(), &field[grid_bins_sq / LANES].v[0], p.bins);
         return ok;
     };
     auto check_gather = [&](float force_lambda) {

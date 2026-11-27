@@ -578,7 +578,9 @@ write_force_segments:
 static void gather_region_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
                                 const densrec::FootprintBeat* footprint_idx_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
                                 int filler_beat_offset, int num_filler_beats, const densrec::Footprint* footprints_DDR,
-                                int num_footprints, const SlowForce slow_BRAM[SLOW_MAX], int num_slow, int grid_bins,
+                                int num_footprints, const SlowForce slow0_URAM[SLOW_MAX], const SlowForce slow1_URAM[SLOW_MAX],
+                                const SlowForce slow2_URAM[SLOW_MAX], const SlowForce slow3_URAM[SLOW_MAX], int num_slow0,
+                                int num_slow1, int num_slow2, int num_slow3, int grid_bins,
                                 float bin_w, float bin_h, float inv_bin_w, float inv_bin_h, float lambda,
                                 const rho_word field_URAM[NUM_BANKS][BANK_WORDS], int axis, pinrec::SlotBeat* force_x_DDR,
                                 pinrec::SlotBeat* force_y_DDR, const int seg_base[GATHER_CHUNKS_MAX + 1],
@@ -587,8 +589,8 @@ static void gather_region_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec:
     hls::stream<pinrec::SlotBeat> force_FIFO;
 #pragma HLS STREAM variable=force_FIFO depth=2
     gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
-                  footprints_DDR, num_footprints, slow_BRAM, num_slow, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda,
-                  field_URAM, force_FIFO);
+                  footprints_DDR, num_footprints, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_slow0, num_slow1,
+                  num_slow2, num_slow3, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda, field_URAM, force_FIFO);
     write_forces_at_slots(force_FIFO, axis, force_x_DDR, force_y_DDR, num_chunks + 1, seg_base, seg_beats);
 }
 
@@ -600,8 +602,14 @@ static void density_force_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec:
                                 float inv_bin_h, float lambda, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
                                 int filler_beat_offset, int num_filler_beats, rho_word field_URAM[NUM_BANKS][BANK_WORDS],
                                 int axis, pinrec::SlotBeat* force_x_DDR, pinrec::SlotBeat* force_y_DDR) {
-    SlowForce slow_BRAM[SLOW_MAX];
-#pragma HLS BIND_STORAGE variable=slow_BRAM type=ram_2p impl=bram
+    // Per-lane slow lists, as density_force_DDR: one shared list deadlocked the gather on the card (bc4eace). Meow.
+    SlowForce slow0_URAM[SLOW_MAX], slow1_URAM[SLOW_MAX], slow2_URAM[SLOW_MAX], slow3_URAM[SLOW_MAX];
+#pragma HLS BIND_STORAGE variable=slow0_URAM type=ram_2p impl=uram
+#pragma HLS BIND_STORAGE variable=slow1_URAM type=ram_2p impl=uram
+#pragma HLS BIND_STORAGE variable=slow2_URAM type=ram_2p impl=uram
+#pragma HLS BIND_STORAGE variable=slow3_URAM type=ram_2p impl=uram
+    int num_lane_slow[GATHER_LANES];
+#pragma HLS ARRAY_PARTITION variable=num_lane_slow complete
     int seg_base[GATHER_CHUNKS_MAX + 1], seg_beats[GATHER_CHUNKS_MAX + 1];
 read_segments:
     for (int seg = 0; seg <= num_chunks; seg++) {
@@ -615,9 +623,10 @@ read_segments:
     }
     load_field(field_DDR, grid_bins, field_URAM);
     slow_forces(pos_x_DDR, pos_y_DDR, slow_slots_DDR, num_slow, footprints_DDR, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
-                lambda, field_URAM, slow_BRAM);
+                lambda, field_URAM, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow);
     gather_region_slots(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
-                        footprints_DDR, num_footprints, slow_BRAM, num_slow, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
+                        footprints_DDR, num_footprints, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow[0],
+                        num_lane_slow[1], num_lane_slow[2], num_lane_slow[3], grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
                         lambda, field_URAM, axis, force_x_DDR, force_y_DDR, seg_base, seg_beats);
 }
 
