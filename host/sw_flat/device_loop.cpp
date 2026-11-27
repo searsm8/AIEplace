@@ -479,7 +479,11 @@ void DeviceLoop::solve_field()
         for (int row = 0; row < bins; row++) map[col][row] = rho_image[(long)col * bins + row];
     std::vector<Gradient> field(bins_sq);
     host.field_solve(map, field);
-    for (long bin = 0; bin < bins_sq; bin++) { field_image[bin] = field[bin].x; field_image[bins_sq + bin] = field[bin].y; }
+    // The gather reads efield_CU's 32 x 32 tile layout (format/field_tiles.hpp), not column order. Meow.
+    std::vector<float> column_x(bins_sq), column_y(bins_sq);
+    for (long bin = 0; bin < bins_sq; bin++) { column_x[bin] = field[bin].x; column_y[bin] = field[bin].y; }
+    fieldtile::to_tiles(column_x.data(), field_image.data(), bins);
+    fieldtile::to_tiles(column_y.data(), field_image.data() + bins_sq, bins);
     backend->write(FIELD, field_image.data(), bytes_of(field_image));
     launch_times.back().field_us += micros_since(start);
 }
