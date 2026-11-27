@@ -14,10 +14,6 @@ set parent [get_pblocks -quiet pblock_dynamic_region]
 
 set LOGIC  {^(SLICE|DSP|RAMB)}
 set URAM   {^URAM}
-set RAMB   {^RAMB}
-set NORAMB {^(SLICE|DSP|URAM)}
-set DSP    {^DSP}
-set NODSP  {^(SLICE|RAMB|URAM)}
 set ALL    {^(SLICE|DSP|RAMB|URAM)}
 # Kernel -> pieces. Placed by where each one's neighbours are: efield_CU_top at the top (the AIE array's PL interface
 # is the die's north edge), density on the left with its bank columns (X1/X3, Y1..Y3, as in density_kernel), placer_pl
@@ -25,14 +21,16 @@ set ALL    {^(SLICE|DSP|RAMB|URAM)}
 # checkpoint (2026-11-27): the Y4 row is half height (66 DSP a column), so efield's 280 DSP need X4Y3 too (X0Y4:X4Y4
 # alone: 198); the gradient's 256 URAM are 256 of the 260 in X5..X9 plus X3Y4. The first link's synthesis
 # (2026-11-27) put placer_pl at 480 RAMB36 and efield at 95, against 502 and 93; density uses 126 of its 372, so the
-# block RAM of its X4 column goes to its neighbours: X4Y1 to placer_pl, X4Y2 to efield. The second link's place DRC
-# (UTLZ-1) counted 228 DSP sites in efield's box, not 342: every DSP pair also has a DSP58_CPLX site, which holds no
-# DSPFP32. So efield also takes X3Y3's DSP column (density keeps 660 real DSP sites for its 501). Capacities, sites:
-# see the "capacity" lines of capacity.tcl. Meow.
+# block RAM of its X4 column went to its neighbours, and efield took X3Y3's DSP column (a DSP pair's DSP58_CPLX site
+# holds no DSPFP32: efield's box had 228 DSP sites, not 342). That link placed but did not route (try 3: congestion
+# level 6-7, worst where efield's lent sites sat inside density, X3..X5 Y2..Y3). So each kernel now owns whole clock
+# regions, the one exception being placer_pl's URAM beyond X5..X9 (the die's limit): efield takes X3Y3 and X4Y3 whole,
+# density its X4 column back, and placer_pl no X4Y1 block RAM since its m_axi buffers moved to LUTRAM
+# (placer_hls_pre.tcl, ~200 RAMB36 fewer). Capacities, sites: see the "capacity" lines of capacity.tcl. Meow.
 set kernel_pieces {
-    placer_pl_1      {X5Y1:X9Y4 ALL X3Y4:X4Y4 URAM X4Y1:X4Y1 RAMB}
-    density_CU_top_1 {X0Y1:X3Y2 ALL X4Y1:X4Y2 NORAMB X0Y3:X2Y3 ALL X3Y3:X3Y3 NODSP}
-    efield_CU_top_1  {X0Y4:X4Y4 LOGIC X0Y4:X2Y4 URAM X4Y3:X4Y3 ALL X4Y2:X4Y2 RAMB X3Y3:X3Y3 DSP}
+    placer_pl_1      {X5Y1:X9Y4 ALL X3Y4:X3Y4 URAM}
+    density_CU_top_1 {X0Y1:X4Y2 ALL X0Y3:X2Y3 ALL}
+    efield_CU_top_1  {X0Y4:X4Y4 LOGIC X0Y4:X2Y4 URAM X3Y3:X4Y3 ALL}
 }
 # Headroom per site type: a Pblock fuller than this is reported as not fitting. Slices are the binding resource on
 # this die (ft_pb: 88.9 % of slices at 53 % LUT), so they get the most room; URAM only needs its sites, not routing
@@ -109,14 +107,14 @@ foreach {kernel pieces} $kernel_pieces {
     dict set kernel_pb $kernel $pb
 }
 
-# density_CU/pblocks.tcl's bank columns, nested in the density kernel's Pblock (their own regions' sites, all types). Meow.
+# density_CU/pblocks.tcl's bank columns, nested in the density kernel's Pblock (their own regions' sites, all types).
+# Bank column 5 moved from X3Y3 (now efield's) to X3Y2, beside column 4. Meow.
 set dkernel $ulp/density_CU_top_1/inst
 set dparent [dict get $kernel_pb density_CU_top_1]
 set bank_groups {
     X1Y3 {0 1}
     X1Y2 {2 3}
-    X3Y2 {4}
-    X3Y3 {5}
+    X3Y2 {4 5}
     X3Y1 {6}
     X1Y1 {7}
 }

@@ -93,6 +93,7 @@ if step xsa; then
     LINK_OPTS=(--vivado.prop "run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$HERE/no_bufg.tcl"
                --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1)
     [[ $PBLOCKS == 1 ]] && LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$HERE/pblocks.tcl")
+    LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.POST=$HERE/post_place.tcl")
     [[ $POST_PHYS_OPT == 1 ]] && LINK_OPTS+=(--vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true
                                              --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore)
     # FROM_STEP=vpl.impl reruns a failed link from its kept synthesis (same SCRATCH, ~3 h saved). Meow.
