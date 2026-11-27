@@ -295,6 +295,39 @@ $(BUILD)/device_loop_check_fixed: $(BUILD)/flat_database.o $(BUILD)/device_loop_
 $(BUILD)/device_loop_check_fixed_xrt: $(BUILD)/flat_database.o $(BUILD)/device_loop_check_fixed.o $(BUILD)/device_loop_fixed_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
 
+# placer_pl (#45): the three-kernel xclbin's loop (placer_pl_loop.cpp), R24n36 only. Without XRT the kernels run as
+# their g++ models; efield_model.o is efield_CU on the AIE stand-in, in a unit of its own (real HLS headers).
+#   make check-placer-pl [BACKEND=model|xrt] [FIELD=device|host] [DESIGNS=...]   test/placer_pl_check.sh
+#   make placer-pl-host                                                          build/placer_pl_host[_xrt]
+# Meow.
+.PHONY: check-placer-pl placer-pl-host
+PLACER_PL_SUFFIX = $(if $(filter xrt,$(BACKEND)),_xrt)
+check-placer-pl: $(BUILD)/placer_pl_check$(PLACER_PL_SUFFIX)
+	BACKEND=$(BACKEND) TARGET=$(TARGET) FIELD=$(FIELD) bash test/placer_pl_check.sh $(DESIGNS)
+placer-pl-host: $(BUILD)/placer_pl_host $(BUILD)/placer_pl_host_xrt
+$(BUILD)/efield_model.o: CPPFLAGS += $(CHAIN_FLAGS)
+$(BUILD)/placer_pl_loop.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/placer_pl_loop_xrt.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DPLACER_PL_XRT $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/placer_pl_check.o: test/placer_pl_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/placer_pl_main.o: placer_pl_main.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+PLACER_PL_DEPS = $(BUILD)/flat_database.o $(BUILD)/efield_model.o $(PLACER_LIB) $(COMMON_OBJS)
+$(BUILD)/placer_pl_check: $(BUILD)/placer_pl_check.o $(BUILD)/placer_pl_loop.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/placer_pl_check_xrt: $(BUILD)/placer_pl_check.o $(BUILD)/placer_pl_loop_xrt.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+$(BUILD)/placer_pl_host: $(BUILD)/placer_pl_main.o $(BUILD)/placer_pl_loop.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/placer_pl_host_xrt: $(BUILD)/placer_pl_main.o $(BUILD)/placer_pl_loop_xrt.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+
 check-placer: $(BUILD)/sw_flat_place
 	bash test/placer_check.sh
 

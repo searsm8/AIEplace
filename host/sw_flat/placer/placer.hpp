@@ -29,6 +29,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -190,6 +191,9 @@ struct Placer {
     uint32_t fixed_overflow_cap = 0;   // deposit = "fixed": the overflow cap bin_w * bin_h * td, in fixed units
     uint64_t snapshot_excess = 0;      // deposit = "fixed": the last deposit's B' excess, what the device returns
     std::vector<Gradient> efield;
+    // Set only by a check (placer_pl_check): replaces field_solve(density), so the golden can run on the device's
+    // field. Unset, the placer is unchanged. Meow.
+    std::function<void(std::vector<std::vector<float>>& density, std::vector<Gradient>& field)> field_source;
     float snapshot_overflow = 0;       // overflow_map = "snapshot": the last compute_electric_fields' reduction
     int   num_movable_macros = 0, formula_bins_per_row = 0;
     float total_movable_area = 0;

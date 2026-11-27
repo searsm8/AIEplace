@@ -117,7 +117,7 @@ struct Device {
     xrt::uuid uuid;
     xrt::kernel density, field_solve;
     const ChainInputs& c;
-    xrt::bo field, rho_view, axis_view[2], pos_x, pos_y, index, slow, footprints, fixed_base, chunks, force[2];
+    xrt::bo field, rho_view, axis_view[2], pos_x, pos_y, index, slow, footprints, fixed_base, chunks, force[2], excess;
     bool all_done = true;
 
     Device(const std::string& bdf, const std::string& xclbin, const ChainInputs& inputs)
@@ -139,7 +139,8 @@ struct Device {
         fixed_base = make_bo(device, density, 11, c.in.fixed_base.data(), bytes(c.in.fixed_base));
         chunks     = make_bo(device, density, 25, c.chunks.data(), bytes(c.chunks));
         for (int axis = 0; axis < 2; axis++)
-            force[axis] = make_bo(device, density, 28, nullptr, c.walk.size() * sizeof(pinrec::SlotBeat));
+            force[axis] = make_bo(device, density, 28, nullptr, (size_t)c.num_slot_beats * sizeof(pinrec::SlotBeat));
+        excess     = make_bo(device, density, 21, nullptr, sizeof(unsigned long long));
         printf("[info] memory groups: field %d, density rho %d, positions %d, force %d\n", field_solve.group_id(0),
                density.group_id(20), density.group_id(1), density.group_id(28));
     }
@@ -163,11 +164,11 @@ struct Device {
         run.set_arg(12, p.bins); run.set_arg(13, p.bin_w); run.set_arg(14, p.bin_h);
         run.set_arg(15, c.in.inv_bin_w); run.set_arg(16, c.in.inv_bin_h);
         run.set_arg(17, c.in.fixed_scale); run.set_arg(18, c.in.rho_unit); run.set_arg(19, c.in.overflow_cap);
-        run.set_arg(20, rho_view);
+        run.set_arg(20, rho_view); run.set_arg(21, excess);
         run.set_arg(22, axis_view[axis]); run.set_arg(23, p.density_weight);
         run.set_arg(24, (int)c.chunks.size()); run.set_arg(25, chunks);
         run.set_arg(26, c.filler_beat_offset); run.set_arg(27, c.num_filler_beats);
-        run.set_arg(28, force[axis]); run.set_arg(29, (int)c.walk.size());
+        run.set_arg(28, force[axis]);
         return run;
     }
 
@@ -177,6 +178,12 @@ struct Device {
         std::vector<float> nan_fill(memory.size() * LANES, NAN);   // so a region the chain never wrote cannot pass
         field.write(nan_fill.data());
         field.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        // And the forces: a beat outside the walk must still be NaN afterwards (check [3]). Meow.
+        const std::vector<float> nan_forces((size_t)c.num_slot_beats * LANES, NAN);
+        for (int axis = 0; axis < 2; axis++) {
+            force[axis].write(nan_forces.data(), nan_forces.size() * sizeof(float), 0);
+            force[axis].sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        }
         xrt::run deposit = density_run(MODE_DEPOSIT, 0, p);
         t.deposit = wait(deposit, "deposit");
         xrt::run solve(field_solve);
@@ -190,7 +197,7 @@ struct Device {
         field.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
         field.read(memory.data());
         for (int axis = 0; axis < 2; axis++) {
-            forces[axis].resize(c.walk.size());
+            forces[axis].resize(c.num_slot_beats);
             force[axis].sync(XCL_BO_SYNC_BO_FROM_DEVICE);
             force[axis].read(forces[axis].data(), forces[axis].size() * sizeof(pinrec::SlotBeat), 0);
         }
@@ -212,7 +219,7 @@ struct Model {
                            (int)c.in.footprints.size(), c.in.fixed_base.data(), p.bins, p.bin_w, p.bin_h, c.in.inv_bin_w,
                            c.in.inv_bin_h, c.in.fixed_scale, c.in.rho_unit, c.in.overflow_cap,
                            &memory[(size_t)efield::RHO * efield::MATRIX_BEATS], &excess, nullptr, 0, 0, nullptr, 0, 0,
-                           nullptr, 0);
+                           nullptr);
         if (mutant_rho_transposed) {
             float* rho = region(memory, efield::RHO);
             std::vector<float> copy(rho, rho + MATRIX_FLOATS);
@@ -230,14 +237,16 @@ struct Model {
         streams_bad += !frames_ok || standin.leftover_beats() != 0 || standin.protocol_errors != 0;
     }
     void gather(const Placer& p, Memory& memory, int field_region, std::vector<pinrec::SlotBeat>& force) {
-        force.assign(c.walk.size(), pinrec::SlotBeat{});
+        pinrec::SlotBeat nan_beat;
+        for (int j = 0; j < LANES; j++) nan_beat.v[j] = NAN;
+        force.assign(c.num_slot_beats, nan_beat);   // a beat outside the walk must stay NaN (check [3]). Meow.
         unsigned long long unused = 0;
         density_CU_top(MODE_GATHER, c.pos_x.data(), c.pos_y.data(), c.index.data(), c.num_slot_beats, c.num_cell_beats,
                            c.in.slow.data(), c.in.num_slow_cells, (int)c.in.slow.size(), c.in.footprints.data(),
                            (int)c.in.footprints.size(), c.in.fixed_base.data(), p.bins, p.bin_w, p.bin_h, c.in.inv_bin_w,
                            c.in.inv_bin_h, c.in.fixed_scale, c.in.rho_unit, c.in.overflow_cap, nullptr, &unused,
                            &memory[(size_t)field_region * efield::MATRIX_BEATS], p.density_weight, (int)c.chunks.size(),
-                           c.chunks.data(), c.filler_beat_offset, c.num_filler_beats, force.data(), (int)force.size());
+                           c.chunks.data(), c.filler_beat_offset, c.num_filler_beats, force.data());
     }
     StageTimes run_chain(const Placer& p, Memory& memory, std::vector<pinrec::SlotBeat> forces[2]) {
         StageTimes t;
@@ -274,11 +283,11 @@ std::vector<float> untiled(Memory& memory, int index) {
     return column_order;
 }
 
-// The per-slot force image of one axis from its beat stream (COMBINE's walk); NaN where the walk never goes. Meow.
-std::vector<float> slot_image(const ChainInputs& c, long num_slots, const std::vector<pinrec::SlotBeat>& beats) {
+// The per-slot force image of one axis: the gather writes each beat at its own slot beat (COMBINE's walk), and the
+// buffer was NaN before it, so a beat it never writes stays NaN. Meow.
+std::vector<float> slot_image(const ChainInputs&, long num_slots, const std::vector<pinrec::SlotBeat>& beats) {
     std::vector<float> image(num_slots, NAN);
-    for (size_t b = 0; b < c.walk.size() && b < beats.size(); b++)
-        for (int j = 0; j < LANES; j++) image[c.walk[b] * LANES + j] = beats[b].v[j];
+    for (long s = 0; s < num_slots && s / LANES < (long)beats.size(); s++) image[s] = beats[s / LANES].v[s % LANES];
     return image;
 }
 
@@ -339,12 +348,18 @@ double check_chain(Verdicts& v, Placer& p, const ChainInputs& c, const Golden& g
                 if (is_movable[s] && !same_bits(got[s], own[axis][s])) { differ++; if (first_bad < 0) first_bad = s; }
                 if (!is_movable[s] && !same_bits(got[s], 0.0f)) nonzero_other++;
             }
-        long outside = 0;
+        long outside = 0, written_off_walk = 0;
         for (long s : movable) outside += std::isnan(got[s]);
-        v.check(differ == 0 && nonzero_other == 0 && outside == 0 && beats[axis].size() == c.walk.size(),
+        std::vector<char> in_walk(beats[axis].size(), 0);
+        for (long beat : c.walk) in_walk[beat] = 1;
+        for (size_t beat = 0; beat < beats[axis].size(); beat++)
+            if (!in_walk[beat]) for (int j = 0; j < LANES; j++) written_off_walk += !std::isnan(beats[axis][beat].v[j]);
+        v.check(differ == 0 && nonzero_other == 0 && outside == 0 && written_off_walk == 0 &&
+                beats[axis].size() == (size_t)c.num_slot_beats,
                 "[3] %s gather %c vs separable_force on the device's field: %ld of %zu slots differ, %ld other lanes "
-                "nonzero, %ld outside the walk%s", label.c_str(), "xy"[axis], differ, movable.size(), nonzero_other,
-                outside, first_bad >= 0 ? (std::string("; slot ") + std::to_string(first_bad)).c_str() : "");
+                "nonzero, %ld outside the walk, %ld written off it%s", label.c_str(), "xy"[axis], differ, movable.size(),
+                nonzero_other, outside, written_off_walk,
+                first_bad >= 0 ? (std::string("; slot ") + std::to_string(first_bad)).c_str() : "");
         force_rr[axis] = rel_rms(got, g.force[axis], movable);
         v.check(force_rr[axis] < BOUND_FORCE, "[4] %s force %c vs sw_flat: rel_rms %.3e over %zu slots (bound %.0e)",
                 label.c_str(), "xy"[axis], force_rr[axis], movable.size(), BOUND_FORCE);

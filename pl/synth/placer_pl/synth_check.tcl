@@ -1,0 +1,30 @@
+# C-synthesis check for the placer_pl xclbin's two HLS kernels that changed for it: placer_pl (pl/src/placer_pl.cpp,
+# R24n36 gradient CU) at the full top's HLS clock, and density_CU_top (gather at the slots, excess in DDR) at the
+# density kernel's. Every loop's II and the m_axi bundles are in each solution's csynth report. Sources are found
+# relative to this script, so it runs from any scratch folder:
+#   vitis_hls -f <repo>/pl/synth/placer_pl/synth_check.tcl   (source Vitis 2022.2 settings64.sh first)
+# KERNEL=placer_pl or density_CU_top runs only that one. Meow.
+set here [file dirname [file normalize [info script]]]
+set src $here/../../src
+set which [expr {[info exists ::env(KERNEL)] ? $::env(KERNEL) : "all"}]
+if {$which eq "all" || $which eq "placer_pl"} {
+    open_project placer_pl_prj
+    set_top placer_pl
+    add_files $src/placer_pl.cpp -cflags "-I$src -std=c++14 -DPL_WA_FIXED"
+    open_solution sol1 -flow_target vitis
+    set_part {xcvc1902-vsvd1760-2MP-e-S}
+    create_clock -period 2.5 -name default
+    csynth_design
+    close_project
+}
+if {$which eq "all" || $which eq "density_CU_top"} {
+    open_project density_prj
+    set_top density_CU_top
+    add_files $here/../density_CU/density_CU_top.cpp -cflags "-I$src -std=c++14"
+    open_solution sol1 -flow_target vitis
+    set_part {xcvc1902-vsvd1760-2MP-e-S}
+    create_clock -period 3.333 -name default
+    csynth_design
+    close_project
+}
+exit
