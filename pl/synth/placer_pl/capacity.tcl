@@ -7,7 +7,8 @@ set parent [get_pblocks -quiet pblock_dynamic_region]
 array set avail {}
 foreach s [get_sites -of_objects $parent] {
     set t [get_property SITE_TYPE $s]
-    if {![regexp {^(SLICE|DSP|RAMB36|URAM)} $t -> kind]} continue
+    # A DSP58_CPLX site pairs two DSP sites and holds no DSP58 / DSPFP32 of its own. Meow.
+    if {$t eq "DSP58_CPLX" || ![regexp {^(SLICE|DSP|RAMB36|URAM)} $t -> kind]} continue
     set key "[get_property CLOCK_REGION $s],$kind"
     if {[info exists avail($key)]} { incr avail($key) } else { set avail($key) 1 }
 }
