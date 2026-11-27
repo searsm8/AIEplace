@@ -544,6 +544,83 @@ static void density_force_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::S
                       lambda, field_URAM, force_DDR, num_force_beats);
 }
 
+// The full top's gather (#45, top.cpp): the forces go to DDR at their own slots, so update_combine_CU reads them
+// with its other slot arrays. The walk's segments (each chunk's owned beats, then the filler tail: COMBINE's) are
+// read once before the region, because chunks_DDR may have only gather_prepare as its reader inside it. Meow.
+constexpr int GATHER_CHUNKS_MAX = 32;   // the host refuses more (3 on bigblue4)
+
+static void write_forces_at_slots(hls::stream<pinrec::SlotBeat>& forces_in, int axis, pinrec::SlotBeat* force_x_DDR,
+                                  pinrec::SlotBeat* force_y_DDR, int num_segments,
+                                  const int seg_base[GATHER_CHUNKS_MAX + 1], const int seg_beats[GATHER_CHUNKS_MAX + 1]) {
+    // Two plain loops, one per axis's pointer, never a selected pointer (as COMBINE picks its axis). Meow.
+write_force_segments:
+    for (int seg = 0; seg < num_segments; seg++) {
+#pragma HLS LOOP_TRIPCOUNT max=GATHER_CHUNKS_MAX+1
+        const int base = seg_base[seg], num_beats = seg_beats[seg];
+        if (axis) {
+        write_force_y:
+            for (int b = 0; b < num_beats; b++) {
+#pragma HLS LOOP_TRIPCOUNT max=65536
+#pragma HLS PIPELINE II=1
+                force_y_DDR[base + b] = forces_in.read();
+            }
+        } else {
+        write_force_x:
+            for (int b = 0; b < num_beats; b++) {
+#pragma HLS LOOP_TRIPCOUNT max=65536
+#pragma HLS PIPELINE II=1
+                force_x_DDR[base + b] = forces_in.read();
+            }
+        }
+    }
+}
+
+static void gather_region_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+                                const densrec::FootprintBeat* footprint_idx_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
+                                int filler_beat_offset, int num_filler_beats, const densrec::Footprint* footprints_DDR,
+                                int num_footprints, const SlowForce slow_BRAM[SLOW_MAX], int num_slow, int grid_bins,
+                                float bin_w, float bin_h, float inv_bin_w, float inv_bin_h, float lambda,
+                                const rho_word field_URAM[NUM_BANKS][BANK_WORDS], int axis, pinrec::SlotBeat* force_x_DDR,
+                                pinrec::SlotBeat* force_y_DDR, const int seg_base[GATHER_CHUNKS_MAX + 1],
+                                const int seg_beats[GATHER_CHUNKS_MAX + 1]) {
+#pragma HLS DATAFLOW
+    hls::stream<pinrec::SlotBeat> force_FIFO;
+#pragma HLS STREAM variable=force_FIFO depth=2
+    gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+                  footprints_DDR, num_footprints, slow_BRAM, num_slow, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda,
+                  field_URAM, force_FIFO);
+    write_forces_at_slots(force_FIFO, axis, force_x_DDR, force_y_DDR, num_chunks + 1, seg_base, seg_beats);
+}
+
+// One axis of the gather for the full top: `field_DDR` is that axis's E, the forces land in force_x or force_y. Meow.
+static void density_force_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+                                const densrec::FootprintBeat* footprint_idx_DDR, const densrec::SlowSlot* slow_slots_DDR,
+                                int num_slow, const densrec::Footprint* footprints_DDR, int num_footprints,
+                                const pinrec::SlotBeat* field_DDR, int grid_bins, float bin_w, float bin_h, float inv_bin_w,
+                                float inv_bin_h, float lambda, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
+                                int filler_beat_offset, int num_filler_beats, rho_word field_URAM[NUM_BANKS][BANK_WORDS],
+                                int axis, pinrec::SlotBeat* force_x_DDR, pinrec::SlotBeat* force_y_DDR) {
+    SlowForce slow_BRAM[SLOW_MAX];
+#pragma HLS BIND_STORAGE variable=slow_BRAM type=ram_2p impl=bram
+    int seg_base[GATHER_CHUNKS_MAX + 1], seg_beats[GATHER_CHUNKS_MAX + 1];
+read_segments:
+    for (int seg = 0; seg <= num_chunks; seg++) {
+#pragma HLS LOOP_TRIPCOUNT max=GATHER_CHUNKS_MAX+1
+        if (seg == num_chunks) { seg_base[seg] = filler_beat_offset; seg_beats[seg] = num_filler_beats; }
+        else {
+            const pinrec::ChunkDesc desc = chunks_DDR[seg];
+            seg_base[seg] = desc.slot_beat_offset;
+            seg_beats[seg] = desc.first_borrowed_slot / pinrec::LANES;
+        }
+    }
+    load_field(field_DDR, grid_bins, field_URAM);
+    slow_forces(pos_x_DDR, pos_y_DDR, slow_slots_DDR, num_slow, footprints_DDR, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
+                lambda, field_URAM, slow_BRAM);
+    gather_region_slots(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+                        footprints_DDR, num_footprints, slow_BRAM, num_slow, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
+                        lambda, field_URAM, axis, force_x_DDR, force_y_DDR, seg_base, seg_beats);
+}
+
 static void density_force_CU(
         const pinrec::SlotBeat*        pos_x_DDR,          // [num_slot_beats] slot-major probe x, die frame: the deposit's
         const pinrec::SlotBeat*        pos_y_DDR,

@@ -34,13 +34,18 @@
 #                         words meet it in both frames, the recommended widths stay at or below float's error, no
 #                         intermediate overflows (test/wa_fixed_check.sh). ~30 s.
 #   make gradient-bench   build/gradient_bench: the WA gradient with std::exp vs the PL's table, timed.
+#   The device-arithmetic checks below run the R24n36 gradient CU and wa_arith = "fixed" by default (Mark, 2026-11-19);
+#   each has a -float target for the float CU.
 #   make check-record-stream  sw_flat's record-stream gradient and HPWL (placer/record_stream.cpp) vs
-#                         hpwl_gradient_CU on the same positions, bit for bit, 6 designs
-#                         (test/record_stream_check.sh).
+#                         hpwl_gradient_CU on the same positions, bit for bit, 5 designs, plus 3 device mutants
+#                         (test/record_stream_check.sh); check-record-stream-float the float CU on 6 designs.
 #   make check-iteration-update  iteration_update_CU's two calls vs Placer::iteration_update, bit for bit, 3 iterations
 #                         on 5 designs, two chunked (test/iteration_update_check.sh).
-#   make check-top        pl/src/top.cpp (hpwl_gradient_CU + iteration_update_CU, no density path) vs sw_flat with
-#                         field = "off", bit for bit, 4 launches on 5 designs, two chunked (test/top_check.sh).
+#   make check-top        pl/src/top.cpp vs sw_flat with field = "off" (STEP, HPWL, COMBINE; no density path),
+#                         bit for bit, 4 launches on 5 designs, two chunked (test/top_check.sh); check-top-float.
+#   make check-top-full   the full top with the field ON (DEPOSIT, host field solve, GATHER), R24n36, bit for bit,
+#                         30 launches on 5 ISPD designs, plus host mutants (FIELD=on test/top_check.sh);
+#                         check-top-full-float the same with the float gradient CU.
 #   make check-update-traffic  the DDR reductions proposed for iteration_update_CU give the same bits,
 #                         44 designs, 30 iterations (test/update_traffic_check.sh).
 #   make hpwl-gradient-xrt  hpwl_gradient_CU through XRT (pl/'s `make xclbin`) vs the same CU in g++, bit for
@@ -52,7 +57,8 @@
 #                         (test/device_loop_check.sh). BACKEND=xrt (default) runs the `top` kernel through XRT:
 #                         TARGET=sw_emu (default) | hw_emu | hw; XCLBIN defaults to ../../pl/build/$(TARGET)_top/top.xclbin
 #                         (`make -C ../../pl xclbin KERNEL=top`); needs `source ../../setup_env.sh`. BACKEND=model
-#                         runs top() in g++, no Vitis. DESIGNS="suite/name ..." overrides the designs.
+#                         runs top() in g++, no Vitis. DESIGNS="suite/name ..." overrides the designs. WA_ARITH=float
+#                         (or check-device-loop-float) runs the float CU, XCLBIN from build/$(TARGET)_top_float/.
 #   make device           build/sw_flat_device (top() in g++) and build/sw_flat_device_xrt (XRT): the placer
 #                         driver for the device loop (device_main.cpp).
 #   make clean
@@ -83,7 +89,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-density-chain density-chain-xrt check-efield check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-density-chain density-chain-xrt check-efield check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean check-top-full check-top-full-float
 check-wa-fixed: $(BUILD)/sw_flat_place
 	bash test/wa_fixed_check.sh
 
@@ -174,8 +180,8 @@ $(BUILD)/overflow_map_check: $(BUILD)/flat_database.o $(BUILD)/overflow_map_chec
 $(BUILD)/gradient_bench: $(BUILD)/flat_database.o $(BUILD)/gradient_bench.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
-check-record-stream: $(BUILD)/record_stream_check
-	bash test/record_stream_check.sh
+check-record-stream-float: $(BUILD)/record_stream_check
+	WA_ARITH=float bash test/record_stream_check.sh
 
 $(BUILD)/record_stream_check: $(BUILD)/flat_database.o $(BUILD)/record_stream_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
@@ -186,7 +192,7 @@ $(BUILD)/record_stream_check: $(BUILD)/flat_database.o $(BUILD)/record_stream_ch
 HLS_INC     ?= /tools/Xilinx/Vitis_HLS/2022.2/include
 FIXED_FLAGS  = -DPL_WA_FIXED -isystem $(HLS_INC) -Wno-unknown-pragmas
 FIXED_CHECKS = $(BUILD)/record_stream_check_fixed $(BUILD)/record_stream_check_fixed_m1 $(BUILD)/record_stream_check_fixed_m2
-check-record-stream-fixed: $(FIXED_CHECKS)
+check-record-stream: $(FIXED_CHECKS)
 	WA_ARITH=fixed bash test/record_stream_check.sh
 
 $(BUILD)/record_stream_check_fixed.o: test/record_stream_check.cpp
@@ -205,16 +211,24 @@ $(FIXED_CHECKS): $(BUILD)/record_stream_check_fixed%: $(BUILD)/flat_database.o $
 check-iteration-update: $(BUILD)/iteration_update_check
 	bash test/iteration_update_check.sh
 
-check-top: $(BUILD)/top_check
-	bash test/top_check.sh
+check-top-float: $(BUILD)/top_check
+	WA_ARITH=float bash test/top_check.sh
 
 $(BUILD)/top_check.o: CPPFLAGS += -Ipacker
 $(BUILD)/top_check: $(BUILD)/flat_database.o $(BUILD)/top_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 # top.cpp with the R24 hpwl_gradient_CU vs sw_flat wa_arith = "fixed" at R24 (FIXED_FLAGS: below). Meow.
-check-top-fixed: $(BUILD)/top_check_fixed
+check-top: $(BUILD)/top_check_fixed
 	WA_ARITH=fixed bash test/top_check.sh
+
+# The full top (#45): DEPOSIT, the host's field solve, GATHER, with the field on, 30 launches + host mutants.
+# check-top-full is the R24n36 build (the routed one), check-top-full-float the float gradient CU. Meow.
+# TOP_DESIGNS="suite/name ..." picks the designs (default: the five in top_check.sh). Meow.
+check-top-full: $(BUILD)/top_check_fixed
+	WA_ARITH=fixed FIELD=on bash test/top_check.sh $(TOP_DESIGNS)
+check-top-full-float: $(BUILD)/top_check
+	WA_ARITH=float FIELD=on bash test/top_check.sh $(TOP_DESIGNS)
 
 $(BUILD)/top_check_fixed.o: test/top_check.cpp
 	@mkdir -p $(BUILD)
@@ -241,21 +255,16 @@ $(BUILD)/hpwl_gradient_xrt.o: CPPFLAGS += -I$(XILINX_XRT)/include -Ipacker
 $(BUILD)/hpwl_gradient_xrt: $(BUILD)/flat_database.o $(BUILD)/hpwl_gradient_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
 
-# top_check's checks with each launch on the card (-DTOP_XRT). XCLBIN=<top.xclbin> make top-xrt. Meow.
-top-xrt: $(BUILD)/top_xrt
-	XCLBIN=$(XCLBIN) bash test/top_check.sh
-
-$(BUILD)/top_xrt.o: test/top_check.cpp
-	@mkdir -p $(BUILD)
-	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DTOP_XRT $(CXXFLAGS) -c $< -o $@
-$(BUILD)/top_xrt: $(BUILD)/flat_database.o $(BUILD)/top_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
-	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
-
 # The device loop: device_loop.cpp compiled twice, without XRT (top() in g++ only) and with it. Meow.
 BACKEND ?= xrt
 DEVICE_XRT_LIBS = -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid -pthread
-check-device-loop: $(BUILD)/device_loop_check$(if $(filter xrt,$(BACKEND)),_xrt)
-	BACKEND=$(BACKEND) TARGET=$(TARGET) bash test/device_loop_check.sh $(DESIGNS)
+# WA_ARITH=fixed: the R24n36 builds (_fixed); FIELD=on: the full top (the field solve on the host between launches). Meow.
+WA_ARITH ?= fixed
+DEVICE_SUFFIX = $(if $(filter fixed,$(WA_ARITH)),_fixed)$(if $(filter xrt,$(BACKEND)),_xrt)
+check-device-loop: $(BUILD)/device_loop_check$(DEVICE_SUFFIX)
+	BACKEND=$(BACKEND) TARGET=$(TARGET) WA_ARITH=$(WA_ARITH) FIELD=$(FIELD) bash test/device_loop_check.sh $(DESIGNS)
+check-device-loop-float:
+	$(MAKE) check-device-loop WA_ARITH=float
 
 device: $(BUILD)/sw_flat_device $(BUILD)/sw_flat_device_xrt
 
@@ -270,6 +279,20 @@ $(BUILD)/device_loop_check_xrt: $(BUILD)/flat_database.o $(BUILD)/device_loop_ch
 $(BUILD)/sw_flat_device: $(BUILD)/flat_database.o $(BUILD)/device_main.o $(BUILD)/device_loop.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 $(BUILD)/sw_flat_device_xrt: $(BUILD)/flat_database.o $(BUILD)/device_main.o $(BUILD)/device_loop_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+# The same four objects with the R24n36 gradient CU (FIXED_FLAGS). Meow.
+$(BUILD)/device_loop_fixed.o: device_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/device_loop_fixed_xrt.o: device_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DDEVICE_LOOP_XRT $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/device_loop_check_fixed.o: test/device_loop_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/device_loop_check_fixed: $(BUILD)/flat_database.o $(BUILD)/device_loop_check_fixed.o $(BUILD)/device_loop_fixed.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/device_loop_check_fixed_xrt: $(BUILD)/flat_database.o $(BUILD)/device_loop_check_fixed.o $(BUILD)/device_loop_fixed_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
 
 check-placer: $(BUILD)/sw_flat_place

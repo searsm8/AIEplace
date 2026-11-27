@@ -1,55 +1,48 @@
-// top_check -- #45 partial top: pl/src/top.cpp (hpwl_gradient_CU + iteration_update_CU, no density path) vs sw_flat
-// with [sw_flat] field = "off", run in g++, BIT FOR BIT, over consecutive launches.
+// top_check -- #45 full top: pl/src/top.cpp (hpwl_gradient_CU, bin_density_CU + density_force_CU, update_step_CU,
+// update_combine_CU) vs sw_flat, run in g++, BIT FOR BIT, over consecutive launches.
 //
-//   top_check <config.toml> [first_iteration=5] [launches=4]
+//   top_check <config.toml> [first_iteration] [launches]
 //
-// The placer runs to `first_iteration`'s gradient; the device takes its state and runs COMBINE alone. Then each
-// launch is STEP, the gradient for both axes and COMBINE, on the device's own buffers: nothing but the host's
-// scalars crosses between launches, and the host swaps current / next as the real host will. The placer runs the
-// same iteration beside it and hands over only the scalars (its schedule is the host's). Per launch:
-//   [S] STEP     every movable node and probe position, every borrowed probe copy, 1 / precond_weight, a1 / a2
-//                and the step length STEP formed from the norms
+// FIELD ON (the config has no field = "off"; it must carry the device's density arithmetic: deposit = "fixed",
+// bin_index = "multiply", force_sum = "separable", overflow_map = "snapshot"). Defaults: first 1, 30 launches.
+// The placer runs to `first`'s gradient and field; the device takes its state and runs DEPOSIT, the host solves
+// the field from the DEVICE's rho, then GATHER x, COMBINE x, GATHER y, COMBINE y. Then each iteration is two
+// launches, PHASES_A (STEP, HPWL x, y, DEPOSIT) and PHASES_B, with the host's field solve between, on the device's
+// own buffers. The placer runs the same iteration beside it and hands over only scalars (its schedule is the
+// host's). Per iteration:
+//   [S] STEP     every movable node and probe position, every borrowed probe copy, 1 / precond_weight, a1 / a2,
+//                the step length STEP formed from the norms
 //   [H] HPWL     both axes' fixed-point HPWL, equal to stream_hpwl_fixed
-//   [C] COMBINE  every movable slot's combined gradient (so the device's WL gradient too) and the three norms
-// Positions, gradients and the norms buffer are the device's from the first launch on, so a wrong value
-// anywhere shows in every launch after it. Meow.
+//   [R] DEPOSIT  every bin of rho equal to deposit_fixed_point's map, and the overflow excess to snapshot_excess
+//   [F] FIELD    the host's field from the device's rho equal to the placer's efield (both axes, every bin)
+//   [G] GATHER   every movable slot's force, both axes, equal to separable_force at the lambda COMBINE uses
+//   [C] COMBINE  every movable slot's combined gradient and the three norms
+// FIELD OFF (field = "off"): the partial top's check, PHASES_FIELD_OFF, zero forces. Defaults: first 5, 4 launches.
 //
-// Built with -DTOP_XRT it is top_xrt: the same checks, with every launch run by the `top` kernel through XRT.
-//   top_xrt <top.xclbin> <config.toml> [first_iteration=5] [launches=4]
-// The device buffers are refilled from the host's before each launch and read back after it, so the host's
-// cur / next swap stays a std::swap. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C).
+// TOP_MUTANT=stale_field|lambda_after_schedule|swap_field_axes plants a host-side mistake of the full top's
+// interface; the check must FAIL on each (top_check.sh runs them).
 //
-// Built with -DPL_WA_FIXED (top_check_fixed) the top's hpwl_gradient_CU is the R24 CU and the golden is sw_flat
-// with wa_arith = "fixed" at the R24 widths: the host sends the fixed tables and scalars (wa_fixed_device.hpp).
-// Not with TOP_XRT yet. Meow.
+// Built with -DPL_WA_FIXED (top_check_fixed) the gradient CU is R24n36 and the golden is sw_flat with wa_arith =
+// "fixed" at those widths: the host sends the fixed tables and scalars (wa_fixed_device.hpp). The card run of the
+// top is device_loop_check with BACKEND=xrt TARGET=hw (the former -DTOP_XRT build of this file is gone). Meow.
 
 #include "placer/placer.hpp"
 
 #include "../../../pl/test/tier1_stub.hpp"   // PL_TIER1_STUB + hls::stream stand-in, BEFORE the modules
 #include "top.cpp"
 #include "borrowed_fusion.hpp"
+#include "density_inputs.hpp"
 #include "step_constants.hpp"
 #ifdef PL_WA_FIXED
-#ifdef TOP_XRT
-#error "top_xrt is not built for PL_WA_FIXED"
-#endif
 #include "wa_fixed_device.hpp"
 #include <filesystem>
-#endif
-
-#ifdef TOP_XRT
-#include "xrt/xrt_bo.h"
-#include "xrt/xrt_device.h"
-#include "xrt/xrt_kernel.h"
-#include <algorithm>
-#include <chrono>
-#include <string>
 #endif
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <utility>
 
 namespace {
@@ -80,27 +73,33 @@ bool report_norm(const char* what, float device, float golden) {
     printf("%s %-34s device %.9e  sw_flat %.9e\n", ok ? "ok  " : "FAIL", what, device, golden);
     return ok;
 }
-bool report_hpwl(int axis, int64_t device, int64_t golden) {
+bool report_int(const char* what, long long device, long long golden) {
     const bool ok = device == golden;
-    printf("%s [H] HPWL axis %d                     device %lld  sw_flat %lld\n", ok ? "ok  " : "FAIL", axis, (long long)device, (long long)golden);
+    printf("%s %-34s device %lld  sw_flat %lld\n", ok ? "ok  " : "FAIL", what, device, golden);
     return ok;
 }
 
 // The device's per-iteration buffers, one SlotState: [axis]. Meow.
 struct DeviceState { std::vector<SlotBeat> node[2], probe[2], grad[2]; };
 
+enum class Mutant { NONE, STALE_FIELD, LAMBDA_AFTER_SCHEDULE, SWAP_FIELD_AXES };
+Mutant mutant_from_env() {
+    const char* name = std::getenv("TOP_MUTANT");
+    if (!name || !*name) return Mutant::NONE;
+    const std::string m = name;
+    if (m == "stale_field") return Mutant::STALE_FIELD;
+    if (m == "lambda_after_schedule") return Mutant::LAMBDA_AFTER_SCHEDULE;
+    if (m == "swap_field_axes") return Mutant::SWAP_FIELD_AXES;
+    fprintf(stderr, "top_check: unknown TOP_MUTANT %s\n", name);
+    exit(2);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
-#ifdef TOP_XRT
-    if (argc < 3) { fprintf(stderr, "usage: top_xrt <top.xclbin> <config.toml> [first_iteration] [launches]\n"); return 2; }
-    const char* xclbin_path = argv[1];
-    argv++; argc--;
-#endif
     if (argc < 2) { fprintf(stderr, "usage: top_check <config.toml> [first_iteration] [launches]\n"); return 2; }
-    const int first = argc > 2 ? std::atoi(argv[2]) : 5;
-    const int launches = argc > 3 ? std::atoi(argv[3]) : 4;
+    const Mutant mutant = mutant_from_env();
     sw_flat::Placer p;
     sw_flat::PlacerConfig cfg = sw_flat::read_placer_config(argv[1]);
 #ifdef PL_WA_FIXED
@@ -114,15 +113,28 @@ int main(int argc, char** argv)
     if (cfg.wa_fixed) { fprintf(stderr, "top_check: the float CU's config must not set wa_arith = \"fixed\"\n"); return 2; }
 #endif
     p.setup(cfg);
-    if (!p.cfg.grad_merge_stream || !p.cfg.wa_sums_tree || !p.cfg.hpwl_fixed || !p.cfg.wa_exp_lut || !p.cfg.reductions_lanes || !p.cfg.combine_per_axis || !p.cfg.field_off) {
+    const bool field_on = !p.cfg.field_off;
+    const int first = argc > 2 ? std::atoi(argv[2]) : field_on ? 1 : 5;
+    const int launches = argc > 3 ? std::atoi(argv[3]) : field_on ? 30 : 4;
+    if (!p.cfg.grad_merge_stream || !p.cfg.wa_sums_tree || !p.cfg.hpwl_fixed || !p.cfg.wa_exp_lut || !p.cfg.reductions_lanes || !p.cfg.combine_per_axis) {
         fprintf(stderr, "top_check: needs wa_sums = \"tree\", grad_merge = \"stream\", hpwl = \"fixed\", wa_exp = \"lut\", "
-                        "reductions = \"lanes\", combine = \"per_axis\", field = \"off\"\n");
+                        "reductions = \"lanes\", combine = \"per_axis\"\n");
         return 2;
     }
+    if (field_on && (!p.cfg.deposit_fixed || !p.cfg.bin_index_multiply || !p.cfg.force_separable || !p.cfg.overflow_snapshot)) {
+        fprintf(stderr, "top_check: with the field on, needs deposit = \"fixed\", bin_index = \"multiply\", force_sum = \"separable\", "
+                        "overflow_map = \"snapshot\" (the density CU's arithmetic)\n");
+        return 2;
+    }
+    if (mutant != Mutant::NONE && !field_on) { fprintf(stderr, "top_check: TOP_MUTANT needs the field on\n"); return 2; }
 
     const sw_flat::SlotLayout& L = p.layout;
     const long num_slots = L.num_slots;
     const int num_chunks = p.chunked.num_chunks;
+    if (field_on && (p.bins > densrec::GRID_MAX || p.bins % LANES || L.first_filler_slot % LANES || num_chunks > plalgo::GATHER_CHUNKS_MAX)) {
+        printf("FAIL grid %d, filler tail at %ld or %d chunks: outside the density CU's range\n", p.bins, L.first_filler_slot, num_chunks);
+        return 1;
+    }
 
     // Constant inputs. Fixed pins are where the design file puts them, so any positions build their slots. Meow.
     std::vector<float> node_pos(p.design.num_nodes());
@@ -178,9 +190,19 @@ int main(int argc, char** argv)
     const float die_size[2] = {(float)p.die_w, (float)p.die_h};
     const float clamp_size[2] = {p.cfg.enable_density_clamp ? p.bin_w * (float)M_SQRT2 : 0.0f, p.cfg.enable_density_clamp ? p.bin_h * (float)M_SQRT2 : 0.0f};
     const sw_flat::StepConstants constants = sw_flat::build_step_constants(num_slots, movable, L.width, L.height, pins, clamp_size, die_size);
-    const std::vector<SlotBeat> zero_force(num_slots / LANES, SlotBeat{});
-    printf("[info] %d chunks, %zu movable, %zu borrowed, %zu fixed-pin slots; %zu record beats per axis\n",
-           num_chunks, movable.size(), borrowed.size(), fixed_pins.size(), dev[0].records.size() / LANES);
+
+    // The density CU's inputs (density_inputs.hpp) and its buffers. With the field off DEPOSIT and GATHER never
+    // run and the forces stay the zeros COMBINE subtracts. Meow.
+    const sw_flat::DensityInputs density = sw_flat::make_density_inputs(p);
+    std::vector<densrec::FootprintBeat> footprint_idx(num_slots / LANES);
+    for (long s = 0; s < num_slots; s++) footprint_idx[s / LANES].idx[s % LANES] = density.index[s];
+    const long grid_bins_sq = (long)p.bins * p.bins;
+    std::vector<SlotBeat> force[2] = {std::vector<SlotBeat>(num_slots / LANES, SlotBeat{}), std::vector<SlotBeat>(num_slots / LANES, SlotBeat{})};
+    std::vector<SlotBeat> rho(field_on ? grid_bins_sq / LANES : 1), field(field_on ? 2 * grid_bins_sq / LANES : 1);
+    uint64_t overflow_excess = 0;
+    printf("[info] %d chunks, %zu movable, %zu borrowed, %zu fixed-pin slots; %zu record beats per axis; field %s, grid %d, "
+           "%zu footprints, %zu slow\n", num_chunks, movable.size(), borrowed.size(), fixed_pins.size(), dev[0].records.size() / LANES,
+           field_on ? "on" : "off", p.bins, density.footprints.size(), density.slow.size());
 
     p.run_until(first);
     if (p.stop_reason != sw_flat::StopReason::RUNNING) { printf("FAIL the placer stopped before iteration %d\n", first); return 1; }
@@ -204,93 +226,32 @@ int main(int argc, char** argv)
     float norms[plalgo::NUM_NORMS] = {};
     int64_t hpwl_totals[2] = {-1, -1};
 
-#ifdef TOP_XRT
-    const char* device_bdf = std::getenv("XRT_DEVICE_BDF");
-    xrt::device device = device_bdf ? xrt::device(std::string(device_bdf)) : xrt::device(0);
-    xrt::kernel kernel(device, device.load_xclbin(xclbin_path), "top");
-    // XRT rejects a zero-size bo, so an empty array (no macro pins) gets a few words the kernel never reads. Meow.
-    auto make_bo = [&](int arg, const auto& host) {
-        const size_t bytes = host.size() * sizeof(host[0]);
-        xrt::bo bo(device, std::max<size_t>(bytes, 64), kernel.group_id(arg));
-        if (bytes) bo.write(host.data(), bytes, 0);
-        bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
-        return bo;
-    };
-    auto read_bo = [](xrt::bo& bo, auto& host) {
-        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
-        bo.read(host.data(), host.size() * sizeof(host[0]), 0);
-    };
-    xrt::bo chunks_bo = make_bo(3, chunks), group_ends_bo = make_bo(4, dev[0].group_ends), records_bo = make_bo(5, records),
-            macro_beats_bo = make_bo(7, macro_beats), macro_offsets_bo = make_bo(8, macro_offsets),
-            offset_table_bo = make_bo(9, offset_table), exp_lut_bo = make_bo(12, p.exp_lut), owners_bo = make_bo(18, fused.owners),
-            fused_ops_bo = make_bo(19, fused.ops), movable_bo = make_bo(22, movable_mask), zero_force_bo = make_bo(23, zero_force),
-            slot_words_bo = make_bo(40, constants.words), slot_table_bo = make_bo(41, constants.table);
-    double kernel_ms_total = 0;
-
-    auto launch = [&](int first_phase, const plalgo::UpdateScalars& step_scalars) {
-        std::vector<float> norms_v(norms, norms + plalgo::NUM_NORMS);
-        std::vector<int64_t> hpwl_v(hpwl_totals, hpwl_totals + 2);
-        xrt::bo hpwl_bo = make_bo(17, hpwl_v), norms_bo = make_bo(45, norms_v), inv_pw_bo = make_bo(39, inv_pw_b);
-        xrt::bo cur_bo[6] = {make_bo(25, cur.node[0]), make_bo(26, cur.node[1]), make_bo(27, cur.probe[0]),
-                             make_bo(28, cur.probe[1]), make_bo(29, cur.grad[0]), make_bo(30, cur.grad[1])};
-        xrt::bo next_bo[6] = {make_bo(31, next.node[0]), make_bo(32, next.node[1]), make_bo(33, next.probe[0]),
-                              make_bo(34, next.probe[1]), make_bo(35, next.grad[0]), make_bo(36, next.grad[1])};
-        xrt::run run(kernel);
-        int arg = 0;
-        run.set_arg(arg++, first_phase); run.set_arg(arg++, (int)NUM_PHASES); run.set_arg(arg++, num_chunks);
-        // records twice: hpwl reads alternate 4 KB blocks of it on two ports (record_fetch.hpp). Meow.
-        for (xrt::bo* bo : {&chunks_bo, &group_ends_bo, &records_bo, &records_bo, &macro_beats_bo, &macro_offsets_bo, &offset_table_bo})
-            run.set_arg(arg++, *bo);
-        run.set_arg(arg++, (int)dev[0].offset_table.size()); run.set_arg(arg++, (int)dev[1].offset_table.size());
-        run.set_arg(arg++, exp_lut_bo); run.set_arg(arg++, (int)p.exp_lut.size()); run.set_arg(arg++, dev[0].offset_bits);
-        run.set_arg(arg++, p.inv_gamma); run.set_arg(arg++, 1.0f / (sw_flat::PL_LUT_STEP_NORM * p.gamma));
-        run.set_arg(arg++, hpwl_bo); run.set_arg(arg++, owners_bo); run.set_arg(arg++, fused_ops_bo);
-        run.set_arg(arg++, filler_beat_offset); run.set_arg(arg++, num_filler_beats); run.set_arg(arg++, movable_bo);
-        run.set_arg(arg++, zero_force_bo); run.set_arg(arg++, zero_force_bo);
-        for (xrt::bo& bo : cur_bo) run.set_arg(arg++, bo);
-        for (xrt::bo& bo : next_bo) run.set_arg(arg++, bo);
-        run.set_arg(arg++, next_bo[4]); run.set_arg(arg++, next_bo[5]);   // combined: next_grad's buffers
-        run.set_arg(arg++, inv_pw_bo); run.set_arg(arg++, slot_words_bo); run.set_arg(arg++, slot_table_bo);
-        run.set_arg(arg++, (int)constants.table.size());
-        run.set_arg(arg++, step_scalars); run.set_arg(arg++, plalgo::UpdateScalars{});
-        run.set_arg(arg++, norms_bo);
-
-        const auto start = std::chrono::steady_clock::now();
-        run.start();
-        run.wait();
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        kernel_ms_total += ms;
-        printf("[info] kernel run %.3f ms (first_phase %d)\n", ms, first_phase);
-
-        read_bo(next_bo[0], next.node[0]); read_bo(next_bo[1], next.node[1]); read_bo(next_bo[2], next.probe[0]);
-        read_bo(next_bo[3], next.probe[1]); read_bo(next_bo[4], next.grad[0]); read_bo(next_bo[5], next.grad[1]);
-        read_bo(inv_pw_bo, inv_pw_b); read_bo(norms_bo, norms_v); read_bo(hpwl_bo, hpwl_v);
-        std::copy(norms_v.begin(), norms_v.end(), norms);
-        std::copy(hpwl_v.begin(), hpwl_v.end(), hpwl_totals);
-    };
-#else
-    auto launch = [&](int first_phase, const plalgo::UpdateScalars& step_scalars) {
-        const plalgo::UpdateScalars combine_scalars{};
-        top(first_phase, NUM_PHASES, num_chunks, chunks.data(), dev[0].group_ends.data(), records.data(), records.data(),
+    auto launch = [&](int phase_mask, const plalgo::UpdateScalars& s, float force_lambda) {
+#ifdef PL_WA_FIXED
+        const pinrec::WaFixedScalars ws = sw_flat::wa_fixed_scalars(p.gamma, sw_flat::PL_LUT_STEP_NORM, p.die_w, p.die_h, p.exp_lut.size());
+#endif
+        top(phase_mask, num_chunks, chunks.data(), dev[0].group_ends.data(), records.data(), records.data(),
             macro_beats.data(), macro_offsets.data(), offset_table.data(), (int)dev[0].offset_table.size(), (int)dev[1].offset_table.size(),
 #ifdef PL_WA_FIXED
-            exp_lut.data(), (int)exp_lut.size(), dev[0].offset_bits,
-            sw_flat::wa_fixed_scalars(p.gamma, sw_flat::PL_LUT_STEP_NORM, p.die_w, p.die_h, p.exp_lut.size()), hpwl_totals,
+            exp_lut.data(), (int)exp_lut.size(), dev[0].offset_bits, ws.lut_mult_lo, ws.lut_shift, ws.d_sat, ws.d_shift, ws.pos_frac,
 #else
-            p.exp_lut.data(), (int)p.exp_lut.size(), dev[0].offset_bits, p.inv_gamma, 1.0f / (sw_flat::PL_LUT_STEP_NORM * p.gamma), hpwl_totals,
+            p.exp_lut.data(), (int)p.exp_lut.size(), dev[0].offset_bits, p.inv_gamma, 1.0f / (sw_flat::PL_LUT_STEP_NORM * p.gamma),
 #endif
-            fused.owners.data(), fused.ops.data(), filler_beat_offset, num_filler_beats, movable_mask.data(),
-            zero_force.data(), zero_force.data(),
+            hpwl_totals, fused.owners.data(), fused.ops.data(), filler_beat_offset, num_filler_beats, movable_mask.data(),
+            force[0].data(), force[1].data(),
             cur.node[0].data(), cur.node[1].data(), cur.probe[0].data(), cur.probe[1].data(), cur.grad[0].data(), cur.grad[1].data(),
             next.node[0].data(), next.node[1].data(), next.probe[0].data(), next.probe[1].data(), next.grad[0].data(), next.grad[1].data(),
             next.grad[0].data(), next.grad[1].data(), inv_pw_b.data(),
-            constants.words.data(), constants.table.data(), (int)constants.table.size(), step_scalars, combine_scalars, norms);
+            constants.words.data(), constants.table.data(), (int)constants.table.size(),
+            s.step_length, s.momentum_coeff, s.lambda_area_coef, s.precond_enabled, s.step_from_norms, norms,
+            footprint_idx.data(), density.slow.data(), density.num_slow_cells, (int)density.slow.size(),
+            density.footprints.data(), (int)density.footprints.size(), density.fixed_base.data(),
+            p.bins, p.bin_w, p.bin_h, density.inv_bin_w, density.inv_bin_h, density.fixed_scale, density.rho_unit,
+            density.overflow_cap, (int)(num_slots / LANES), filler_beat_offset, rho.data(), &overflow_excess, field.data(), force_lambda);
     };
-#endif
 
     // Placer::iteration_update up to the combined gradient and its BB step length. Meow.
-    auto close_iteration = [&]() {
-        const float force_lambda = p.density_weight;
+    auto close_iteration = [&](float force_lambda) {
         p.record_iteration_results();
         p.update_schedule();
         const bool stop = p.check_convergence();
@@ -308,19 +269,73 @@ int main(int argc, char** argv)
         ok &= report_norm("[C] gden_L1", plalgo::combine_norm(norms, plalgo::NORM_GDEN), p.last_gden_L1);
         return ok;
     };
+    // [R] the device's rho and excess against the placer's deposit (which has just run). Meow.
+    auto check_deposit = [&]() {
+        Check bins;
+        for (long bin = 0; bin < grid_bins_sq; bin++)
+            bins.count(rho[bin / LANES].v[bin % LANES], (float)p.bin_fixed[bin] * p.fixed_unit);
+        bool ok = report("[R] DEPOSIT rho", bins);
+        ok &= report_int("[R] DEPOSIT overflow excess", (long long)overflow_excess, (long long)p.snapshot_excess);
+        return ok;
+    };
+    // [F] the host's half: the field from the DEVICE's rho, into the field buffer (x then y). Meow.
+    std::vector<sw_flat::Gradient> host_field;
+    auto solve_field = [&](bool refresh) {
+        std::vector<std::vector<float>> map(p.bins, std::vector<float>(p.bins));
+        for (int col = 0; col < p.bins; col++)
+            for (int row = 0; row < p.bins; row++) { const long bin = (long)col * p.bins + row; map[col][row] = rho[bin / LANES].v[bin % LANES]; }
+        host_field.assign(grid_bins_sq, {});
+        p.field_solve(map, host_field);
+        Check check;
+        for (long bin = 0; bin < grid_bins_sq; bin++) { check.count(host_field[bin].x, p.efield[bin].x); check.count(host_field[bin].y, p.efield[bin].y); }
+        const bool ok = report("[F] field from the device's rho", check);
+        if (!refresh) return ok;   // mutant stale_field: the previous iteration's field stays in the buffer
+        const bool swap = mutant == Mutant::SWAP_FIELD_AXES;
+        for (long bin = 0; bin < grid_bins_sq; bin++) {
+            field[bin / LANES].v[bin % LANES] = swap ? host_field[bin].y : host_field[bin].x;
+            field[(grid_bins_sq + bin) / LANES].v[bin % LANES] = swap ? host_field[bin].x : host_field[bin].y;
+        }
+        return ok;
+    };
+    auto check_gather = [&](float force_lambda) {
+        Check forces;
+        for (long s : movable) {
+            const sw_flat::Gradient golden = p.separable_force(s, force_lambda);
+            forces.count(slot_value(force[0], s), golden.x);
+            forces.count(slot_value(force[1], s), golden.y);
+        }
+        return report("[G] GATHER forces", forces);
+    };
+    // Launch B and the placer's iteration_update; the gather's lambda is the one the placer's combine uses. Meow.
+    auto field_and_combine = [&](bool refresh_field, bool& stop) {
+        bool ok = check_deposit();
+        ok &= solve_field(refresh_field);
+        float force_lambda = p.density_weight;
+        stop = close_iteration(force_lambda);
+        const float device_lambda = mutant == Mutant::LAMBDA_AFTER_SCHEDULE ? p.density_weight : force_lambda;
+        launch(PHASES_B, plalgo::UpdateScalars{}, device_lambda);
+        ok &= check_gather(force_lambda);
+        return ok;
+    };
 
-    printf("--- launch 0: COMBINE, iteration %d ---\n", p.iteration);
-    launch(PHASE_COMBINE_X, plalgo::UpdateScalars{});
-    bool stop = close_iteration();
+    printf("--- launch 0: %s, iteration %d ---\n", field_on ? "DEPOSIT, then GATHER + COMBINE" : "COMBINE", p.iteration);
+    bool stop = false, ok = true;
+    if (field_on) {
+        launch(phase_bit(PHASE_DEPOSIT), plalgo::UpdateScalars{}, 0.0f);
+        ok &= field_and_combine(true, stop);
+    } else {
+        launch(PHASES_COMBINE, plalgo::UpdateScalars{}, 0.0f);
+        stop = close_iteration(p.density_weight);
+    }
     norms[plalgo::NORM_POS] = p.last_pos_norm_sq;   // |v_k - v_k-1|^2, from the STEP before the window, which ran on the placer
-    bool ok = check_combine();
+    ok &= check_combine();
 
     for (int c = 1; c <= launches && ok; c++) {
         if (stop) { printf("FAIL the placer stopped at iteration %d: pick an earlier window\n", p.iteration); return 1; }
         // The host's swap: k's next is k+1's current, and STEP writes over k-1. Meow.
         for (int a = 0; a < 2; a++) { std::swap(cur.node[a], next.node[a]); std::swap(cur.probe[a], next.probe[a]); std::swap(cur.grad[a], next.grad[a]); }
         ++p.iteration;
-        printf("--- launch %d: STEP, HPWL, COMBINE, iteration %d ---\n", c, p.iteration);
+        printf("--- launch %d: STEP, HPWL%s, iteration %d ---\n", c, field_on ? ", DEPOSIT | field | GATHER, COMBINE" : ", COMBINE", p.iteration);
         p.update_precond_weights();
         p.take_step();
         plalgo::UpdateScalars step_scalars{};
@@ -330,7 +345,7 @@ int main(int argc, char** argv)
         step_scalars.lambda_area_coef = p.precond_coef * p.density_weight;
         step_scalars.precond_enabled = p.cfg.enable_preconditioning;
         for (SlotBeat& beat : inv_pw_b) for (float& lane : beat.v) lane = NAN;   // STEP must not read the old one
-        launch(PHASE_STEP, step_scalars);   // gamma: the schedule's, as compute_hpwl_partials below reads it
+        launch(field_on ? PHASES_A : PHASES_FIELD_OFF, step_scalars, 0.0f);   // gamma: the schedule's, as compute_hpwl_partials below reads it
 
         Check node, probe, sent, ipw;
         for (long s : movable) {
@@ -350,15 +365,13 @@ int main(int argc, char** argv)
         p.compute_hpwl_partials();
         int64_t golden_hpwl[2];
         p.stream_hpwl_fixed(true, golden_hpwl);
-        for (int a = 0; a < 2; a++) ok &= report_hpwl(a, hpwl_totals[a], golden_hpwl[a]);
+        for (int a = 0; a < 2; a++) ok &= report_int(a ? "[H] HPWL axis 1" : "[H] HPWL axis 0", hpwl_totals[a], golden_hpwl[a]);
         p.compute_electric_fields();
-        stop = close_iteration();
+        if (field_on) ok &= field_and_combine(!(mutant == Mutant::STALE_FIELD && c >= 2), stop);
+        else stop = close_iteration(p.density_weight);
         ok &= report_norm("[S] pos_norm_sq", norms[plalgo::NORM_POS], p.last_pos_norm_sq);
         ok &= check_combine();
     }
-#ifdef TOP_XRT
-    printf("[info] kernel time over all launches %.3f ms\n", kernel_ms_total);
-#endif
 #ifdef PL_WA_FIXED
     printf("%s [W] %ld values outside the R24 CU's narrowed words (need 0)\n", hpwlfx::width_violations() ? "FAIL" : "ok  ",
            hpwlfx::width_violations());
@@ -368,6 +381,7 @@ int main(int argc, char** argv)
     printf("%s [S] slot words saturated %ld, at risk %ld (need 0, 0)\n", unsaturated ? "ok  " : "FAIL", p.wa_saturated_words, p.wa_at_risk_words);
     ok &= unsaturated;
 #endif
-    printf(ok ? "PASS: top bit-exact vs sw_flat (field off)\n" : "FAIL: top vs sw_flat (field off)\n");
+    const char* what = field_on ? "field on" : "field off";
+    printf(ok ? "PASS: top bit-exact vs sw_flat (%s, %d launches from iteration %d)\n" : "FAIL: top vs sw_flat (%s)\n", what, launches, first);
     return ok ? 0 : 1;
 }

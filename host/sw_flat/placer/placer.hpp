@@ -216,6 +216,7 @@ struct Placer {
     void setup(const PlacerConfig& config);
     void initialize_placement();
     void initialize_density_weight();
+    void initialize_density_weight(const std::vector<Gradient>& forces);   // one force per reduce_slots entry
     // wirelength.cpp
     void compute_hpwl_partials();
     void compute_net_partials();      // wa_sums = "serial": pin_partials
@@ -238,6 +239,7 @@ struct Placer {
     void deposit_float(std::vector<std::vector<float>>& density);         // compute_electric_fields' deposit -> rho
     void deposit_fixed_point(std::vector<std::vector<float>>& density);   // the same, deposit = "fixed"
     void field_solve(std::vector<std::vector<float>>& density);           // rho -> efield
+    void field_solve(std::vector<std::vector<float>>& density, std::vector<Gradient>& field) const;   // rho -> field (device hosts)
     float overflow_from_excess(uint64_t excess) const;                    // deposit = "fixed": excess -> B' overflow
     void compute_electric_fields();
     Gradient electrostatic_force(long slot, float lambda) const;

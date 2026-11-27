@@ -5,7 +5,7 @@
 #   record_stream_check.sh [suite/name ...]   default: two small, one unchunked large, one with movable
 #                                             macros, and two chunked designs (bigblue4 with macros too)
 #
-# WA_ARITH=fixed: the R24 CU (build/record_stream_check_fixed) vs wa_arith = "fixed" at the R24 widths, on
+# WA_ARITH=fixed (default; float: the float CU on the six designs above): the R24 CU (build/record_stream_check_fixed) vs wa_arith = "fixed" at the R24 widths, on
 # the brief's designs (MMS parked, 2026-11-12), then three mutants on mgc_fft_a that must FAIL: positions
 # rounded (_m1), gradients truncated (_m2), fixed-pin slots from the float image (WA_FIXED_MUTANT_HOST).
 #
@@ -13,7 +13,7 @@
 # design passes and every mutant fails. Meow.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-FIXED=0; [[ ${WA_ARITH:-float} == fixed ]] && FIXED=1
+FIXED=0; [[ ${WA_ARITH:-fixed} == fixed ]] && FIXED=1
 CHECK=$HERE/../build/record_stream_check
 WORK=$HERE/../build/record_stream_runs
 DESIGNS=("$@")

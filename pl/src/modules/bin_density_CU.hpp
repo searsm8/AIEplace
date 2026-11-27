@@ -59,7 +59,9 @@
 // otherwise this queue, so the host g++ builds (pl tier 1, sw_flat check-bin-density) need no Vitis.
 // The region's processes run one after another off-synthesis, so an unbounded queue is all a stream has
 // to be there. Meow.
-#if defined(__SYNTHESIS__) || __has_include(<hls_stream.h>)
+// Under pl/test/tier1_stub.hpp (the full top's g++ hosts) the stub's stream is already defined. Meow.
+#if defined(PL_TIER1_STUB) && !defined(__SYNTHESIS__)
+#elif defined(__SYNTHESIS__) || __has_include(<hls_stream.h>)
 #include <hls_stream.h>
 #else
 #include <cstdio>

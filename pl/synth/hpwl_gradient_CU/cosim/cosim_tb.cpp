@@ -14,7 +14,7 @@
 // -DPL_WA_FIXED: the R24 CU, fed the host's fixed tables (wa_fixed_device.hpp). Besides the double golden's
 // tolerance it runs the CU's own C (hpwl_gradient_CU, compiled into this bench) on the same inputs and requires
 // the RTL's gradient words and HPWL to equal the C's bit for bit; the C is held to the R24 model by
-// host/sw_flat's check-record-stream-fixed. Meow.
+// host/sw_flat's check-record-stream. Meow.
 
 #include "wa_gradient_golden.hpp"
 #include "modules/hpwl_gradient_CU.hpp"

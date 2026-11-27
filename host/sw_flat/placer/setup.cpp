@@ -309,6 +309,15 @@ void Placer::initialize_placement()
 // lambda_0 = (sum |grad WL|_1 / sum |grad D|_1) * multiplier; fillers count toward the density norm. Meow.
 void Placer::initialize_density_weight()
 {
+    std::vector<Gradient> forces(reduce_slots.size());
+    for (int i = 0; i < (int)reduce_slots.size(); i++) forces[i] = electrostatic_force(reduce_slots[i]);
+    initialize_density_weight(forces);
+}
+
+// The same from forces formed elsewhere (the device loop's gather at lambda = density_weight), one per reduce_slots
+// entry; the WL gradient is next.probe_grad. Meow.
+void Placer::initialize_density_weight(const std::vector<Gradient>& forces)
+{
     // The fillers' wirelength term is +0.0f: x + 0.0f is x, so the serial sums are unchanged. Meow.
     std::vector<float> hpwl_terms(reduce_slots.size(), 0.0f), density_terms(reduce_slots.size());
     for (int i = 0; i < (int)reduce_slots.size(); i++) {
@@ -316,7 +325,7 @@ void Placer::initialize_density_weight()
             const Gradient& partials = next.probe_grad[reduce_slots[i]];
             hpwl_terms[i] = std::fabs(partials.x) + std::fabs(partials.y);
         }
-        Gradient electro_force = electrostatic_force(reduce_slots[i]);
+        const Gradient& electro_force = forces[i];
         density_terms[i] = std::fabs(electro_force.x) + std::fabs(electro_force.y);
     }
     const float HPWL_L1_norm = reduce_sum(hpwl_terms), density_L1_norm = reduce_sum(density_terms);

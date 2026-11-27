@@ -31,7 +31,7 @@
 // Built with -DPL_WA_FIXED (hpwl_gradient_CU_fixed_test) the R24 CU runs, fed the host's fixed tables
 // (wa_fixed_device.hpp): [1]/[2] hold it to the same double goldens and tolerances, and [4]'s golden is the
 // model's HPWL (positions floored to Q.P node and offset apart, spans summed). Its bit-for-bit gate against the
-// R24 model is host/sw_flat's check-record-stream-fixed; this one covers the synthetic corner cases. Meow.
+// R24 model is host/sw_flat's check-record-stream; this one covers the synthetic corner cases. Meow.
 
 #include "tier1_stub.hpp"                  // PL_TIER1_STUB + hls::stream stand-in, BEFORE the module
 #include "wa_gradient_golden.hpp"
