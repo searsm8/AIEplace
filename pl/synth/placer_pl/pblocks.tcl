@@ -17,15 +17,22 @@ set URAM  {^URAM}
 set ALL   {^(SLICE|DSP|RAMB|URAM)}
 # Kernel -> pieces. Placed by where each one's neighbours are: efield_CU_top at the top (the AIE array's PL interface
 # is the die's north edge), density on the left with its bank columns (X1/X3, Y1..Y3, as in density_kernel), placer_pl
-# on the right with the URAM columns its gradient CU needs. Meow.
+# on the right with the URAM columns its gradient CU needs. Sized with capacity.tcl on density_kernel's routed
+# checkpoint (2026-11-27): the Y4 row is half height (66 DSP a column), so efield's 280 DSP need X4Y3 too (X0Y4:X4Y4
+# alone: 198); the gradient's 256 URAM are 256 of the 260 in X5..X9 plus X3Y4. Capacities, sites:
+#   placer_pl  SLICE 56,416  DSP 1,476  RAMB36 502  URAM 260
+#   density    SLICE 41,472  DSP 1,134  RAMB36 372  URAM 180
+#   efield     SLICE 12,112  DSP   342  RAMB36  93  URAM  23
+# Meow.
 set kernel_pieces {
     placer_pl_1      {X5Y1:X9Y4 ALL X3Y4:X4Y4 URAM}
-    density_CU_top_1 {X0Y1:X4Y3 ALL}
-    efield_CU_top_1  {X0Y4:X4Y4 LOGIC X0Y4:X2Y4 URAM}
+    density_CU_top_1 {X0Y1:X4Y2 ALL X0Y3:X3Y3 ALL}
+    efield_CU_top_1  {X0Y4:X4Y4 LOGIC X0Y4:X2Y4 URAM X4Y3:X4Y3 ALL}
 }
 # Headroom per site type: a Pblock fuller than this is reported as not fitting. Slices are the binding resource on
-# this die (ft_pb: 88.9 % of slices at 53 % LUT), so they get the most room. Meow.
-array set FILL_MAX {SLICE 0.80 DSP 0.90 RAMB 0.90 URAM 0.98}
+# this die (ft_pb: 88.9 % of slices at 53 % LUT), so they get the most room; URAM only needs its sites, not routing
+# room, and the gradient's 256 of 260 is the die's own limit. Meow.
+array set FILL_MAX {SLICE 0.80 DSP 0.90 RAMB 0.90 URAM 0.99}
 
 proc region_ranges {parent region type_pattern} {
     array set lo_x {}; array set hi_x {}; array set lo_y {}; array set hi_y {}
