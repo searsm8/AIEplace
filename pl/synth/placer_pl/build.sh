@@ -72,6 +72,7 @@ fi
 # R24n36 gradient CU (-DPL_WA_FIXED), the default build since 2026-11-19. Meow.
 if step xo_placer; then
     "${VPP[@]}" -c --hls.jobs "$JOBS" -I "$REPO/pl/src" -DPL_WA_FIXED -k placer_pl --hls.clock "$PLACER_HLS_FREQ_HZ:placer_pl" \
+        --hls.pre_tcl "$HERE/placer_hls_pre.tcl" \
         "$REPO/pl/src/placer_pl.cpp" -o "$OUT/placer_pl.xo"
     finish xo_placer
 fi

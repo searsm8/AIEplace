@@ -14,6 +14,7 @@ if {$which eq "all" || $which eq "placer_pl"} {
     open_solution sol1 -flow_target vitis
     set_part {xcvc1902-vsvd1760-2MP-e-S}
     create_clock -period 2.5 -name default
+    source $here/placer_hls_pre.tcl
     csynth_design
     close_project
 }
