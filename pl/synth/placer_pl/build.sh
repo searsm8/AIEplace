@@ -94,6 +94,8 @@ if step xsa; then
     [[ $PBLOCKS == 1 ]] && LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$HERE/pblocks.tcl")
     [[ $POST_PHYS_OPT == 1 ]] && LINK_OPTS+=(--vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true
                                              --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore)
+    # FROM_STEP=vpl.impl reruns a failed link from its kept synthesis (same SCRATCH, ~3 h saved). Meow.
+    [[ -n ${FROM_STEP:-} ]] && LINK_OPTS+=(--from_step "$FROM_STEP")
     "${VPP[@]}" -l --save-temps --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --config "$HERE/placer_pl_link.ini" \
         --clock.freqHz "$PLACER_FREQ_HZ:placer_pl_1" --clock.freqHz "$DENSITY_FREQ_HZ:density_CU_top_1" "${LINK_OPTS[@]}" \
         "$OUT/placer_pl.xo" "$OUT/density_CU_top.xo" "$OUT/efield_CU_top.xo" "$OUT/libadf.a" -o "$SCRATCH/placer_pl.xsa"

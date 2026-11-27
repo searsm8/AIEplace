@@ -12,27 +12,29 @@
 set ulp top_i/ulp
 set parent [get_pblocks -quiet pblock_dynamic_region]
 
-set LOGIC {^(SLICE|DSP|RAMB)}
-set URAM  {^URAM}
-set ALL   {^(SLICE|DSP|RAMB|URAM)}
+set LOGIC  {^(SLICE|DSP|RAMB)}
+set URAM   {^URAM}
+set RAMB   {^RAMB}
+set NORAMB {^(SLICE|DSP|URAM)}
+set ALL    {^(SLICE|DSP|RAMB|URAM)}
 # Kernel -> pieces. Placed by where each one's neighbours are: efield_CU_top at the top (the AIE array's PL interface
 # is the die's north edge), density on the left with its bank columns (X1/X3, Y1..Y3, as in density_kernel), placer_pl
 # on the right with the URAM columns its gradient CU needs. Sized with capacity.tcl on density_kernel's routed
 # checkpoint (2026-11-27): the Y4 row is half height (66 DSP a column), so efield's 280 DSP need X4Y3 too (X0Y4:X4Y4
-# alone: 198); the gradient's 256 URAM are 256 of the 260 in X5..X9 plus X3Y4. Capacities, sites:
-#   placer_pl  SLICE 56,416  DSP 1,476  RAMB36 502  URAM 260
-#   density    SLICE 41,472  DSP 1,134  RAMB36 372  URAM 180
-#   efield     SLICE 12,112  DSP   342  RAMB36  93  URAM  23
-# Meow.
+# alone: 198); the gradient's 256 URAM are 256 of the 260 in X5..X9 plus X3Y4. The first link's synthesis
+# (2026-11-27) put placer_pl at 480 RAMB36 and efield at 95, against 502 and 93; density uses 126 of its 372, so the
+# block RAM of its X4 column goes to its neighbours: X4Y1 to placer_pl, X4Y2 to efield. Capacities, sites: see the
+# "capacity" lines of capacity.tcl. Meow.
 set kernel_pieces {
-    placer_pl_1      {X5Y1:X9Y4 ALL X3Y4:X4Y4 URAM}
-    density_CU_top_1 {X0Y1:X4Y2 ALL X0Y3:X3Y3 ALL}
-    efield_CU_top_1  {X0Y4:X4Y4 LOGIC X0Y4:X2Y4 URAM X4Y3:X4Y3 ALL}
+    placer_pl_1      {X5Y1:X9Y4 ALL X3Y4:X4Y4 URAM X4Y1:X4Y1 RAMB}
+    density_CU_top_1 {X0Y1:X3Y2 ALL X4Y1:X4Y2 NORAMB X0Y3:X3Y3 ALL}
+    efield_CU_top_1  {X0Y4:X4Y4 LOGIC X0Y4:X2Y4 URAM X4Y3:X4Y3 ALL X4Y2:X4Y2 RAMB}
 }
 # Headroom per site type: a Pblock fuller than this is reported as not fitting. Slices are the binding resource on
 # this die (ft_pb: 88.9 % of slices at 53 % LUT), so they get the most room; URAM only needs its sites, not routing
-# room, and the gradient's 256 of 260 is the die's own limit. Meow.
-array set FILL_MAX {SLICE 0.80 DSP 0.90 RAMB 0.90 URAM 0.99}
+# room, and the gradient's 256 of 260 is the die's own limit. Block RAM is the same kind of limit: placer_pl's 480 of
+# 526 (91 %) is the most RAMB its side of the die has without reaching into density's bank columns. Meow.
+array set FILL_MAX {SLICE 0.80 DSP 0.90 RAMB 0.95 URAM 0.99}
 
 proc region_ranges {parent region type_pattern} {
     array set lo_x {}; array set hi_x {}; array set lo_y {}; array set hi_y {}
@@ -153,11 +155,17 @@ foreach {kernel pieces} $kernel_pieces {
         set kind [site_kind [get_property SITE_TYPE $site]]
         if {$kind ne ""} { incr have($kind) }
     }
+    # Versal: a DSP58 / DSPFP32 is a MACRO of ~10 INTERNAL primitives, and two LUT cells can share one LUT site, so
+    # DSPs are counted as macros and LUTs from report_utilization (its "CLB LUTs" packs them; placer_pl 298 K against
+    # 417 K LUT cells). Meow.
     set cells [get_cells -quiet -hierarchical -filter "IS_PRIMITIVE && NAME =~ $ulp/$kernel/*"]
-    set luts [llength [filter -quiet $cells {PRIMITIVE_GROUP == LUT}]]
+    set luts 0
+    if {![regexp {\|\s*CLB LUTs\*?\s*\|\s*(\d+)} [report_utilization -cells [get_cells $ulp/$kernel] -return_string] -> luts]} {
+        error "pblocks.tcl: no CLB LUTs line in report_utilization for $kernel"
+    }
     set regs [llength [filter -quiet $cells {PRIMITIVE_GROUP == REGISTER}]]
     set need(SLICE) [expr {max(($luts + 7) / 8, ($regs + 15) / 16)}]
-    set need(DSP) [llength [filter -quiet $cells {PRIMITIVE_GROUP == ARITHMETIC}]]
+    set need(DSP) [llength [get_cells -quiet -hierarchical -filter "REF_NAME =~ DSP* && PRIMITIVE_LEVEL == MACRO && NAME =~ $ulp/$kernel/*"]]
     set need(URAM) [llength [filter -quiet $cells {PRIMITIVE_TYPE =~ BLOCKRAM.URAM.*}]]
     set ramb18 [llength [filter -quiet $cells {PRIMITIVE_TYPE =~ BLOCKRAM.BRAM.RAMB18*}]]
     set need(RAMB) [expr {[llength [filter -quiet $cells {PRIMITIVE_TYPE =~ BLOCKRAM.BRAM.RAMB36*}]] + ($ramb18 + 1) / 2}]
