@@ -108,14 +108,16 @@ foreach {kernel pieces} $kernel_pieces {
 }
 
 # density_CU/pblocks.tcl's bank columns, nested in the density kernel's Pblock (their own regions' sites, all types).
-# Bank column 5 moved from X3Y3 (now efield's) to X3Y2, beside column 4. Meow.
+# A bank column is 8 banks of 2 URAM, 16 of a region's 24. Bank column 5 left X3Y3 (now efield's) and is split
+# between X3Y2 and X3Y1, the only density regions beside it with 8 URAM spare: "5:0-3" is banks 0..3 of column 5
+# (all of it in one region was try 4's UTLZ-1, 32 URAM in X3Y2's 24). Meow.
 set dkernel $ulp/density_CU_top_1/inst
 set dparent [dict get $kernel_pb density_CU_top_1]
 set bank_groups {
     X1Y3 {0 1}
     X1Y2 {2 3}
-    X3Y2 {4 5}
-    X3Y1 {6}
+    X3Y2 {4 5:0-3}
+    X3Y1 {6 5:4-7}
     X1Y1 {7}
 }
 set plain_bank_lowest 1000
@@ -133,15 +135,20 @@ foreach {region bank_cols} $bank_groups {
     resize_pblock $pb -add [region_ranges $dparent $region $ALL]
     set_property PARENT $dparent $pb
     set urams 0
+    set want 0
     foreach u $bank_cols {
-        for {set r 0} {$r < 8} {incr r} {
+        set lo 0
+        set hi 7
+        regexp {^(\d+):(\d+)-(\d+)$} $u -> u lo hi
+        incr want [expr {$hi - $lo + 1}]
+        for {set r $lo} {$r <= $hi} {incr r} {
             set uram [get_cells -quiet $dkernel/[bank_instance [expr {8 * $u + $r}]]]
             if {[llength $uram]} { add_cells_to_pblock $pb $uram; incr urams }
         }
     }
     puts "pblocks.tcl: $pb (bank columns $bank_cols): $urams banks"
-    if {$urams != 8 * [llength $bank_cols]} {
-        error "pblocks.tcl: $pb found $urams banks, want [expr {8 * [llength $bank_cols]}]: the HLS names moved"
+    if {$urams != $want} {
+        error "pblocks.tcl: $pb found $urams banks, want $want: the HLS names moved"
     }
 }
 
