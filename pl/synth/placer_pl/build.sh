@@ -94,6 +94,10 @@ if step xsa; then
                --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1)
     [[ $PBLOCKS == 1 ]] && LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$HERE/pblocks.tcl")
     LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.POST=$HERE/post_place.tcl")
+    # Try 5 was not routable at level 6 with density's deposit piled into X0Y2..X2Y2; AltSpreadLogic_high spreads it
+    # over the kernel's Pblock. PLACE_DIRECTIVE= (empty) gives Vivado's default placer. Meow.
+    PLACE_DIRECTIVE=${PLACE_DIRECTIVE-AltSpreadLogic_high}
+    [[ -n $PLACE_DIRECTIVE ]] && LINK_OPTS+=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.ARGS.DIRECTIVE=$PLACE_DIRECTIVE")
     [[ $POST_PHYS_OPT == 1 ]] && LINK_OPTS+=(--vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true
                                              --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore)
     # FROM_STEP=vpl.impl reruns a failed link from its kept synthesis (same SCRATCH, ~3 h saved). Meow.
