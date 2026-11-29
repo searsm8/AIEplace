@@ -24,8 +24,8 @@
 //   units x 8      per producer, a chain of 8 bank-column units (#48 "send cells, not deposits"): unit c
 //                  passes the cell on and makes its at most 4 deposits, into banks 8c..8c+7, through FIFOs
 //                  that stay in that bank column (4 x 64 private FIFOs, none die wide)
-//   drain_banks    every bank takes one update per cycle from the first of its 4 FIFOs that has one and
-//                  does its read-add-write, with forwarding (below)
+//   drain x 8      one process per bank column (drain_bank_column): each of its 8 banks takes one update per
+//                  cycle from the first of its 4 FIFOs that has one and does its read-add-write, with forwarding
 // The region ends when every bank has seen every producer's `last`: that is the overflow barrier.
 //
 // FORWARDING: a bank's read-add-write spans several pipeline stages, so an update one cycle after
@@ -43,7 +43,7 @@
 //   overflow        excess = sum max(0, rho - cap), one 8x8 tile (64 banks) per cycle, exact (#48 B')
 //   deposit fillers fast region over the filler beats, then the slow fillers
 //   drain           rho_DDR <- (float)rho_URAM * rho_unit, one beat per cycle
-// Each phase is the only one touching rho_URAM while it runs; inside the region only drain_banks does.
+// Each phase is the only one touching rho_URAM while it runs; inside the region only the drain_bank_columns do.
 //
 // The device returns the integer excess; the host forms the ratio (sw_flat Placer::overflow_from_excess),
 // as hpwl_CU returns its int64 HPWL. Grid layout to and from DDR: col-major, bin = col * bins + row,
@@ -89,9 +89,9 @@ public:
 #endif
 
 #ifndef BIN_FORWARD_DEPTH
-// >= drain_banks' scheduled read-to-write distance, 4: co-sim of this CU on a stream that re-hits bank
+// >= drain_bank_column's scheduled read-to-write distance, 4: co-sim of this CU on a stream that re-hits bank
 // words across producers, depths 1-3 FAIL, 4-6 PASS (pl/synth/density_CU/cosim/run_depths.sh,
-// 2026-10-29; banked_top measured the same). 6 leaves two spare. Re-run it whenever drain_banks changes. Meow.
+// 2026-10-29; banked_top measured the same). 6 leaves two spare. Re-run it whenever drain_bank_column changes. Meow.
 #define BIN_FORWARD_DEPTH 6
 #endif
 
@@ -501,36 +501,41 @@ unit_cells:
     }
 }
 
-// The 64 banks: each takes one update per cycle from its lanes' units and adds it in, until every lane has said `last`.
-// From banked_top.cpp, where Vivado closed it at 2.928 ns (#48). Meow.
-static void drain_banks(hls::stream<BankUpdate> from[PRODUCERS][BANK_SIDE][BANK_SIDE], rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
-    uint8_t  finished[NUM_BANKS];
-    uint16_t fwd_addr[NUM_BANKS][FORWARD_DEPTH + 1];   // +1: FORWARD_DEPTH = 0 must still compile
-    rho_word fwd_value[NUM_BANKS][FORWARD_DEPTH + 1];
-    bool     fwd_valid[NUM_BANKS][FORWARD_DEPTH + 1];
+// One bank column COL (banks 8 * COL .. 8 * COL + 7): each bank takes one update per cycle from its lanes' units and
+// adds it in, until every lane has said `last`. One process per bank column, not one for all 64 banks (try 7 of the
+// placer_pl link, 2026-11-28): a single pipeline's enable and exit reached every bank column, five clock regions
+// apart, and density's corner did not route. Each column now has its own pipeline, counts and exit, beside its banks;
+// the region still ends only when all 8 have seen every lane's `last`. From banked_top.cpp (#48). Meow.
+template <int COL>
+static void drain_bank_column(hls::stream<BankUpdate> from[PRODUCERS][BANK_SIDE], rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
+    uint8_t  finished[BANK_SIDE];
+    uint16_t fwd_addr[BANK_SIDE][FORWARD_DEPTH + 1];   // +1: FORWARD_DEPTH = 0 must still compile
+    rho_word fwd_value[BANK_SIDE][FORWARD_DEPTH + 1];
+    bool     fwd_valid[BANK_SIDE][FORWARD_DEPTH + 1];
 #pragma HLS ARRAY_PARTITION variable=finished complete
 #pragma HLS ARRAY_PARTITION variable=fwd_addr complete dim=0
 #pragma HLS ARRAY_PARTITION variable=fwd_value complete dim=0
 #pragma HLS ARRAY_PARTITION variable=fwd_valid complete dim=0
-    for (int b = 0; b < NUM_BANKS; b++) {
+    for (int r = 0; r < BANK_SIDE; r++) {
 #pragma HLS UNROLL
-        finished[b] = 0;
-        for (int d = 0; d <= FORWARD_DEPTH; d++) fwd_valid[b][d] = false;
+        finished[r] = 0;
+        for (int d = 0; d <= FORWARD_DEPTH; d++) fwd_valid[r][d] = false;
     }
     bool done = false, all_finished = false;
 drain:
     while (!done) {
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=rho_URAM inter false   // safe ONLY because of the forwarding registers
-        // The exit drives the pipeline's enables (fanout ~14 K), so it must come straight from a register:
-        // the 64-way AND over the counts lands in `all_finished` and the exit reads it a cycle later. With
-        // the AND on the exit itself, every failing path in Vivado started at finished[]. Two idle cycles. Meow.
+        // The exit drives the pipeline's enables, so it must come straight from a register: the AND over the
+        // counts lands in `all_finished` and the exit reads it a cycle later. With the AND on the exit itself,
+        // every failing path in Vivado started at finished[]. Two idle cycles. Meow.
         done = all_finished;
         all_finished = true;
-        for (int b = 0; b < NUM_BANKS; b++) all_finished &= finished[b] == PRODUCERS;
+        for (int r = 0; r < BANK_SIDE; r++) all_finished &= finished[r] == PRODUCERS;
     banks:
-        for (int b = 0; b < NUM_BANKS; b++) {
+        for (int r = 0; r < BANK_SIDE; r++) {
 #pragma HLS UNROLL
+            const int b = BANK_SIDE * COL + r;
             // (1) Fixed priority over this bank's 8 FIFOs as a one-hot `take`; only the taken read is
             //     nonzero, so the update is the OR of all 8: a balanced tree, not the 8-deep mux chain
             //     that `if (pick == p) u = read()` became. read_nb, not empty() + read(): a blocking
@@ -540,46 +545,47 @@ drain:
             BankUpdate u{0, 0, false};
             bool got = false;
             for (int p = 0; p < PRODUCERS; p++) {
-                BankUpdate r;
-                const bool take = !got && from[p][b / BANK_SIDE][b % BANK_SIDE].read_nb(r);
+                BankUpdate r_in;
+                const bool take = !got && from[p][r].read_nb(r_in);
                 got |= take;
-                if (take) { u.addr |= r.addr; u.inc |= r.inc; u.last |= r.last; }
+                if (take) { u.addr |= r_in.addr; u.inc |= r_in.inc; u.last |= r_in.last; }
             }
             const bool add = got && !u.last;
-            if (got && u.last) finished[b]++;
+            if (got && u.last) finished[r]++;
 
             // (2) Read, then forward: a register holding a newer value for this address wins, newest last. Meow.
             rho_word current = rho_URAM[b][u.addr];
             for (int d = FORWARD_DEPTH - 1; d >= 0; d--)
-                if (fwd_valid[b][d] && fwd_addr[b][d] == u.addr) current = fwd_value[b][d];
+                if (fwd_valid[r][d] && fwd_addr[r][d] == u.addr) current = fwd_value[r][d];
             const rho_word updated = current + u.inc;
 
             // (3) Write back the PREVIOUS cycle's sum (forwarding slot 0), so the store's data is a register
             //     and the URAM read -> select -> add path ends in fwd_value. Every real update is followed
             //     by at least one more cycle (its bank's `last`s come after it), so none is left unwritten. Meow.
-            if (fwd_valid[b][0]) rho_URAM[b][fwd_addr[b][0]] = fwd_value[b][0];
+            if (fwd_valid[r][0]) rho_URAM[b][fwd_addr[r][0]] = fwd_value[r][0];
             for (int d = FORWARD_DEPTH; d > 0; d--) {
-                fwd_addr[b][d] = fwd_addr[b][d - 1]; fwd_value[b][d] = fwd_value[b][d - 1]; fwd_valid[b][d] = fwd_valid[b][d - 1];
+                fwd_addr[r][d] = fwd_addr[r][d - 1]; fwd_value[r][d] = fwd_value[r][d - 1]; fwd_valid[r][d] = fwd_valid[r][d - 1];
             }
-            fwd_addr[b][0] = u.addr; fwd_value[b][0] = updated; fwd_valid[b][0] = add;
+            fwd_addr[r][0] = u.addr; fwd_value[r][0] = updated; fwd_valid[r][0] = add;
         }
     }
 }
 
 // The deposit of beats [first_beat, last_beat) and of the wide footprints [first_slow, last_slow) as macro
 // tiles. Explicit calls, one per process, as a DATAFLOW region wants: the producers, then each lane's chain of
-// 8 bank-column units, then the banks. bank_FIFO[lane][unit][bank_row] stays inside one unit's bank column. Meow.
+// 8 bank-column units, then the 8 bank columns. bank_FIFO[unit][lane][bank_row]: grouped by bank column, so each
+// drain_bank_column takes its own column's streams and nothing else. Meow.
 #define BIN_DENSITY_LANE(l)                                                                                   \
     produce(edges_FIFO[l], table_FIFO[l], num_footprints, slot_FIFO[l], grid_bins, inv_bin_w, inv_bin_h,       \
             cell_FIFO[l][0]);                                                                                 \
-    deposit_unit<0>(cell_FIFO[l][0], cell_FIFO[l][1], bank_FIFO[l][0]);                                       \
-    deposit_unit<1>(cell_FIFO[l][1], cell_FIFO[l][2], bank_FIFO[l][1]);                                       \
-    deposit_unit<2>(cell_FIFO[l][2], cell_FIFO[l][3], bank_FIFO[l][2]);                                       \
-    deposit_unit<3>(cell_FIFO[l][3], cell_FIFO[l][4], bank_FIFO[l][3]);                                       \
-    deposit_unit<4>(cell_FIFO[l][4], cell_FIFO[l][5], bank_FIFO[l][4]);                                       \
-    deposit_unit<5>(cell_FIFO[l][5], cell_FIFO[l][6], bank_FIFO[l][5]);                                       \
-    deposit_unit<6>(cell_FIFO[l][6], cell_FIFO[l][7], bank_FIFO[l][6]);                                       \
-    deposit_unit_tail<7>(cell_FIFO[l][7], bank_FIFO[l][7]);
+    deposit_unit<0>(cell_FIFO[l][0], cell_FIFO[l][1], bank_FIFO[0][l]);                                       \
+    deposit_unit<1>(cell_FIFO[l][1], cell_FIFO[l][2], bank_FIFO[1][l]);                                       \
+    deposit_unit<2>(cell_FIFO[l][2], cell_FIFO[l][3], bank_FIFO[2][l]);                                       \
+    deposit_unit<3>(cell_FIFO[l][3], cell_FIFO[l][4], bank_FIFO[3][l]);                                       \
+    deposit_unit<4>(cell_FIFO[l][4], cell_FIFO[l][5], bank_FIFO[4][l]);                                       \
+    deposit_unit<5>(cell_FIFO[l][5], cell_FIFO[l][6], bank_FIFO[5][l]);                                       \
+    deposit_unit<6>(cell_FIFO[l][6], cell_FIFO[l][7], bank_FIFO[6][l]);                                       \
+    deposit_unit_tail<7>(cell_FIFO[l][7], bank_FIFO[7][l]);
 static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
                            const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
                            const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
@@ -590,7 +596,7 @@ static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::Slot
     hls::stream<densrec::Footprint> table_FIFO[PRODUCERS];
     hls::stream<SlotPair> slot_FIFO[PRODUCERS];
     hls::stream<PreparedCell> cell_FIFO[PRODUCERS][BANK_SIDE];
-    hls::stream<BankUpdate> bank_FIFO[PRODUCERS][BANK_SIDE][BANK_SIDE];
+    hls::stream<BankUpdate> bank_FIFO[BANK_SIDE][PRODUCERS][BANK_SIDE];
 #pragma HLS STREAM variable=edges_FIFO depth=2
 #pragma HLS STREAM variable=table_FIFO depth=2
 #pragma HLS STREAM variable=slot_FIFO depth=4
@@ -609,7 +615,14 @@ static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::Slot
     BIN_DENSITY_LANE(6)
     BIN_DENSITY_LANE(7)
 #endif
-    drain_banks(bank_FIFO, rho_URAM);
+    drain_bank_column<0>(bank_FIFO[0], rho_URAM);
+    drain_bank_column<1>(bank_FIFO[1], rho_URAM);
+    drain_bank_column<2>(bank_FIFO[2], rho_URAM);
+    drain_bank_column<3>(bank_FIFO[3], rho_URAM);
+    drain_bank_column<4>(bank_FIFO[4], rho_URAM);
+    drain_bank_column<5>(bank_FIFO[5], rho_URAM);
+    drain_bank_column<6>(bank_FIFO[6], rho_URAM);
+    drain_bank_column<7>(bank_FIFO[7], rho_URAM);
 }
 #undef BIN_DENSITY_LANE
 
@@ -749,7 +762,7 @@ static void bin_density_CU(
         pinrec::SlotBeat*              rho_DDR,          // [bins*bins/16] out: bin density, in bin areas
         uint64_t&                      overflow_excess) { // out: fixed base + cells excess, before the fillers
     // ram_t2p: URAM is natively true dual port, so load_base and drain take two words per bank per cycle
-    // (a whole beat); drain_banks uses one port to read and the other to write. Meow.
+    // (a whole beat); drain_bank_column uses one port to read and the other to write. Meow.
     ONCHIP_ARRAY rho_word rho_URAM[NUM_BANKS][BANK_WORDS];
 #pragma HLS ARRAY_PARTITION variable=rho_URAM complete dim=1
 #pragma HLS BIND_STORAGE variable=rho_URAM type=ram_t2p impl=uram latency=3   // registered read: forwarding covers it
