@@ -59,7 +59,7 @@ extern "C" void density_CU_top(
 #pragma HLS INTERFACE m_axi port=force         bundle=gmem3 offset=slave
 
     // The banks both modes share. ram_t2p: two words per bank per cycle for the loads and the drain, read and
-    // write for drain_banks, two reads for gather_columns. Static: one set of URAMs for both branches. Meow.
+    // write for drain_bank_column, two reads for gather_column. Static: one set of URAMs for both branches. Meow.
     static rho_word rho_URAM[NUM_BANKS][BANK_WORDS];
 #pragma HLS ARRAY_PARTITION variable=rho_URAM complete dim=1
 #pragma HLS BIND_STORAGE variable=rho_URAM type=ram_t2p impl=uram latency=3

@@ -26,9 +26,11 @@
 // all 64 banks per lane through 64:1 selects. The region, one quad (a cell per lane) per cycle:
 //   slow_feeder     the slow slots' forces (slow_forces, before the region) to per-lane streams, ascending
 //   gather_prepare  COMBINE's walk; per lane its window, ow, oh, lambda * weight, or a slow / zero value
-//   gather_columns  the field banks: per bank column and lane the column sums; 1 cycle a quad, 2 on a conflict
+//   gather_column   x 8, one per bank column: its 8 field banks, per lane the column sum; 1 cycle a quad, 2 on a conflict
 //   gather_finish   per lane F = sum ow * s in column order, times lambda * weight; one beat per 4 quads
-// HANDOFF_48_bin_density_routed_20261112.md "Step 4". Meow.
+// HANDOFF_48_bin_density_routed_20261112.md "Step 4". The 8 column processes (#45, 2026-11-30) replace one pipeline
+// over all 64 banks, whose stall and exit had to reach every bank column at once (placer_pl try 8: the gather led
+// the worst congestion window); each now runs on its own control beside its banks, as the deposit's drain. Meow.
 
 #include "format/field_tiles.hpp"
 #include "modules/bin_density_CU.hpp"
@@ -205,9 +207,9 @@ struct GatherLane   { float oh[WINDOW]; uint16_t col_lo, row_lo; uint8_t col_mas
 struct GatherQuad   { GatherLane lane[GATHER_LANES]; bool conflict, end; };
 struct GatherFinish { float ow[WINDOW]; float weight_lambda, value; uint16_t col_lo; bool fast; };
 struct GatherFinishQuad { GatherFinish lane[GATHER_LANES]; };
-// One pass of gather_columns: per lane its 8 bank columns' sums; `served` the lanes this pass read (all 4, or
-// one half of a conflicting quad); `quad_done` the quad's last pass. Meow.
-struct ColumnSums   { float s[GATHER_LANES][BANK_SIDE]; uint8_t served; bool quad_done, end; };
+// One pass of one bank column: per lane its column sum; `served` the lanes this pass read (all 4, or one half of a
+// conflicting quad); `quad_done` the quad's last pass. Every column carries the same flags. Meow.
+struct ColumnSum    { float s[GATHER_LANES]; uint8_t served; bool quad_done, end; };
 
 // Does lane cell `c` read bank (bank_col, bank_row)? The deposit unit's test, for a read. Meow.
 static bool reads_bank(const GatherLane& c, int bank_col, int bank_row) {
@@ -242,7 +244,7 @@ static void gather_prepare(const pinrec::SlotBeat* pos_x_DDR, const pinrec::Slot
                            int filler_beat_offset, int num_filler_beats, const densrec::Footprint* footprints_DDR,
                            int num_footprints, int grid_bins, float bin_w, float bin_h, float inv_bin_w, float inv_bin_h,
                            float lambda, hls::stream<SlowForce> slow_lane[GATHER_LANES],
-                           hls::stream<GatherQuad>& quads_out, hls::stream<GatherFinishQuad>& finish_out) {
+                           hls::stream<GatherQuad> quads_out[BANK_SIDE], hls::stream<GatherFinishQuad>& finish_out) {
     // Per lane its own bin edges (as the deposit's producers) and footprint table, weight replaced by lambda * weight:
     // the same product the golden forms per cell, formed once per entry. Meow.
     EdgePair col_edges_BRAM[GATHER_LANES][EDGE_BANKS][EDGE_DEPTH], row_edges_BRAM[GATHER_LANES][EDGE_BANKS][EDGE_DEPTH];
@@ -331,7 +333,7 @@ gather_segments:
                     conflict |= readers > FIELD_PORTS;
                 }
             quad.conflict = conflict;
-            quads_out.write(quad);
+            for (int u = 0; u < BANK_SIDE; u++) quads_out[u].write(quad);
             finish_out.write(finish);
         }
     }
@@ -341,76 +343,74 @@ gather_segments:
         done.lane[l].col_lo = 0; done.lane[l].row_lo = 0; done.lane[l].col_mask = 0; done.lane[l].row_mask = 0;
         for (int j = 0; j < WINDOW; j++) done.lane[l].oh[j] = 0.0f;
     }
-    quads_out.write(done);
+    for (int u = 0; u < BANK_SIDE; u++) quads_out[u].write(done);
     // Every slow slot was walked, so each lane's next candidate is its sentinel, already read: the feeder is done. Meow.
 }
 
-// The field banks. A quad takes one pass, or two on a conflict (lanes 0-1, then 2-3: two lanes never need more
-// than a bank's two ports). Per bank, port 0 serves the first served lane that reads it and port 1 the second.
-// Per lane and bank column: s = 0; s += oh[dr] * E over the window rows that count, rows in order -- the golden's
-// inner chain, formed beside the bank column's own 8 banks. Meow.
-static void gather_columns(hls::stream<GatherQuad>& quads_in, const rho_word field_URAM[NUM_BANKS][BANK_WORDS],
-                           hls::stream<ColumnSums>& sums_out) {
+// One bank column COL of the field banks, its own process. A quad takes one pass, or two on a conflict (lanes 0-1,
+// then 2-3: two lanes never need more than a bank's two ports); every column reads the same quads, so all 8 split
+// the same quads the same way with no signal between them. Per bank, port 0 serves the first served lane that reads
+// it and port 1 the second. Per lane: s = 0; s += oh[dr] * E over the window rows that count, rows in order -- the
+// golden's inner chain, formed beside the column's own 8 banks. Meow.
+template <int COL>
+static void gather_column(hls::stream<GatherQuad>& quads_in, const rho_word field_URAM[NUM_BANKS][BANK_WORDS],
+                          hls::stream<ColumnSum>& sum_out) {
     GatherQuad quad;
     bool second_half = false;
-gather_passes:
+gather_column_passes:
     for (;;) {
 #pragma HLS LOOP_TRIPCOUNT max=2*GATHER_STEPS*SLOT_BEATS_MAX
 #pragma HLS PIPELINE II=1
+        // (1) Per bank of this column: the two ports' lanes and addresses; both read every pass.
+        // (2) Per lane: its value from whichever port served it, then the column chain. Meow.
         if (!second_half) quad = quads_in.read();
         if (quad.end) break;
         const uint8_t served = !quad.conflict ? 0xF : (second_half ? 0xC : 0x3);
-        ColumnSums out;
+        ColumnSum out;
         out.served = served; out.end = false;
         out.quad_done = !quad.conflict || second_half;
         second_half = quad.conflict && !second_half;
 
-    gather_bank_cols:
-        for (int bank_col = 0; bank_col < BANK_SIDE; bank_col++) {
-            // (1) Per bank of this column: the two ports' lanes and addresses; both read every pass.
-            // (2) Per lane: its value from whichever port served it, then the column chain. Meow.
-            float value[GATHER_LANES][BANK_SIDE];
+        float value[GATHER_LANES][BANK_SIDE];
 #pragma HLS ARRAY_PARTITION variable=value complete dim=0
-            for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
-                int first = -1;
-                uint16_t address[FIELD_PORTS] = {0, 0};
-                for (int l = 0; l < GATHER_LANES; l++) {
-                    const GatherLane& c = quad.lane[l];
-                    if (((served >> l) & 1) && reads_bank(c, bank_col, bank_row)) {
-                        const int col = c.col_lo + ((bank_col - c.col_lo) & (BANK_SIDE - 1));
-                        const int row = c.row_lo + ((bank_row - c.row_lo) & (BANK_SIDE - 1));
-                        address[first < 0 ? 0 : 1] = (uint16_t)address_of(col, row);
-                        if (first < 0) first = l;
-                    }
-                }
-                const int bank = BANK_SIDE * bank_col + bank_row;
-                const float port0 = word_to_float(field_URAM[bank][address[0]]);
-                const float port1 = word_to_float(field_URAM[bank][address[1]]);
-                for (int l = 0; l < GATHER_LANES; l++) value[l][bank_row] = l == first ? port0 : port1;
-            }
+        for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
+            int first = -1;
+            uint16_t address[FIELD_PORTS] = {0, 0};
             for (int l = 0; l < GATHER_LANES; l++) {
                 const GatherLane& c = quad.lane[l];
-                float column = 0.0f;
-                for (int dr = 0; dr < WINDOW; dr++) {
-                    const int bank_row = (c.row_lo + dr) & (BANK_SIDE - 1);
-                    if (reads_bank(c, bank_col, bank_row)) column += c.oh[dr] * value[l][bank_row];
+                if (((served >> l) & 1) && reads_bank(c, COL, bank_row)) {
+                    const int col = c.col_lo + ((COL - c.col_lo) & (BANK_SIDE - 1));
+                    const int row = c.row_lo + ((bank_row - c.row_lo) & (BANK_SIDE - 1));
+                    address[first < 0 ? 0 : 1] = (uint16_t)address_of(col, row);
+                    if (first < 0) first = l;
                 }
-                out.s[l][bank_col] = column;
             }
+            const int bank = BANK_SIDE * COL + bank_row;
+            const float port0 = word_to_float(field_URAM[bank][address[0]]);
+            const float port1 = word_to_float(field_URAM[bank][address[1]]);
+            for (int l = 0; l < GATHER_LANES; l++) value[l][bank_row] = l == first ? port0 : port1;
         }
-        sums_out.write(out);
+        for (int l = 0; l < GATHER_LANES; l++) {
+            const GatherLane& c = quad.lane[l];
+            float column = 0.0f;
+            for (int dr = 0; dr < WINDOW; dr++) {
+                const int bank_row = (c.row_lo + dr) & (BANK_SIDE - 1);
+                if (reads_bank(c, COL, bank_row)) column += c.oh[dr] * value[l][bank_row];
+            }
+            out.s[l] = column;
+        }
+        sum_out.write(out);
     }
-    ColumnSums done;
+    ColumnSum done;
     done.end = true; done.served = 0; done.quad_done = false;
-    for (int l = 0; l < GATHER_LANES; l++)
-        for (int u = 0; u < BANK_SIDE; u++) done.s[l][u] = 0.0f;
-    sums_out.write(done);
+    for (int l = 0; l < GATHER_LANES; l++) done.s[l] = 0.0f;
+    sum_out.write(done);
 }
 
 // Per lane: F = 0; F += ow[dc] * s[col_lo + dc] over the window columns that count, in column order; the force is
 // (lambda * weight) * F for a fast cell, its slow force or 0 otherwise. A quad's 4 forces land in lanes step, 4 +
 // step, 8 + step, 12 + step of the beat, which leaves after its 4th quad. Meow.
-static void gather_finish(hls::stream<ColumnSums>& sums_in, hls::stream<GatherFinishQuad>& finish_in,
+static void gather_finish(hls::stream<ColumnSum> sums_in[BANK_SIDE], hls::stream<GatherFinishQuad>& finish_in,
                           hls::stream<pinrec::SlotBeat>& force_out) {
     GatherFinishQuad finish;
     bool have_quad = false;
@@ -420,18 +420,20 @@ gather_finish_passes:
     for (;;) {
 #pragma HLS LOOP_TRIPCOUNT max=2*GATHER_STEPS*SLOT_BEATS_MAX
 #pragma HLS PIPELINE II=1
-        const ColumnSums sums = sums_in.read();
-        if (sums.end) break;
+        ColumnSum sums[BANK_SIDE];
+#pragma HLS ARRAY_PARTITION variable=sums complete
+        for (int u = 0; u < BANK_SIDE; u++) sums[u] = sums_in[u].read();
+        if (sums[0].end) break;
         if (!have_quad) finish = finish_in.read();
-        have_quad = !sums.quad_done;
+        have_quad = !sums[0].quad_done;
         for (int l = 0; l < GATHER_LANES; l++) {
             const GatherFinish& f = finish.lane[l];
             float total = 0.0f;
             for (int dc = 0; dc < WINDOW; dc++)
-                if (f.fast && f.ow[dc] > 0.0f) total += f.ow[dc] * sums.s[l][(f.col_lo + dc) & (BANK_SIDE - 1)];
-            if ((sums.served >> l) & 1) out.v[GATHER_STEPS * l + step] = f.fast ? f.weight_lambda * total : f.value;
+                if (f.fast && f.ow[dc] > 0.0f) total += f.ow[dc] * sums[(f.col_lo + dc) & (BANK_SIDE - 1)].s[l];
+            if ((sums[0].served >> l) & 1) out.v[GATHER_STEPS * l + step] = f.fast ? f.weight_lambda * total : f.value;
         }
-        if (sums.quad_done) {
+        if (sums[0].quad_done) {
             if (step == GATHER_STEPS - 1) force_out.write(out);
             step = (step + 1) & (GATHER_STEPS - 1);
         }
@@ -449,13 +451,13 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
                           const rho_word field_URAM[NUM_BANKS][BANK_WORDS], hls::stream<pinrec::SlotBeat>& force_out) {
 #pragma HLS DATAFLOW
     hls::stream<SlowForce> slow_lane_FIFO[GATHER_LANES];
-    hls::stream<GatherQuad> quad_FIFO;
+    hls::stream<GatherQuad> quad_FIFO[BANK_SIDE];
     hls::stream<GatherFinishQuad> finish_FIFO;
-    hls::stream<ColumnSums> sums_FIFO;
+    hls::stream<ColumnSum> sum_FIFO[BANK_SIDE];
 #pragma HLS STREAM variable=slow_lane_FIFO depth=4
 #pragma HLS STREAM variable=quad_FIFO depth=2
 #pragma HLS STREAM variable=finish_FIFO depth=GATHER_FINISH_DEPTH
-#pragma HLS STREAM variable=sums_FIFO depth=2
+#pragma HLS STREAM variable=sum_FIFO depth=2
     slow_feeder(slow0_URAM, num_slow0, slow_lane_FIFO[0]);
     slow_feeder(slow1_URAM, num_slow1, slow_lane_FIFO[1]);
     slow_feeder(slow2_URAM, num_slow2, slow_lane_FIFO[2]);
@@ -463,8 +465,15 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
     gather_prepare(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
                    footprints_DDR, num_footprints, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda, slow_lane_FIFO,
                    quad_FIFO, finish_FIFO);
-    gather_columns(quad_FIFO, field_URAM, sums_FIFO);
-    gather_finish(sums_FIFO, finish_FIFO, force_out);
+    gather_column<0>(quad_FIFO[0], field_URAM, sum_FIFO[0]);
+    gather_column<1>(quad_FIFO[1], field_URAM, sum_FIFO[1]);
+    gather_column<2>(quad_FIFO[2], field_URAM, sum_FIFO[2]);
+    gather_column<3>(quad_FIFO[3], field_URAM, sum_FIFO[3]);
+    gather_column<4>(quad_FIFO[4], field_URAM, sum_FIFO[4]);
+    gather_column<5>(quad_FIFO[5], field_URAM, sum_FIFO[5]);
+    gather_column<6>(quad_FIFO[6], field_URAM, sum_FIFO[6]);
+    gather_column<7>(quad_FIFO[7], field_URAM, sum_FIFO[7]);
+    gather_finish(sum_FIFO, finish_FIFO, force_out);
 }
 
 // One axis: load the field, the slow forces, then the walk. The URAM is the caller's, so the combined kernel can
@@ -639,7 +648,7 @@ static void density_force_CU(
         int                            filler_beat_offset,
         int                            num_filler_beats,
         hls::stream<pinrec::SlotBeat>& force_out) {        // one beat per owned / filler beat, COMBINE's order
-    // ram_t2p: gather_columns reads two words per bank per pass; load_field writes two per bank per cycle. Meow.
+    // ram_t2p: each gather_column reads two words per bank per pass; load_field writes two per bank per cycle. Meow.
     ONCHIP_ARRAY rho_word field_URAM[NUM_BANKS][BANK_WORDS];
 #pragma HLS ARRAY_PARTITION variable=field_URAM complete dim=1
 #pragma HLS BIND_STORAGE variable=field_URAM type=ram_t2p impl=uram latency=3
