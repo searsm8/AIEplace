@@ -191,6 +191,11 @@ static void pump_loop(hls::stream<pinrec::RecordBeat>& records, int num_beats, c
 
     AnswerState answer[AIE_PLIOS];
     int rb_write[AIE_PLIOS] = {0, 0, 0, 0}, rb_read[AIE_PLIOS] = {0, 0, 0, 0}, in_flight[AIE_PLIOS] = {0, 0, 0, 0};
+    // registers, not memories: each is read and written every cycle (HLS 200-880 on rb_read / the answer state). Meow.
+#pragma HLS ARRAY_PARTITION variable=answer complete dim=0
+#pragma HLS ARRAY_PARTITION variable=rb_write complete dim=0
+#pragma HLS ARRAY_PARTITION variable=rb_read complete dim=0
+#pragma HLS ARRAY_PARTITION variable=in_flight complete dim=0
     int64_t hpwl_sum = 0;
 
     // issue state

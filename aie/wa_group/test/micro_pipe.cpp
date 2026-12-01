@@ -48,6 +48,7 @@ void probe_e(const v8float* __restrict x, v8float* __restrict out, int n, v8floa
 
 // A kernel that calls every probe, so aiecompiler builds them (micro_graph.cpp). Meow.
 void micro_kernel2(int n);
+void micro_kernel3(int n);
 alignas(32) static v8float buf_x[16], buf_a[16], buf_b[16], buf_o[16], terms[8];
 void micro_kernel(input_stream<int32>* __restrict in, output_stream<int32>* __restrict out) {
     const int n = readincr(in);
@@ -58,6 +59,7 @@ void micro_kernel(input_stream<int32>* __restrict in, output_stream<int32>* __re
     probe_d((const float*)buf_x, (const float*)buf_a, (float*)buf_o, n);
     probe_e(buf_x, buf_o, n, k);
     micro_kernel2(n);
+    micro_kernel3(n);
     writeincr(out, (int32)ext_elem(buf_o[0], 0));
 }
 
@@ -80,4 +82,20 @@ void micro_kernel2(int n) {
     const v8float k = aie::broadcast<float, 8>(1.5f);
     probe_f(buf_x, buf_a, buf_b, buf_o, n, k, k, k, k, k, k, k);
     probe_g(buf_x, buf_o, n, k);
+}
+
+// H: probe_e's chain with the running value always in the z / accumulator slot and the constant as the
+// x (buffer) operand, so no result has to move into ya / yd. I: H unrolled by 4.
+void probe_h(const v8float* __restrict x, v8float* __restrict out, int n, v8float k) {
+    for (int v = 0; v < n; v++) chess_loop_range(4, 16) chess_prepare_for_pipelining
+        out[v] = fpmul(k, fpadd(fpmul(k, fpadd(fpmul(k, x[v]), k)), k));
+}
+void probe_i(const v8float* __restrict x, v8float* __restrict out, int n, v8float k) {
+    for (int v = 0; v < n; v++) chess_loop_range(16, 16) chess_unroll_loop(4)
+        out[v] = fpmul(k, fpadd(fpmul(k, fpadd(fpmul(k, x[v]), k)), k));
+}
+void micro_kernel3(int n) {
+    const v8float k = aie::broadcast<float, 8>(1.5f);
+    probe_h(buf_x, buf_o, n, k);
+    probe_i(buf_x, buf_o, n, k);
 }
