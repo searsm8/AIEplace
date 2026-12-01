@@ -54,6 +54,7 @@ public:
         changed_.notify_all();
         return v;
     }
+    void set_capacity(size_t capacity) { std::lock_guard<std::mutex> lock(mutex_); capacity_ = capacity; }   // tier 1: a pragma depth the module counts against. Meow.
     bool empty() const { std::lock_guard<std::mutex> lock(mutex_); return fifo_.empty(); }
     bool full()  const { std::lock_guard<std::mutex> lock(mutex_); return fifo_.size() >= capacity_; }
     int  size()  const { std::lock_guard<std::mutex> lock(mutex_); return (int)fifo_.size(); }

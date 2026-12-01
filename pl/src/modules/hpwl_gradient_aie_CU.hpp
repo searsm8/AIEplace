@@ -232,7 +232,14 @@ static void pump_loop(hls::stream<GatheredBeat>& gathered, int num_beats, int of
     // read (HLS 200-880 on scatter_pos at 400 MHz). Meow.
     hls::stream<RingEntry> ring;
 #pragma HLS STREAM variable=ring depth=RING_BEATS
+#ifdef PL_TIER1_THREADS
+    ring.set_capacity(RING_BEATS);   // ring_count assumes the pragma depth
+#endif
     RingEntry head;
+    // Entries in the ring, counted here: ring.full() at issue and ring.read() at the scatter are two ends of one
+    // FIFO in one loop, and HLS could not schedule both every cycle (HLS 200-880). The margin covers the FIFO's
+    // own write-to-read latency. Meow.
+    int ring_count = 0;
     bool have_head = false;
 
     // completed rows travel READ_LAG iterations before their ready bit is set (READ_LAG note above)
@@ -376,7 +383,7 @@ pump:
         bool issued = false;
         if (have_pending) {
             const bool large = pending.large, pad = pending.pad;
-            const bool ring_room = !ring.full();
+            const bool ring_room = ring_count < RING_BEATS - 4;
             if (pad) {
                 if (ring_room) {
                     ring.write(RingEntry{pending.record, 0, false});
@@ -426,7 +433,9 @@ pump:
         }
         if (issued) { issue_pos++; have_pending = false; }
         if (consumed) { scatter_pos++; have_head = false; }
-        if (!have_head && !ring.empty()) { head = ring.read(); have_head = true; }
+        const bool refill = !have_head && !ring.empty();
+        if (refill) { head = ring.read(); have_head = true; }
+        ring_count += (issued ? 1 : 0) - (refill ? 1 : 0);
         if (!have_pending && issue_pos < num_beats && !gathered.empty()) { pending = gathered.read(); have_pending = true; }
 
         for (int p = 0; p < AIE_PLIOS; p++)
