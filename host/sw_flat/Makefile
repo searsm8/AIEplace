@@ -23,6 +23,9 @@
 #   make check-record-stream  sw_flat's record-stream gradient and HPWL (placer/record_stream.cpp) vs
 #                         hpwl_gradient_CU on the same positions, bit for bit, 6 designs
 #                         (test/record_stream_check.sh).
+#   make check-aie-gradient  hpwl_gradient_aie_CU (the AIE WA gradient: PL pump + tile model) vs sw_flat: gradient
+#                         and HPWL at iteration 30, then 30-iteration trajectories, CU-substituted as the control
+#                         (test/aie_gradient_check.sh). 3 designs.
 #   make check-iteration-update  iteration_update_CU's two calls vs Placer::iteration_update, bit for bit, 3 iterations
 #                         on 5 designs, two chunked (test/iteration_update_check.sh).
 #   make hpwl-gradient-xrt  hpwl_gradient_CU through XRT (pl/'s `make xclbin`) vs the same CU in g++, bit for
@@ -56,7 +59,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-iteration-update check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model check-record-stream hpwl-gradient-xrt clean
+.PHONY: check-aie-gradient check-iteration-update check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model check-record-stream hpwl-gradient-xrt clean
 check-database: $(BUILD)/flat_database_check
 	bash test/flat_database_check.sh
 
@@ -99,6 +102,15 @@ check-record-stream: $(BUILD)/record_stream_check
 
 $(BUILD)/record_stream_check: $(BUILD)/flat_database.o $(BUILD)/record_stream_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+check-aie-gradient: $(BUILD)/aie_gradient_check
+	bash test/aie_gradient_check.sh
+
+# The AIE pump runs threaded against the tile model (pl/test/wa_aie_model.hpp), which must round like the tile. Meow.
+$(BUILD)/aie_gradient_check.o: CPPFLAGS += -Ipacker -I$(REPO)/aie/wa_group/src
+$(BUILD)/aie_gradient_check.o: CXXFLAGS += -pthread -ffp-contract=off
+$(BUILD)/aie_gradient_check: $(BUILD)/flat_database.o $(BUILD)/aie_gradient_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) -pthread $^ -o $@ $(LDLIBS)
 
 check-iteration-update: $(BUILD)/iteration_update_check
 	bash test/iteration_update_check.sh

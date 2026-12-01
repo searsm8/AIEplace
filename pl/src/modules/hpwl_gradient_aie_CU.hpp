@@ -30,10 +30,12 @@
 namespace plalgo {
 
 #ifndef PL_AIE_TILES_PER_PLIO
-#define PL_AIE_TILES_PER_PLIO 6   // must match the graph (aie/wa_group/src/wa_group_graph.h)
+#define PL_AIE_TILES_PER_PLIO 6   // must match the graph (aie/wa_group/src/graph_hw.cpp WA_TILES_PER_PLIO; the route passes 28)
 #endif
 constexpr int AIE_PLIOS          = 4;                       // 16 floats a cycle = 4 x 128-bit PLIO
-constexpr int AIE_TILES_PER_PLIO = PL_AIE_TILES_PER_PLIO;  // packet ids 0..K-1 behind each pktsplit / pktmerge
+// Behind each pktsplit the tiles take packet ids 0..K-1, in an order the compiler picks (split.out[0] got id 4,
+// 2026-12-01): any order works, the pump only needs every id to reach one tile. Answers are matched by tag. Meow.
+constexpr int AIE_TILES_PER_PLIO = PL_AIE_TILES_PER_PLIO;
 constexpr int RB_ROW_BITS        = 8;
 constexpr int RB_ROWS            = 1 << RB_ROW_BITS;        // reorder-buffer rows (record beats) per PLIO
 constexpr int RING_BITS          = 10;

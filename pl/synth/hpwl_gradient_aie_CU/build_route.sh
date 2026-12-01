@@ -21,9 +21,10 @@ VPP="v++ -t hw --platform $PLATFORM --temp_dir $dir/_x --log_dir $dir/logs --rep
 mhz=$((freq / 1000000))
 
 if [ ! -f aie.done ]; then
-    (cd aie/wa_group && aiecompiler --target=hw --platform=$PLATFORM --include=src --include=$dir/pl/src \
+    (cd aie/wa_group && aiecompiler --target=hw --platform=$PLATFORM --include=$dir/aie/wa_group --include=src --include=$dir/pl/src \
         --include=$XILINX_VITIS/aietools/include --stacksize=4096 --pl-freq=$mhz --Xpreproc=-DWA_TILES_PER_PLIO=$tiles \
-        --workdir=$dir/Work src/graph_hw.cpp --output-archive $dir/libadf.a) > aie.log 2>&1
+        --workdir=./Work src/graph_hw.cpp --output-archive $dir/libadf.a) > aie.log 2>&1   # Work under aie/wa_group: the per-tile
+                                                                                     # sources include src/ relative to it
     echo $? > aie.done
 fi
 if [ ! -f xo.done ]; then

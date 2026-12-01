@@ -22,13 +22,16 @@
 namespace hls {
 
 constexpr int DEADLOCK_SECONDS = 60;
+// Capacity of every stream built after it is set. A sequential g++ module (hpwl_gradient_CU, whose stages
+// run one after another) needs it unbounded; the AIE pump runs threaded and is tested at 64. Meow.
+inline size_t default_stream_capacity = 64;
 
 template <class T>
 class stream {
     std::deque<T> fifo_;
     mutable std::mutex mutex_;
     std::condition_variable changed_;
-    size_t capacity_ = 64;   // HLS depths are 2..16 here; only full() and backpressure depend on it
+    size_t capacity_ = default_stream_capacity;   // only full() and backpressure depend on it
 
     template <class Ready> void wait(std::unique_lock<std::mutex>& lock, Ready ready, const char* what) {
         if (!changed_.wait_for(lock, std::chrono::seconds(DEADLOCK_SECONDS), ready)) {
