@@ -125,6 +125,47 @@ read_records:
     }
 }
 
+// A record beat with its 16 pin positions gathered and where it sits in the stream: everything the pump loop
+// needs, so the URAM gather and the group lookup stay out of its loop (a send FIFO's full test and write sat
+// several stages apart around the gather: HLS 200-880, II=3). Meow.
+struct GatheredBeat {
+    pinrec::RecordBeat record;
+    float   pos[pinrec::LANES];   // EMPTY lanes 0
+    uint8_t live;                 // non-EMPTY lanes (a large-net beat's count, packer rule L3)
+    uint8_t degree_or_span;       // small: degree 2..16; large: span 2..8
+    uint8_t block_beats;          // small: beats from here to the group end, at most MAX_BLOCK_BEATS
+    bool    large, pad;
+};
+
+static void gather_beats(hls::stream<pinrec::RecordBeat>& records, int num_beats, const int group_end_REG[pinrec::NUM_GROUP_ENDS],
+                         const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK], const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
+                         int offset_bits, hls::stream<GatheredBeat>& gathered) {
+    // Record beat -> its pin positions (hpwl_CU's bank-major gather) and its place in the stream, one a cycle. Meow.
+gather_beats:
+    for (int b = 0; b < num_beats; b++) {
+#pragma HLS PIPELINE II=1
+        GatheredBeat out;
+        out.record = records.read();
+        const int group = resolve_group(b, group_end_REG);   // record_gather.hpp
+        out.large = group >= pinrec::NET_DEGREES_PROCESSED;
+        out.pad = out.large && out.record.r[0] == pinrec::EMPTY_RECORD;
+        out.degree_or_span = (uint8_t)(out.large ? group - pinrec::NET_DEGREES_PROCESSED + 2 : group + pinrec::MIN_NET_DEGREE);
+        const int to_end = group_end_REG[group] - b;
+        out.block_beats = (uint8_t)(to_end < wagroup::MAX_BLOCK_BEATS ? to_end : wagroup::MAX_BLOCK_BEATS);
+        const DecodedLanes d = decode_lanes(out.record, offset_bits);
+        float pin_pos[pinrec::LANES];
+#pragma HLS ARRAY_PARTITION variable=pin_pos complete dim=0
+        gather_pin_positions(d, pos_URAM, offset_BRAM, pin_pos);   // record_gather.hpp
+        int live = 0;
+        for (int i = 0; i < pinrec::LANES; i++) {
+            out.pos[i] = d.empty[i] ? 0.0f : pin_pos[i];
+            live += d.empty[i] ? 0 : 1;
+        }
+        out.live = (uint8_t)live;
+        gathered.write(out);
+    }
+}
+
 // Entry -> PLIO beats, one per cycle: [head] 4 x 4 positions [counts]. TLAST on a small block's last
 // data beat or a large net's counts beat. Meow.
 static void plio_serializer(hls::stream<SendEntry>& entries, hls::stream<PlioBeat>& to_aie) {
@@ -174,9 +215,8 @@ struct AnswerState {
     int row_base = 0, rows = 0, row = 0, column = 0, hpwl_beats = 0;
 };
 
-static void pump_loop(hls::stream<pinrec::RecordBeat>& records, int num_beats, const int group_end_REG[pinrec::NUM_GROUP_ENDS],
-                      const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK], const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
-                      int offset_bits, hls::stream<SendEntry> send[AIE_PLIOS], hls::stream<PlioBeat> from_aie[AIE_PLIOS],
+static void pump_loop(hls::stream<GatheredBeat>& gathered, int num_beats, int offset_bits,
+                      hls::stream<SendEntry> send[AIE_PLIOS], hls::stream<PlioBeat> from_aie[AIE_PLIOS],
                       float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot, PumpCursor& cursor,
                       int64_t& chunk_hpwl_fixed) {
     // reorder buffers: one row = one record beat's 16 gradients, written a PLIO beat (4 floats) at a time
@@ -203,6 +243,10 @@ static void pump_loop(hls::stream<pinrec::RecordBeat>& records, int num_beats, c
     for (int p = 0; p < AIE_PLIOS; p++)
         for (int s = 0; s < READ_LAG; s++) lag_valid[p][s] = false;
 
+    // head_ready[p]: the row PLIO p's scatter reads next is complete. Kept as a register so the scatter's advance
+    // tests 4 bits, not a 256-entry lookup (HLS 200-880 on scatter_pos at 400 MHz). Meow.
+    bool head_ready[AIE_PLIOS] = {false, false, false, false};
+#pragma HLS ARRAY_PARTITION variable=head_ready complete dim=0
     AnswerState answer[AIE_PLIOS];
     int rb_write[AIE_PLIOS] = {0, 0, 0, 0}, rb_read[AIE_PLIOS] = {0, 0, 0, 0}, in_flight[AIE_PLIOS] = {0, 0, 0, 0};
     // registers, not memories: each is read and written every cycle (HLS 200-880 on rb_read / the answer state). Meow.
@@ -213,7 +257,7 @@ static void pump_loop(hls::stream<pinrec::RecordBeat>& records, int num_beats, c
     int64_t hpwl_sum = 0;
 
     // issue state
-    pinrec::RecordBeat pending;
+    GatheredBeat pending;
     bool have_pending = false;
     int issue_pos = 0, scatter_pos = 0;
     int packet_left = 0, packet_plio = 0;   // beats left in the open small block / large net (counted by real beats)
@@ -236,7 +280,10 @@ pump:
         // ================= receive: each PLIO's next answer beat =================
         for (int p = 0; p < AIE_PLIOS; p++) {
             // the lag line moves one step a cycle; a row leaving it becomes readable
-            if (lag_valid[p][READ_LAG - 1]) rb_ready[p][lag_row[p][READ_LAG - 1]] = true;
+            if (lag_valid[p][READ_LAG - 1]) {
+                rb_ready[p][lag_row[p][READ_LAG - 1]] = true;
+                if (lag_row[p][READ_LAG - 1] == rb_read[p]) head_ready[p] = true;
+            }
             for (int s = READ_LAG - 1; s > 0; s--) { lag_row[p][s] = lag_row[p][s - 1]; lag_valid[p][s] = lag_valid[p][s - 1]; }
             lag_valid[p][0] = false;
 
@@ -281,13 +328,14 @@ pump:
             const int p = entry.plio;
             if (!entry.sent) {
                 consumed = true;
-            } else if (rb_ready[p][rb_read[p]]) {
+            } else if (head_ready[p]) {
                 float g[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=g complete dim=0
                 for (int c = 0; c < wagroup::BEAT; c++)
                     for (int w = 0; w < wagroup::BEAT; w++) g[c * wagroup::BEAT + w] = rb[p][c][rb_read[p]][w];
                 rb_ready[p][rb_read[p]] = false;
                 rb_read[p] = (rb_read[p] + 1) & (RB_ROWS - 1);
+                head_ready[p] = rb_ready[p][rb_read[p]];   // a register's next value: off the advance's path
                 freed_plio = p;
                 consumed = true;
 
@@ -325,22 +373,17 @@ pump:
         int taken_plio = -1;
         bool issued = false;
         if (have_pending) {
-            const int group = resolve_group(issue_pos, group_end_REG);
-            const bool large = group >= pinrec::NET_DEGREES_PROCESSED;
-            const bool pad = large && pending.r[0] == pinrec::EMPTY_RECORD;
+            const bool large = pending.large, pad = pending.pad;
             const bool ring_room = !ring.full();
             if (pad) {
                 if (ring_room) {
-                    ring.write(RingEntry{pending, 0, false});
+                    ring.write(RingEntry{pending.record, 0, false});
                     issued = true;
                 }
             } else {
                 const bool opens = packet_left == 0;
                 const int p = opens ? plio_next : packet_plio;
-                int beats = 0;
-                if (large) beats = group - pinrec::NET_DEGREES_PROCESSED + 2;   // span
-                else       beats = group_end_REG[group] - issue_pos < wagroup::MAX_BLOCK_BEATS ? group_end_REG[group] - issue_pos
-                                                                                               : wagroup::MAX_BLOCK_BEATS;
+                const int beats = large ? pending.degree_or_span : pending.block_beats;   // span, or this block's beats
                 const bool room = ring_room && !send[p].full() && (!opens || in_flight[p] + beats <= RB_ROWS);
                 if (room) {
                     if (opens) {
@@ -349,24 +392,16 @@ pump:
                         packet_left = beats;
                         packet_header_word = aie_packet_header((uint32_t)tile);
                         packet_tag = (uint32_t)rb_write[p];
-                        packet_argument = large ? (uint32_t)beats : (uint32_t)((group + pinrec::MIN_NET_DEGREE) | beats << 8);
+                        packet_argument = large ? (uint32_t)beats : (uint32_t)(pending.degree_or_span | beats << 8);
                         rb_write[p] = (rb_write[p] + beats) & (RB_ROWS - 1);
                         tile_next[p] = tile + 1 == AIE_TILES_PER_PLIO ? 0 : tile + 1;
                         plio_next = p + 1 == AIE_PLIOS ? 0 : p + 1;
                         large_done = 0;
                         large_counts = 0;
                     }
-                    const DecodedLanes d = decode_lanes(pending, offset_bits);
-                    float pin_pos[pinrec::LANES];
-#pragma HLS ARRAY_PARTITION variable=pin_pos complete dim=0
-                    gather_pin_positions(d, pos_URAM, offset_BRAM, pin_pos);   // record_gather.hpp
                     SendEntry entry;
-                    int live = 0;
-                    for (int i = 0; i < pinrec::LANES; i++) {
-                        entry.pos[i] = d.empty[i] ? 0.0f : pin_pos[i];
-                        live += d.empty[i] ? 0 : 1;
-                    }
-                    const uint64_t counts = large_counts | (uint64_t)live << (8 * large_done);
+                    for (int i = 0; i < pinrec::LANES; i++) entry.pos[i] = pending.pos[i];
+                    const uint64_t counts = large_counts | (uint64_t)pending.live << (8 * large_done);
                     entry.header = packet_header_word;
                     entry.command = large ? (uint32_t)wagroup::CMD_LARGE : (uint32_t)wagroup::CMD_SMALL;
                     entry.tag = packet_tag;
@@ -378,7 +413,7 @@ pump:
                     entry.large = large;
                     entry.end = false;
                     send[p].write(entry);
-                    ring.write(RingEntry{pending, (uint8_t)p, true});
+                    ring.write(RingEntry{pending.record, (uint8_t)p, true});
                     large_counts = counts;
                     large_done++;
                     packet_left--;
@@ -390,7 +425,7 @@ pump:
         if (issued) { issue_pos++; have_pending = false; }
         if (consumed) { scatter_pos++; have_head = false; }
         if (!have_head && !ring.empty()) { head = ring.read(); have_head = true; }
-        if (!have_pending && issue_pos < num_beats && !records.empty()) { pending = records.read(); have_pending = true; }
+        if (!have_pending && issue_pos < num_beats && !gathered.empty()) { pending = gathered.read(); have_pending = true; }
 
         for (int p = 0; p < AIE_PLIOS; p++)
             in_flight[p] += (taken_plio == p ? 1 : 0) - (freed_plio == p ? 1 : 0);
@@ -413,20 +448,23 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
 #pragma HLS DATAFLOW
     hls::stream<pinrec::RecordBeat> records;
 #pragma HLS STREAM variable=records depth=4
+    hls::stream<GatheredBeat> gathered;
+#pragma HLS STREAM variable=gathered depth=4
     hls::stream<SendEntry> send[AIE_PLIOS];
 #pragma HLS STREAM variable=send depth=SEND_FIFO_DEPTH
 #ifdef PL_TIER1_THREADS   // tier 1 (test/aie_tier1_stub.hpp): the AIE answers live, so the processes must run at once
     std::thread reader([&] { read_records(records_DDR, num_beats, records); });
+    std::thread gatherer([&] { gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered); });
     std::thread serializers[AIE_PLIOS];
     for (int p = 0; p < AIE_PLIOS; p++) serializers[p] = std::thread([&, p] { plio_serializer(send[p], to_aie[p]); });
-    pump_loop(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, send, from_aie, grad_URAM,
-              first_fixed_slot, cursor, chunk_hpwl_fixed);
+    pump_loop(gathered, num_beats, offset_bits, send, from_aie, grad_URAM, first_fixed_slot, cursor, chunk_hpwl_fixed);
     reader.join();
+    gatherer.join();
     for (int p = 0; p < AIE_PLIOS; p++) serializers[p].join();
 #else
     read_records(records_DDR, num_beats, records);
-    pump_loop(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, send, from_aie, grad_URAM,
-              first_fixed_slot, cursor, chunk_hpwl_fixed);
+    gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered);
+    pump_loop(gathered, num_beats, offset_bits, send, from_aie, grad_URAM, first_fixed_slot, cursor, chunk_hpwl_fixed);
     // written out: a loop is not a canonical DATAFLOW statement (HLS 214-114)
     static_assert(AIE_PLIOS == 4, "one serializer call per PLIO");
     plio_serializer(send[0], to_aie[0]);
