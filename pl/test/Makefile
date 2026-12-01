@@ -18,7 +18,7 @@ BUILD     = build
 # -MMD -MP: a header edit rebuilds exactly the harnesses that include it. Meow.
 DEPFLAGS  = -MMD -MP
 
-HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants
+HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants efield_aie_CU_test
 BINS      = $(addprefix $(BUILD)/, $(HARNESSES))
 
 .PHONY: test clean
@@ -53,6 +53,11 @@ $(BUILD)/hpwl_gradient_CU_fixed_test: hpwl_gradient_CU_test.cpp
 EFIELD_INC = $(if $(EFIELD_SRC),-I$(EFIELD_SRC)) $(INCLUDES) -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label \
              -I../../host/src/common/include -I../../host/src/sw_only/include
 $(BUILD)/efield_CU_test: efield_CU_test.cpp ../../host/src/sw_only/src/DCT.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(EFIELD_INC) -o $@ $^
+
+# efield_aie_CU_test: efield_aie_CU (the PL as a data mover, the AIE lane's math in software) vs efield_CU. Meow.
+$(BUILD)/efield_aie_CU_test: efield_aie_CU_test.cpp ../../host/src/sw_only/src/DCT.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(EFIELD_INC) -o $@ $^
 
