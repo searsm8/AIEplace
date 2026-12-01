@@ -40,7 +40,7 @@ constexpr int RB_ROW_BITS        = 8;
 constexpr int RB_ROWS            = 1 << RB_ROW_BITS;        // reorder-buffer rows (record beats) per PLIO
 constexpr int RING_BITS          = 10;
 constexpr int RING_BEATS         = 1 << RING_BITS;          // record beats between issue and scatter
-// A ring entry or a reorder-buffer row is read only this many iterations after it was written, so
+// A reorder-buffer row is read only this many iterations after it was written, so
 // the BRAM write has landed whatever stages HLS puts the read and the write in. Meow.
 constexpr int READ_LAG           = 4;
 constexpr int SEND_FIFO_DEPTH    = 2 * wagroup::MAX_BLOCK_BEATS;   // two whole packets per PLIO
@@ -188,7 +188,12 @@ static void pump_loop(hls::stream<pinrec::RecordBeat>& records, int num_beats, c
 #pragma HLS ARRAY_PARTITION variable=rb_ready complete dim=0
     for (int p = 0; p < AIE_PLIOS; p++)
         for (int r = 0; r < RB_ROWS; r++) rb_ready[p][r] = false;
-    RingEntry ring[RING_BEATS];
+    // The ring is a FIFO with its oldest entry held in `head`: indexed in BRAM, the scatter's advance waited on the
+    // read (HLS 200-880 on scatter_pos at 400 MHz). Meow.
+    hls::stream<RingEntry> ring;
+#pragma HLS STREAM variable=ring depth=RING_BEATS
+    RingEntry head;
+    bool have_head = false;
 
     // completed rows travel READ_LAG iterations before their ready bit is set (READ_LAG note above)
     int  lag_row[AIE_PLIOS][READ_LAG];
@@ -210,7 +215,7 @@ static void pump_loop(hls::stream<pinrec::RecordBeat>& records, int num_beats, c
     // issue state
     pinrec::RecordBeat pending;
     bool have_pending = false;
-    int issue_pos = 0, scatter_pos = 0, since_issue = 0;
+    int issue_pos = 0, scatter_pos = 0;
     int packet_left = 0, packet_plio = 0;   // beats left in the open small block / large net (counted by real beats)
     uint32_t packet_header_word = 0, packet_tag = 0, packet_argument = 0;
     int large_done = 0;
@@ -227,7 +232,6 @@ pump:
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=grad_URAM type=inter direction=RAW distance=pinrec::HAZARD_DISTANCE dependent=true
 #pragma HLS DEPENDENCE variable=rb type=inter dependent=false
-#pragma HLS DEPENDENCE variable=ring type=inter dependent=false
 
         // ================= receive: each PLIO's next answer beat =================
         for (int p = 0; p < AIE_PLIOS; p++) {
@@ -271,11 +275,12 @@ pump:
 
         // ================= scatter: the oldest record beat, once its gradients are back =================
         int freed_plio = -1;
-        if (scatter_pos < issue_pos && (issue_pos - scatter_pos > READ_LAG || since_issue >= READ_LAG)) {
-            const RingEntry entry = ring[scatter_pos & (RING_BEATS - 1)];
+        bool consumed = false;
+        if (have_head) {
+            const RingEntry entry = head;
             const int p = entry.plio;
             if (!entry.sent) {
-                scatter_pos++;
+                consumed = true;
             } else if (rb_ready[p][rb_read[p]]) {
                 float g[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=g complete dim=0
@@ -284,7 +289,7 @@ pump:
                 rb_ready[p][rb_read[p]] = false;
                 rb_read[p] = (rb_read[p] + 1) & (RB_ROWS - 1);
                 freed_plio = p;
-                scatter_pos++;
+                consumed = true;
 
                 // ---- merge then scatter-add, as wa_gradient (packer rules B3, B4) ----
                 const DecodedLanes d = decode_lanes(entry.record, offset_bits);
@@ -323,10 +328,10 @@ pump:
             const int group = resolve_group(issue_pos, group_end_REG);
             const bool large = group >= pinrec::NET_DEGREES_PROCESSED;
             const bool pad = large && pending.r[0] == pinrec::EMPTY_RECORD;
-            const bool ring_room = issue_pos - scatter_pos < RING_BEATS;
+            const bool ring_room = !ring.full();
             if (pad) {
                 if (ring_room) {
-                    ring[issue_pos & (RING_BEATS - 1)] = RingEntry{pending, 0, false};
+                    ring.write(RingEntry{pending, 0, false});
                     issued = true;
                 }
             } else {
@@ -373,7 +378,7 @@ pump:
                     entry.large = large;
                     entry.end = false;
                     send[p].write(entry);
-                    ring[issue_pos & (RING_BEATS - 1)] = RingEntry{pending, (uint8_t)p, true};
+                    ring.write(RingEntry{pending, (uint8_t)p, true});
                     large_counts = counts;
                     large_done++;
                     packet_left--;
@@ -382,8 +387,9 @@ pump:
                 }
             }
         }
-        if (issued) { issue_pos++; have_pending = false; since_issue = 0; }
-        else if (since_issue < READ_LAG) since_issue++;
+        if (issued) { issue_pos++; have_pending = false; }
+        if (consumed) { scatter_pos++; have_head = false; }
+        if (!have_head && !ring.empty()) { head = ring.read(); have_head = true; }
         if (!have_pending && issue_pos < num_beats && !records.empty()) { pending = records.read(); have_pending = true; }
 
         for (int p = 0; p < AIE_PLIOS; p++)
