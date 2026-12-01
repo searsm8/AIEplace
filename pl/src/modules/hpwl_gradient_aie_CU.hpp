@@ -260,6 +260,9 @@ static void pump_loop(hls::stream<GatheredBeat>& gathered, int num_beats, int of
     GatheredBeat pending;
     bool have_pending = false;
     int issue_pos = 0, scatter_pos = 0;
+    // The exit test reads the scatter position one iteration late (one idle iteration at the end): read
+    // directly, the loop's exit waited on the scatter's advance (HLS 200-880 on scatter_pos at 400 MHz). Meow.
+    int seen_pos = 0;
     int packet_left = 0, packet_plio = 0;   // beats left in the open small block / large net (counted by real beats)
     uint32_t packet_header_word = 0, packet_tag = 0, packet_argument = 0;
     int large_done = 0;
@@ -272,10 +275,11 @@ static void pump_loop(hls::stream<GatheredBeat>& gathered, int num_beats, int of
     int plio_next = cursor.plio;
 
 pump:
-    while (scatter_pos < num_beats) {
+    while (seen_pos < num_beats) {
 #pragma HLS PIPELINE II=1
 #pragma HLS DEPENDENCE variable=grad_URAM type=inter direction=RAW distance=pinrec::HAZARD_DISTANCE dependent=true
 #pragma HLS DEPENDENCE variable=rb type=inter dependent=false
+        seen_pos = scatter_pos;
 
         // ================= receive: each PLIO's next answer beat =================
         for (int p = 0; p < AIE_PLIOS; p++) {
@@ -322,13 +326,12 @@ pump:
 
         // ================= scatter: the oldest record beat, once its gradients are back =================
         int freed_plio = -1;
-        bool consumed = false;
-        if (have_head) {
+        // decided from registers only, before the scatter's datapath
+        const bool consumed = have_head && (!head.sent || head_ready[head.plio]);
+        if (have_head && head.sent && head_ready[head.plio]) {
             const RingEntry entry = head;
             const int p = entry.plio;
-            if (!entry.sent) {
-                consumed = true;
-            } else if (head_ready[p]) {
+            {
                 float g[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=g complete dim=0
                 for (int c = 0; c < wagroup::BEAT; c++)
@@ -337,7 +340,6 @@ pump:
                 rb_read[p] = (rb_read[p] + 1) & (RB_ROWS - 1);
                 head_ready[p] = rb_ready[p][rb_read[p]];   // a register's next value: off the advance's path
                 freed_plio = p;
-                consumed = true;
 
                 // ---- merge then scatter-add, as wa_gradient (packer rules B3, B4) ----
                 const DecodedLanes d = decode_lanes(entry.record, offset_bits);
