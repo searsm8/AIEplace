@@ -14,7 +14,7 @@
 // (value, slope) table, not lo (1 - f) + hi f (see lut_exp_index). Every multiply-add here is two
 // roundings, as the AIE1 fpmac. Build with -ffp-contract=off so the compiler fuses nothing. Meow.
 
-#include "wa_group_format.hpp"
+#include "format/wa_group_format.hpp"
 
 #include <algorithm>
 #include <cfloat>

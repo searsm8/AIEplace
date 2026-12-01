@@ -23,9 +23,10 @@
 //               degree d (bubbles included), beats <= MAX_BLOCK_BEATS. EMPTY lanes carry 0.
 //               Answer: head, the same beats of gradients (EMPTY lanes 0), then 8 HPWL words per
 //               group of 8 nets the block holds (dead nets 0).
-//   CMD_LARGE   arg = span s (2..MAX_SPAN). A second head beat [counts 0-3, counts 4-7, 0, 0] holds the
-//               live lanes of each beat as bytes (pins start at lane 0, packer rule L3). Body: the
-//               net's s real beats (pads dropped). Answer: head, s gradient beats, [HPWL, 0, 0, 0].
+//   CMD_LARGE   arg = span s (2..MAX_SPAN). Body: the net's s real beats (pads dropped), then a counts beat
+//               [counts 0-3, counts 4-7, 0, 0]: each beat's live lanes as bytes (pins start at lane 0, packer
+//               rule L3). The counts come last because the PL knows them only once it has read the net's
+//               last beat. Answer: head, s gradient beats, [HPWL, 0, 0, 0].
 //   CMD_CONFIG  arg = lut_size. Body [inv_gamma, inv_lut_step, 0, 0] then the LUT padded to a beat
 //               (lut[i] = exp(-i * step)). No answer. Sent to every tile whenever gamma changes.
 //   CMD_END     ends the kernel call (simulation only; on the card the tiles run forever). Meow.

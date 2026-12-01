@@ -60,11 +60,14 @@ void exp_pair(v8float d_plus, v8float d_minus, v8float inv_lut_step, v8float las
     aie::store_v(offsets,       aie::sub(aie::vector<float, VEC>(fpsub(t_plus,  offset_shift)).cast_to<int32>(), magic_bits));
     aie::store_v(offsets + VEC, aie::sub(aie::vector<float, VEC>(fpsub(t_minus, offset_shift)).cast_to<int32>(), magic_bits));
 
+    // written out: upd_v's lane must be an immediate, and the hw compiler does not see through an unrolled loop
     v32float entries_plus = undef_v32float(), entries_minus = undef_v32float();
-    for (int lane = 0; lane < VEC; lane++) chess_flatten_loop {
-        entries_plus  = upd_v(entries_plus,  lane, *(const v4float*)((const char*)pair_table + offsets[lane]));
-        entries_minus = upd_v(entries_minus, lane, *(const v4float*)((const char*)pair_table + offsets[VEC + lane]));
-    }
+#define WA_GATHER_LANE(lane)                                                                                    \
+    entries_plus  = upd_v(entries_plus,  lane, *(const v4float*)((const char*)pair_table + offsets[lane]));     \
+    entries_minus = upd_v(entries_minus, lane, *(const v4float*)((const char*)pair_table + offsets[VEC + lane]));
+    WA_GATHER_LANE(0) WA_GATHER_LANE(1) WA_GATHER_LANE(2) WA_GATHER_LANE(3)
+    WA_GATHER_LANE(4) WA_GATHER_LANE(5) WA_GATHER_LANE(6) WA_GATHER_LANE(7)
+#undef WA_GATHER_LANE
     const v16float vs_plus  = fpselect16(0xF0F0, entries_plus,  0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
     const v16float vs_minus = fpselect16(0xF0F0, entries_minus, 0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
     a_plus  = fpmac(ext_w(vs_plus,  0), ext_w(vs_plus,  1), f_plus);
@@ -225,14 +228,14 @@ void WaGroupTile::small_block(input_pktstream* in, output_pktstream* out, int de
 }
 
 void WaGroupTile::large_net(input_pktstream* in, output_pktstream* out, int span, int tag, int out_id) {
-    const int counts_low = readincr(in), counts_high = readincr(in);
-    readincr(in); readincr(in);
     const int vectors = 2 * span, words = span * LANES;
     const v8float zeros = aie::zeros<float, VEC>();
     const v8float inv_gamma_v = splat(inv_gamma), inv_lut_step_v = splat(inv_lut_step), last_index_v = splat(last_index);
 
     for (int w = 0; w < words; w++) chess_loop_range(2 * LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
         x_buf[w] = word_float(readincr(in));
+    const int counts_low = readincr(in), counts_high = readincr(in);   // the counts beat follows the body
+    readincr(in); readincr(in);
     // live lanes of each vector: the beat's count, minus 8 for its upper half, clipped to [0, 8]
     for (int v = 0; v < vectors; v++) chess_loop_range(4, MAX_VECTORS) {
         const int beat = v / 2;

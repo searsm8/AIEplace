@@ -4,7 +4,7 @@
 #include <adf.h>
 #include "aie_api/aie.hpp"
 #include "aie_api/aie_adf.hpp"
-#include "wa_group_format.hpp"
+#include "format/wa_group_format.hpp"
 
 // One wa_group tile. A kernel class, not a free function, so every tile owns its buffers: the
 // x86 simulator runs all tiles in one process and shared file-scope arrays crashed it. Meow.

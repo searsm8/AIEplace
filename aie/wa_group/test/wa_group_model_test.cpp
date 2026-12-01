@@ -256,13 +256,13 @@ int main(int argc, char** argv) {
                 const uint32_t argument = packet.command == wagroup::CMD_SMALL
                     ? (uint32_t)(packet.degree_or_span | (int)packet.positions.size() << 8) : (uint32_t)packet.degree_or_span;
                 std::vector<uint32_t> in_words = {packet_header(id), (uint32_t)packet.command, (uint32_t)emitted, argument};
-                if (packet.command == wagroup::CMD_LARGE) {
+                std::vector<uint32_t> out_words = {0, (uint32_t)packet.command, (uint32_t)emitted, argument};
+                for (float value : words) in_words.push_back(wagroup::float_bits(value));
+                if (packet.command == wagroup::CMD_LARGE) {   // the counts beat follows the body
                     uint32_t low = 0, high = 0;
                     for (int b = 0; b < 4; b++) { low |= (uint32_t)packet.counts[b] << (8 * b); high |= (uint32_t)packet.counts[b + 4] << (8 * b); }
                     in_words.insert(in_words.end(), {low, high, 0, 0});
                 }
-                std::vector<uint32_t> out_words = {0, (uint32_t)packet.command, (uint32_t)emitted, argument};
-                for (float value : words) in_words.push_back(wagroup::float_bits(value));
                 for (float value : grad) out_words.push_back(wagroup::float_bits(value));
                 for (float value : hpwl) out_words.push_back(wagroup::float_bits(value));
                 if (packet.command == wagroup::CMD_LARGE) out_words.insert(out_words.end(), {0, 0, 0});
