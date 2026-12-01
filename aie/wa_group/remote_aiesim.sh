@@ -12,7 +12,7 @@ PLATFORM=/opt/xilinx/platforms/xilinx_vck5000_gen4x8_qdma_2_202220_1/xilinx_vck5
 tar czf - src test build/sim | ssh build02 "rm -rf $REMOTE && mkdir -p $REMOTE && cd $REMOTE && tar xzf -" 2>&1 | grep -v 'module:' || true
 ssh build02 "cd $REMOTE && source /tools/Xilinx/Vitis/2022.2/settings64.sh >/dev/null 2>&1 &&
   aiecompiler --target=hw --platform=$PLATFORM --include=src --include=\$XILINX_VITIS/aietools/include --stacksize=4096 \
-     -DSIM_TILES=$SIM_TILES --workdir=./Work src/graph.cpp > compile.log 2>&1 &&
+     --Xpreproc=-DSIM_TILES=$SIM_TILES --workdir=./Work src/graph.cpp > compile.log 2>&1 || { tail -5 compile.log; exit 1; }; 
   python3 -c \"import json; r = json.load(open('Work/reports/packet_switching_report.json')); print('split ids', [e['PacketID'] for e in r['Internal'] if 'Input' in e and 'Split' in e['Input']])\" &&
   mkdir -p data && cp build/sim/input.dat data/ &&
   aiesimulator --pkg-dir=./Work --output-dir=out --profile > sim.log 2>&1 &&

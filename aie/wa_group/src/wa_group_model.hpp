@@ -17,6 +17,8 @@
 #include "wa_group_format.hpp"
 
 #include <algorithm>
+#include <cfloat>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -52,7 +54,7 @@ struct Config {
 // is odd, so its tie rounds up), and c = 0 lands on entry 0 = {1, 0} with f = 1. The harness checks
 // all of this against the floor rule. Meow.
 inline float lut_exp_index(const Config& config, float index_float) {
-    const float c      = std::min(index_float, (float)(config.lut_size - 1));
+    const float c      = std::min(index_float, (float)(config.lut_size - 1));   // distances are >= 0 by construction
     const float t      = (c + 0.5f) + ROUND_MAGIC;
     const float f      = c - (t - (ROUND_MAGIC + 1.0f));
     const unsigned offset_bytes = float_bits(t - OFFSET_SHIFT) - OFFSET_MAGIC_BITS;
@@ -95,6 +97,72 @@ inline void wa_group_model(const Config& config, int degree, const float* x, flo
             const float minus_term = ((1.0f - x_over_gamma) * bm + cm_over_gamma) * (am[j][lane] * inv_bm2);
             grad[j * VEC + lane] = plus_term - minus_term;
         }
+    }
+}
+
+// The tile's horizontal sum of 8 lanes: three butterfly levels, so every lane ends with the same
+// ((l0 + l4) + (l2 + l6)) + ((l1 + l5) + (l3 + l7)) (float add commutes, so the lanes agree). Meow.
+inline float lane_sum(const float v[VEC]) {
+    return ((v[0] + v[4]) + (v[2] + v[6])) + ((v[1] + v[5]) + (v[3] + v[7]));
+}
+
+// One CMD_SMALL packet: `beats` record beats of degree `degree` -> the same beats of gradients
+// (record order, lanes with no net 0) and 8 HPWL words per group the beats reach. Meow.
+inline void small_block_model(const Config& config, int degree, int beats, const float* words,
+                              std::vector<float>& grad_words, std::vector<float>& hpwl_words) {
+    const int groups = (beats * nets_per_beat(degree) + VEC - 1) / VEC;
+    const int dump   = MAX_BLOCK_WORDS;   // the tile's DUMP slot
+    std::vector<float> x((size_t)dump + 1, 0.0f), grad(x.size(), 0.0f);
+    for (int w = 0; w < beats * LANES; w++) x[small_word_index(degree, w, dump)] = words[w];
+    x[dump] = 0.0f;
+    hpwl_words.assign((size_t)groups * VEC, 0.0f);
+    for (int g = 0; g < groups; g++)
+        wa_group_model(config, degree, &x[(size_t)g * VEC * degree], &grad[(size_t)g * VEC * degree], &hpwl_words[(size_t)g * VEC]);
+    grad[dump] = 0.0f;
+    grad_words.resize((size_t)beats * LANES);
+    for (int w = 0; w < beats * LANES; w++) grad_words[w] = grad[small_word_index(degree, w, dump)];
+}
+
+// One CMD_LARGE packet: one net over `span` record beats, pin per lane (vector v = beat v / 2, lanes
+// (v % 2) * 8 ..), lanes at or past the beat's count masked: they are left out of max / min (as
+// -/+FLT_MAX), take the net's max as position (so every lookup distance stays >= 0) and 0 as exp
+// term. Per-lane partial sums over the vectors, then lane_sum. Answer: span beats of gradients, HPWL. Meow.
+inline void large_net_model(const Config& config, int span, const int* counts, const float* words,
+                            std::vector<float>& grad_words, float& hpwl) {
+    const int vectors = 2 * span;
+    auto valid = [&](int v, int lane) { return (v % 2) * VEC + lane < counts[v / 2]; };
+    float lane_max[VEC], lane_min[VEC];
+    for (int lane = 0; lane < VEC; lane++) { lane_max[lane] = -FLT_MAX; lane_min[lane] = FLT_MAX; }
+    for (int v = 0; v < vectors; v++)
+        for (int lane = 0; lane < VEC; lane++) {
+            const float pos = words[v * VEC + lane];
+            lane_max[lane] = std::max(lane_max[lane], valid(v, lane) ? pos : -FLT_MAX);
+            lane_min[lane] = std::min(lane_min[lane], valid(v, lane) ? pos : FLT_MAX);
+        }
+    const float net_max = *std::max_element(lane_max, lane_max + VEC), net_min = *std::min_element(lane_min, lane_min + VEC);
+    hpwl = net_max - net_min;
+
+    std::vector<float> x((size_t)vectors * VEC), ap(x.size()), am(x.size());
+    float bp[VEC] = {}, cp[VEC] = {}, bm[VEC] = {}, cm[VEC] = {};
+    for (int v = 0; v < vectors; v++)
+        for (int lane = 0; lane < VEC; lane++) {
+            const size_t i = (size_t)v * VEC + lane;
+            const bool live = valid(v, lane);
+            x[i]  = live ? words[i] : net_max;
+            ap[i] = live ? lut_exp(config, net_max - x[i]) : 0.0f;
+            am[i] = live ? lut_exp(config, x[i] - net_min) : 0.0f;
+            bp[lane] += ap[i]; cp[lane] += ap[i] * x[i];
+            bm[lane] += am[i]; cm[lane] += am[i] * x[i];
+        }
+    const float sum_bp = lane_sum(bp), sum_cp = lane_sum(cp), sum_bm = lane_sum(bm), sum_cm = lane_sum(cm);
+    const float inv_bp2 = reciprocal(sum_bp * sum_bp), inv_bm2 = reciprocal(sum_bm * sum_bm);
+    const float cp_over_gamma = sum_cp * config.inv_gamma, cm_over_gamma = sum_cm * config.inv_gamma;
+    grad_words.resize(x.size());
+    for (size_t i = 0; i < x.size(); i++) {
+        const float x_over_gamma = x[i] * config.inv_gamma;
+        const float plus_term  = ((1.0f + x_over_gamma) * sum_bp - cp_over_gamma) * (ap[i] * inv_bp2);
+        const float minus_term = ((1.0f - x_over_gamma) * sum_bm + cm_over_gamma) * (am[i] * inv_bm2);
+        grad_words[i] = plus_term - minus_term;
     }
 }
 

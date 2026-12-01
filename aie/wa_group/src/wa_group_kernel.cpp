@@ -1,15 +1,20 @@
-// wa_group_kernel.cpp -- the WA-wirelength gradient of 8 nets at a time on one AIE1 tile.
+// wa_group_kernel.cpp -- the WA-wirelength gradient on one AIE1 tile, 8 fp32 lanes at a time.
 //
 // Packet contract: wa_group_format.hpp. Op order is wa_group_model.hpp's, so the output is checked
-// bit for bit against it. Float throughout: the AIE1 vector unit does 8 fp32 lanes per cycle.
+// bit for bit against it.
 //
-// Per group (8 nets of degree d, pin j of every net in vector j):
-//   pass 1  copy the d * 8 words from the stream into x_buf (the stream is 32 bits per cycle either
-//           way, so word reads cost nothing over vector reads, and packet streams only have words)
-//   pass 2  elementwise max / min over the d vectors -> net bbox
-//   pass 3  a+ = exp(max - x), a- = exp(x - min) by the table; the four sums B+ C+ B- C-
-//   pass 4  1 / B^2 once per net, then each pin's gradient (eq. 4), out a word at a time
-// Meow.
+// Every loop runs flat over a whole packet (up to 16 pin-vectors), not per net group: groups are
+// 2..16 vectors long, too short for the compiler to software-pipeline, and the first version spent
+// 371 cycles per pin-vector in an unpipelined exp loop. A group's reductions restart by selects on
+// a scalar "first pin" flag instead of by a loop boundary. Per small-net block:
+//   read    the record words into x_buf, each to its net-per-lane slot (word_index)
+//   pass A  per-group max / min
+//   pass B  a+ = exp(max - x), a- = exp(x - min) by the table; the four sums
+//   pass R  per group: 1 / B^2 and the combiner's net terms; HPWL
+//   pass C  each pin's gradient (eq. 4)
+//   write   the gradients back in record order, then the HPWLs
+// A large net is one net over up to 16 vectors, pin per lane: the same passes, masked lanes, and
+// a horizontal reduction for the bbox and sums. Meow.
 
 #include "wa_group_kernel.h"
 
@@ -17,34 +22,53 @@ using namespace wagroup;
 
 namespace {
 
-// pl_algo's LUT exp on 8 lanes, in wa_group_model.hpp lut_exp_index's arithmetic: c = d / (step gamma)
-// clamped, k = round(c + 0.5) by the 2^23 magic, the table entry {value, slope} at byte offset 16 k
-// (scalar loads: AIE1 has no vector gather), value + f * slope. Each of the two exps of a pin gets its own
-// scratch so they do not serialise on the same buffers. Meow.
+constexpr float BIG = 3.0e38f;   // stands in for +-inf in masked max / min
+
+inline v8float splat(float value) { return aie::broadcast<float, VEC>(value); }
+
+// select_if(cond, a, b): b in every lane when cond, else a (one VSEL with a scalar mask). Meow.
+inline __attribute__((always_inline)) v8float select_if(bool cond, v8float if_false, v8float if_true) {
+    return aie::select(aie::vector<float, VEC>(if_false), aie::vector<float, VEC>(if_true),
+                       aie::mask<VEC>(cond ? 0xFFu : 0u));
+}
+inline __attribute__((always_inline)) v8float select_lanes(unsigned lane_bits, v8float if_clear, v8float if_set) {
+    return aie::select(aie::vector<float, VEC>(if_clear), aie::vector<float, VEC>(if_set), aie::mask<VEC>(lane_bits));
+}
+
+// a+ and a- of one pin-vector by pl_algo's LUT, in wa_group_model.hpp lut_exp_index's arithmetic:
+// c = d / (step gamma) clamped, k = round(c + 0.5) by the 2^23 magic, the table entry {value, slope}
+// at byte offset 16 k, value + f slope. Each entry is one 128-bit load straight into a quarter of a
+// 1024-bit register (AIE1 has no vector gather); one select-shuffle then splits values (lanes 0-7)
+// from slopes (8-15): lane n's pair sits at 4n, lanes 0-3 from offsets 0,4,8,12 (x side), lanes 4-7
+// from 16 + the same (y side). Offsets go through `offsets` (this vector's 16 slots, so iterations do
+// not share memory): the scalar loads need them in registers. Meow.
 inline __attribute__((always_inline))
-v8float lut_exp8(v8float distance, v8float inv_lut_step, v8float last_index, const float* pair_table,
-                 int32* offset_scratch, float* pair_scratch) {
-    const v8float half = aie::broadcast<float, VEC>(0.5f);
-    const v8float round_magic  = aie::broadcast<float, VEC>(ROUND_MAGIC);
-    const v8float index_magic  = aie::broadcast<float, VEC>(ROUND_MAGIC + 1.0f);
-    const v8float offset_shift = aie::broadcast<float, VEC>(OFFSET_SHIFT);
+void exp_pair(v8float d_plus, v8float d_minus, v8float inv_lut_step, v8float last_index, const float* __restrict pair_table,
+              int32* __restrict offsets, v8float& a_plus, v8float& a_minus) {
+    const v8float half = splat(0.5f), round_magic = splat(ROUND_MAGIC);
+    const v8float index_magic = splat(ROUND_MAGIC + 1.0f), offset_shift = splat(OFFSET_SHIFT);
+    const aie::vector<int32, VEC> magic_bits = aie::broadcast<int32, VEC>((int32)OFFSET_MAGIC_BITS);
 
-    const v8float c = fpmin(fpmul(distance, inv_lut_step), last_index);
-    const v8float t = fpadd(fpadd(c, half), round_magic);
-    const v8float f = fpsub(c, fpsub(t, index_magic));
-    *(v8int32*)offset_scratch = as_v8int32(fpsub(t, offset_shift));   // OFFSET_MAGIC_BITS + 16 k
+    const v8float c_plus  = fpmin(fpmul(d_plus,  inv_lut_step), last_index);
+    const v8float c_minus = fpmin(fpmul(d_minus, inv_lut_step), last_index);
+    const v8float t_plus  = fpadd(fpadd(c_plus,  half), round_magic);
+    const v8float t_minus = fpadd(fpadd(c_minus, half), round_magic);
+    const v8float f_plus  = fpsub(c_plus,  fpsub(t_plus,  index_magic));
+    const v8float f_minus = fpsub(c_minus, fpsub(t_minus, index_magic));
+    // The magic's bits come off in the vector unit: left to the scalar side, the compiler folded
+    // pair_table - OFFSET_MAGIC_BITS into one address constant, past AIE1's 20-bit addresses. Meow.
+    aie::store_v(offsets,       aie::sub(aie::vector<float, VEC>(fpsub(t_plus,  offset_shift)).cast_to<int32>(), magic_bits));
+    aie::store_v(offsets + VEC, aie::sub(aie::vector<float, VEC>(fpsub(t_minus, offset_shift)).cast_to<int32>(), magic_bits));
 
-    // per lane: one 128-bit load of the entry, one 128-bit store into lane n's quarter of the scratch
+    v32float entries_plus = undef_v32float(), entries_minus = undef_v32float();
     for (int lane = 0; lane < VEC; lane++) chess_flatten_loop {
-        const unsigned offset_bytes = (unsigned)offset_scratch[lane] - OFFSET_MAGIC_BITS;
-        *(v4float*)(pair_scratch + lane * PAIR_FLOATS) =
-            *(const v4float*)((const char*)pair_table + offset_bytes);
+        entries_plus  = upd_v(entries_plus,  lane, *(const v4float*)((const char*)pair_table + offsets[lane]));
+        entries_minus = upd_v(entries_minus, lane, *(const v4float*)((const char*)pair_table + offsets[VEC + lane]));
     }
-    // One select-shuffle gathers values (lanes 0-7) and slopes (8-15) out of the 32 scratch floats:
-    // lane n's pair sits at 4n; lanes 0-3 from offsets 0,4,8,12 (x side), lanes 4-7 from 16 + the same (y side).
-    const v32float pairs = *(const v32float*)pair_scratch;
-    const v16float value_slope = fpselect16(0xF0F0, pairs, 0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
-    return fpmac(ext_w(value_slope, 0), ext_w(value_slope, 1), f);
+    const v16float vs_plus  = fpselect16(0xF0F0, entries_plus,  0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
+    const v16float vs_minus = fpselect16(0xF0F0, entries_minus, 0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
+    a_plus  = fpmac(ext_w(vs_plus,  0), ext_w(vs_plus,  1), f_plus);
+    a_minus = fpmac(ext_w(vs_minus, 0), ext_w(vs_minus, 1), f_minus);
 }
 
 // 1 / x by wa_group_format.hpp's integer seed and Newton steps (same ops as the model's reciprocal).
@@ -52,91 +76,218 @@ inline __attribute__((always_inline)) v8float reciprocal(v8float value) {
     const aie::vector<int32, VEC> seed_bits =
         aie::sub(aie::broadcast<int32, VEC>((int32)RECIP_MAGIC), aie::vector<float, VEC>(value).cast_to<int32>());
     v8float estimate = seed_bits.cast_to<float>();
-    const v8float two = aie::broadcast<float, VEC>(2.0f);
+    const v8float two = splat(2.0f);
     for (int step = 0; step < RECIP_STEPS; step++) chess_flatten_loop
         estimate = fpmul(estimate, fpmsc(two, value, estimate));
     return estimate;
+}
+
+// The model's lane_sum order: butterflies across 4, 2, 1 lanes, so every lane holds
+// ((l0 + l4) + (l2 + l6)) + ((l1 + l5) + (l3 + l7)). Max / min are exact in any order. Meow.
+inline __attribute__((always_inline)) v8float lane_sum(v8float v) {
+    v = fpadd(v, fpshuffle(v, 0, 0x32107654));
+    v = fpadd(v, fpshuffle(v, 0, 0x54761032));
+    return fpadd(v, fpshuffle(v, 0, 0x67452301));
+}
+inline __attribute__((always_inline)) v8float lane_max(v8float v) {
+    v = fpmax(v, fpshuffle(v, 0, 0x32107654));
+    v = fpmax(v, fpshuffle(v, 0, 0x54761032));
+    return fpmax(v, fpshuffle(v, 0, 0x67452301));
+}
+inline __attribute__((always_inline)) v8float lane_min(v8float v) {
+    v = fpmin(v, fpshuffle(v, 0, 0x32107654));
+    v = fpmin(v, fpshuffle(v, 0, 0x54761032));
+    return fpmin(v, fpshuffle(v, 0, 0x67452301));
+}
+
+// Each pin's gradient from its net's terms (eq. 4), in the model's rounding order. Meow.
+inline __attribute__((always_inline))
+v8float pin_gradient(v8float x, v8float a_plus, v8float a_minus, v8float inv_gamma, v8float sum_bp, v8float sum_bm,
+                     v8float inv_bp2, v8float inv_bm2, v8float neg_cp_over_gamma, v8float cm_over_gamma) {
+    const v8float ones = splat(1.0f);
+    const v8float x_over_gamma = fpmul(x, inv_gamma);
+    const v8float plus_term = fpmul(fpmac(neg_cp_over_gamma, fpadd(ones, x_over_gamma), sum_bp), fpmul(a_plus, inv_bp2));
+    const v8float minus_factor = fpmac(cm_over_gamma, fpsub(ones, x_over_gamma), sum_bm);
+    return fpmsc(plus_term, minus_factor, fpmul(a_minus, inv_bm2));
 }
 
 inline float word_float(int32 word) { return as_float(word); }
 
 } // namespace
 
+WaGroupTile::WaGroupTile() {
+    for (int degree = 0; degree <= MAX_SMALL; degree++)
+        for (int w = 0; w < MAX_BLOCK_WORDS; w++)
+            word_index[degree][w] = (int16)(degree >= MIN_DEGREE ? small_word_index(degree, w, DUMP) : DUMP);
+}
+
+void WaGroupTile::configure(input_pktstream* in, int lut_size) {
+    inv_gamma    = word_float(readincr(in));
+    inv_lut_step = word_float(readincr(in));
+    readincr(in); readincr(in);
+    last_index   = (float)(lut_size - 1);
+    // entry k = {lut[k-1], lut[k] - lut[k-1]}: values first, then slopes from neighbouring values
+    for (int i = 0; i < lut_words(lut_size); i++) {
+        const float value = word_float(readincr(in));
+        if (i < lut_size) pair_table[(i + 1) * PAIR_FLOATS] = value;
+    }
+    pair_table[0] = 1.0f; pair_table[1] = 0.0f;
+    for (int k = 1; k < lut_size; k++)
+        pair_table[k * PAIR_FLOATS + 1] = pair_table[(k + 1) * PAIR_FLOATS] - pair_table[k * PAIR_FLOATS];
+    pair_table[lut_size * PAIR_FLOATS] = 0.0f; pair_table[lut_size * PAIR_FLOATS + 1] = 0.0f;
+}
+
+void WaGroupTile::small_block(input_pktstream* in, output_pktstream* out, int degree, int beats, int tag, int out_id) {
+    const int groups  = (beats * nets_per_beat(degree) + VEC - 1) / VEC;
+    const int vectors = groups * degree;
+    const int words   = beats * LANES;
+    const int16* __restrict index = word_index[degree];
+    const v8float zeros = aie::zeros<float, VEC>();
+    const v8float inv_gamma_v = splat(inv_gamma), inv_lut_step_v = splat(inv_lut_step), last_index_v = splat(last_index);
+
+    if (beats < MAX_BLOCK_BEATS)   // a short block leaves part of its last group unwritten: those nets are dead
+        for (int p = 0; p < vectors; p++) chess_loop_range(1, MAX_VECTORS) chess_prepare_for_pipelining
+            *(v8float*)(x_buf + p * VEC) = zeros;
+    for (int w = 0; w < words; w++) chess_loop_range(LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+        x_buf[index[w]] = word_float(readincr(in));
+
+    // pass A: per-group bbox; the running max / min restart on each group's first vector
+    {
+        int pin = 0, group = 0;
+        v8float run_max = zeros, run_min = zeros;
+        for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+            const v8float x = *(const v8float*)(x_buf + p * VEC);
+            const bool first = pin == 0;
+            run_max = fpmax(select_if(first, run_max, x), x);
+            run_min = fpmin(select_if(first, run_min, x), x);
+            *(v8float*)group_max[group] = run_max;
+            *(v8float*)group_min[group] = run_min;
+            const bool wrap = pin + 1 == degree;
+            group += wrap;
+            pin = wrap ? 0 : pin + 1;
+        }
+    }
+    // pass B: exp terms and the four sums, which restart from +0 on each group's first vector
+    {
+        int pin = 0, group = 0;
+        v8float sum_bp = zeros, sum_cp = zeros, sum_bm = zeros, sum_cm = zeros;
+        for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+            const v8float x = *(const v8float*)(x_buf + p * VEC);
+            v8float a_plus, a_minus;
+            exp_pair(fpsub(*(const v8float*)group_max[group], x), fpsub(x, *(const v8float*)group_min[group]),
+                     inv_lut_step_v, last_index_v, pair_table, offset_buf[p], a_plus, a_minus);
+            *(v8float*)(ap_buf + p * VEC) = a_plus;
+            *(v8float*)(am_buf + p * VEC) = a_minus;
+            const bool first = pin == 0;
+            sum_bp = fpadd(select_if(first, sum_bp, zeros), a_plus);
+            sum_cp = fpmac(select_if(first, sum_cp, zeros), a_plus, x);
+            sum_bm = fpadd(select_if(first, sum_bm, zeros), a_minus);
+            sum_cm = fpmac(select_if(first, sum_cm, zeros), a_minus, x);
+            *(v8float*)group_bp[group] = sum_bp; *(v8float*)group_cp[group] = sum_cp;
+            *(v8float*)group_bm[group] = sum_bm; *(v8float*)group_cm[group] = sum_cm;
+            const bool wrap = pin + 1 == degree;
+            group += wrap;
+            pin = wrap ? 0 : pin + 1;
+        }
+    }
+    // pass R: per group, 1 / B^2 and C / gamma once; the HPWL overwrites group_max (no longer needed)
+    for (int g = 0; g < groups; g++) chess_loop_range(1, MAX_GROUPS) chess_prepare_for_pipelining {
+        const v8float bp = *(const v8float*)group_bp[g], bm = *(const v8float*)group_bm[g];
+        *(v8float*)group_inv_bp2[g] = reciprocal(fpmul(bp, bp));
+        *(v8float*)group_inv_bm2[g] = reciprocal(fpmul(bm, bm));
+        *(v8float*)group_neg_cpg[g] = fpmsc(zeros, *(const v8float*)group_cp[g], inv_gamma_v);   // 0 - cp/g: exact negation
+        *(v8float*)group_cmg[g]     = fpmul(*(const v8float*)group_cm[g], inv_gamma_v);
+        *(v8float*)group_max[g]     = fpsub(*(const v8float*)group_max[g], *(const v8float*)group_min[g]);
+    }
+    // pass C: each pin's gradient
+    {
+        int pin = 0, group = 0;
+        for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+            *(v8float*)(grad_buf + p * VEC) =
+                pin_gradient(*(const v8float*)(x_buf + p * VEC), *(const v8float*)(ap_buf + p * VEC), *(const v8float*)(am_buf + p * VEC),
+                             inv_gamma_v, *(const v8float*)group_bp[group], *(const v8float*)group_bm[group],
+                             *(const v8float*)group_inv_bp2[group], *(const v8float*)group_inv_bm2[group],
+                             *(const v8float*)group_neg_cpg[group], *(const v8float*)group_cmg[group]);
+            const bool wrap = pin + 1 == degree;
+            group += wrap;
+            pin = wrap ? 0 : pin + 1;
+        }
+    }
+
+    grad_buf[DUMP] = 0.0f;
+    writeHeader(out, 0, out_id);
+    writeincr(out, CMD_SMALL); writeincr(out, tag); writeincr(out, degree | beats << 8);
+    for (int w = 0; w < words; w++) chess_loop_range(LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+        writeincr(out, grad_buf[index[w]]);
+    const float* hpwl = group_max[0];
+    for (int w = 0; w < groups * VEC; w++) chess_loop_range(VEC, MAX_GROUPS * VEC) chess_prepare_for_pipelining
+        writeincr(out, hpwl[w], w == groups * VEC - 1);
+}
+
+void WaGroupTile::large_net(input_pktstream* in, output_pktstream* out, int span, int tag, int out_id) {
+    const int counts_low = readincr(in), counts_high = readincr(in);
+    readincr(in); readincr(in);
+    const int vectors = 2 * span, words = span * LANES;
+    const v8float zeros = aie::zeros<float, VEC>();
+    const v8float inv_gamma_v = splat(inv_gamma), inv_lut_step_v = splat(inv_lut_step), last_index_v = splat(last_index);
+
+    for (int w = 0; w < words; w++) chess_loop_range(2 * LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+        x_buf[w] = word_float(readincr(in));
+    // live lanes of each vector: the beat's count, minus 8 for its upper half, clipped to [0, 8]
+    for (int v = 0; v < vectors; v++) chess_loop_range(4, MAX_VECTORS) {
+        const int beat = v / 2;
+        const int count = ((beat < 4 ? counts_low >> (8 * beat) : counts_high >> (8 * (beat - 4))) & 0xFF) - (v % 2) * VEC;
+        large_mask[v] = count >= VEC ? 0xFF : count <= 0 ? 0 : (1 << count) - 1;
+    }
+
+    v8float run_max = splat(-BIG), run_min = splat(BIG);
+    for (int v = 0; v < vectors; v++) chess_loop_range(4, MAX_VECTORS) chess_prepare_for_pipelining {
+        const v8float x = *(const v8float*)(x_buf + v * VEC);
+        run_max = fpmax(run_max, select_lanes(large_mask[v], splat(-BIG), x));
+        run_min = fpmin(run_min, select_lanes(large_mask[v], splat(BIG), x));
+    }
+    const v8float net_max = lane_max(run_max), net_min = lane_min(run_min);
+
+    v8float sum_bp = zeros, sum_cp = zeros, sum_bm = zeros, sum_cm = zeros;
+    for (int v = 0; v < vectors; v++) chess_loop_range(4, MAX_VECTORS) chess_prepare_for_pipelining {
+        const unsigned live = large_mask[v];
+        const v8float x = select_lanes(live, net_max, *(const v8float*)(x_buf + v * VEC));   // dead lanes sit at the max
+        v8float a_plus, a_minus;
+        exp_pair(fpsub(net_max, x), fpsub(x, net_min), inv_lut_step_v, last_index_v, pair_table, offset_buf[v], a_plus, a_minus);
+        a_plus  = select_lanes(live, zeros, a_plus);
+        a_minus = select_lanes(live, zeros, a_minus);
+        *(v8float*)(x_buf + v * VEC)  = x;
+        *(v8float*)(ap_buf + v * VEC) = a_plus;
+        *(v8float*)(am_buf + v * VEC) = a_minus;
+        sum_bp = fpadd(sum_bp, a_plus);  sum_cp = fpmac(sum_cp, a_plus, x);
+        sum_bm = fpadd(sum_bm, a_minus); sum_cm = fpmac(sum_cm, a_minus, x);
+    }
+    const v8float bp = lane_sum(sum_bp), cp = lane_sum(sum_cp), bm = lane_sum(sum_bm), cm = lane_sum(sum_cm);
+    const v8float inv_bp2 = reciprocal(fpmul(bp, bp)), inv_bm2 = reciprocal(fpmul(bm, bm));
+    const v8float neg_cpg = fpmsc(zeros, cp, inv_gamma_v), cmg = fpmul(cm, inv_gamma_v);
+    for (int v = 0; v < vectors; v++) chess_loop_range(4, MAX_VECTORS) chess_prepare_for_pipelining
+        *(v8float*)(grad_buf + v * VEC) =
+            pin_gradient(*(const v8float*)(x_buf + v * VEC), *(const v8float*)(ap_buf + v * VEC), *(const v8float*)(am_buf + v * VEC),
+                         inv_gamma_v, bp, bm, inv_bp2, inv_bm2, neg_cpg, cmg);
+
+    writeHeader(out, 0, out_id);
+    writeincr(out, CMD_LARGE); writeincr(out, tag); writeincr(out, span);
+    for (int w = 0; w < words; w++) chess_loop_range(2 * LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+        writeincr(out, grad_buf[w]);
+    writeincr(out, ext_elem(fpsub(net_max, net_min), 0));
+    writeincr(out, 0); writeincr(out, 0); writeincr(out, 0, true);
+}
+
 void WaGroupTile::run(input_pktstream* __restrict in, output_pktstream* __restrict out) {
     const int out_id = getPacketid(out, 0);
-    v8float inv_gamma = aie::zeros<float, VEC>(), inv_lut_step = inv_gamma, last_index = inv_gamma;
-    const v8float ones = aie::broadcast<float, VEC>(1.0f);
-    const v8float zeros = aie::zeros<float, VEC>();
-
     for (;;) {
         readincr(in);                       // packet header: routing only
-        const int command = readincr(in);
-        const int tag     = readincr(in);
-        const int extra   = readincr(in);
+        const int command  = readincr(in);
+        const int tag      = readincr(in);
+        const int argument = readincr(in);
         if (command == CMD_END) break;
-
-        if (command == CMD_CONFIG) {
-            const int lut_size = extra;
-            inv_gamma    = aie::broadcast<float, VEC>(word_float(readincr(in)));
-            inv_lut_step = aie::broadcast<float, VEC>(word_float(readincr(in)));
-            readincr(in); readincr(in);
-            last_index   = aie::broadcast<float, VEC>((float)(lut_size - 1));
-            // entry k = {lut[k-1], lut[k] - lut[k-1]}: values first, then slopes from neighbouring values
-            for (int i = 0; i < lut_words(lut_size); i++) {
-                const float value = word_float(readincr(in));
-                if (i < lut_size) pair_table[(i + 1) * PAIR_FLOATS] = value;
-            }
-            pair_table[0] = 1.0f; pair_table[1] = 0.0f;
-            for (int k = 1; k < lut_size; k++)
-                pair_table[k * PAIR_FLOATS + 1] = pair_table[(k + 1) * PAIR_FLOATS] - pair_table[k * PAIR_FLOATS];
-            pair_table[lut_size * PAIR_FLOATS] = 0.0f; pair_table[lut_size * PAIR_FLOATS + 1] = 0.0f;
-            continue;
-        }
-
-        const int degree = command;
-        for (int w = 0; w < degree * VEC; w++) chess_loop_range(VEC, MAX_DEGREE * VEC) chess_prepare_for_pipelining
-            x_buf[w] = word_float(readincr(in));
-
-        v8float net_max = *(const v8float*)x_buf, net_min = net_max;
-        for (int j = 1; j < degree; j++) chess_loop_range(1, MAX_DEGREE) chess_prepare_for_pipelining {
-            const v8float x = *(const v8float*)(x_buf + j * VEC);
-            net_max = fpmax(net_max, x);
-            net_min = fpmin(net_min, x);
-        }
-
-        v8float sum_bp = zeros, sum_cp = zeros, sum_bm = zeros, sum_cm = zeros;
-        for (int j = 0; j < degree; j++) chess_loop_range(1, MAX_DEGREE) chess_prepare_for_pipelining {
-            const v8float x  = *(const v8float*)(x_buf + j * VEC);
-            const v8float ap = lut_exp8(fpsub(net_max, x), inv_lut_step, last_index, pair_table, offset_scratch[0], pair_scratch[0]);
-            const v8float am = lut_exp8(fpsub(x, net_min), inv_lut_step, last_index, pair_table, offset_scratch[1], pair_scratch[1]);
-            *(v8float*)(ap_buf + j * VEC) = ap;
-            *(v8float*)(am_buf + j * VEC) = am;
-            sum_bp = fpadd(sum_bp, ap);  sum_cp = fpmac(sum_cp, ap, x);
-            sum_bm = fpadd(sum_bm, am);  sum_cm = fpmac(sum_cm, am, x);
-        }
-
-        const v8float inv_bp2 = reciprocal(fpmul(sum_bp, sum_bp));
-        const v8float inv_bm2 = reciprocal(fpmul(sum_bm, sum_bm));
-        const v8float neg_cp_over_gamma = fpmsc(zeros, sum_cp, inv_gamma);   // 0 - cp/g: exact negation
-        const v8float cm_over_gamma     = fpmul(sum_cm, inv_gamma);
-
-        for (int j = 0; j < degree; j++) chess_loop_range(1, MAX_DEGREE) chess_prepare_for_pipelining {
-            const v8float x  = *(const v8float*)(x_buf + j * VEC);
-            const v8float ap = *(const v8float*)(ap_buf + j * VEC);
-            const v8float am = *(const v8float*)(am_buf + j * VEC);
-            const v8float x_over_gamma = fpmul(x, inv_gamma);
-            const v8float plus_term = fpmul(fpmac(neg_cp_over_gamma, fpadd(ones, x_over_gamma), sum_bp),
-                                            fpmul(ap, inv_bp2));
-            const v8float minus_factor = fpmac(cm_over_gamma, fpsub(ones, x_over_gamma), sum_bm);
-            *(v8float*)(grad_buf + j * VEC) = fpmsc(plus_term, minus_factor, fpmul(am, inv_bm2));
-        }
-
-        writeHeader(out, 0, out_id);
-        writeincr(out, degree); writeincr(out, tag); writeincr(out, 0);
-        for (int w = 0; w < degree * VEC; w++) chess_loop_range(VEC, MAX_DEGREE * VEC) chess_prepare_for_pipelining
-            writeincr(out, grad_buf[w]);
-        const v8float hpwl = fpsub(net_max, net_min);
-        for (int lane = 0; lane < VEC; lane++) chess_flatten_loop
-            writeincr(out, as_int32(ext_elem(hpwl, lane)), lane == VEC - 1);
+        if (command == CMD_CONFIG)     configure(in, argument);
+        else if (command == CMD_SMALL) small_block(in, out, argument & 0xFF, argument >> 8, tag, out_id);
+        else                           large_net(in, out, argument, tag, out_id);
     }
 }
