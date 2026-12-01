@@ -155,6 +155,13 @@ serialize:
     }
 }
 
+// 16 / degree from a table: a runtime divide in the answer parser cost the pump loop II=2 (HLS 200-880). Meow.
+static inline int nets_per_beat_rom(int degree) {
+#pragma HLS INLINE
+    static const uint8_t NETS[32] = {0, 0, 8, 5, 4, 3, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1};   // degree <= 16
+    return NETS[degree & 31];
+}
+
 // Pump state that outlives a chunk: where the tile round robins stand. Meow.
 struct PumpCursor {
     int plio = 0;
@@ -239,7 +246,7 @@ pump:
                 if (command == (uint32_t)wagroup::CMD_SMALL) {
                     const int degree = (int)(argument & 0xFF), beats = (int)(argument >> 8);
                     a.rows = beats;
-                    a.hpwl_beats = 2 * ((beats * (pinrec::LANES / degree) + wagroup::VEC - 1) / wagroup::VEC);   // 8 words a group
+                    a.hpwl_beats = 2 * ((beats * nets_per_beat_rom(degree) + wagroup::VEC - 1) >> 3);   // 8 words a group
                 } else {
                     a.rows = (int)argument;
                     a.hpwl_beats = 1;
