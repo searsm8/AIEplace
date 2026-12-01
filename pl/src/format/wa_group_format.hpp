@@ -85,7 +85,7 @@ constexpr unsigned OFFSET_MAGIC_BITS = 0x49000000u;             // bits of 2^19
 // fp32 multiply/subtract, so the g++ model and the tile agree bit for bit; aie::inv's hardware seed
 // could not be reproduced off the array. The harness bounds its error against a true divide. Meow.
 constexpr unsigned RECIP_MAGIC = 0x7EF311C7u;
-constexpr int      RECIP_STEPS = 4;
+constexpr int      RECIP_STEPS = 3;   // 2 ULP of a true divide; 4 steps gave 1 ULP for 25 more bundles a group. Meow.
 
 } // namespace wagroup
 

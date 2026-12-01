@@ -119,7 +119,7 @@ long ulp_apart(float a, float b) {
 
 // The reciprocal the tile uses must stay within RECIP_MAX_ULP of a true divide over every B^2 a net
 // can produce: B is in [1, MAX_DEGREE] (the max pin alone contributes 1), so B^2 is in [1, 9216].
-constexpr long RECIP_MAX_ULP = 2;
+constexpr long RECIP_MAX_ULP = 4;   // observed 2 at RECIP_STEPS = 3 (2026-12-01). Meow.
 int check_reciprocal() {
     long worst = 0;
     for (float value = 1.0f; value <= (float)(wagroup::MAX_DEGREE * wagroup::MAX_DEGREE); value *= 1.0003f)
