@@ -30,11 +30,13 @@
 
 namespace {
 
-// Observed 2026-12-01 (see test/aie_gradient_check.sh's designs); a wrong gradient is orders of magnitude off.
+// Observed 2026-12-01 (fft_a, adaptec1, bigblue4): gradient rel_rms <= 4.6e-6, max error / rms <= 5.6e-5 (the bounds are
+// the PL CU harness's STRUCT tolerances); trajectory HPWL |rel| <= 1.3e-6, overflow |diff| <= 3.4e-6. A wrong gradient
+// is orders of magnitude off. Meow.
 constexpr double GRAD_RMS_TOL       = 1e-5;
 constexpr double GRAD_MAX_TOL       = 1e-3;
-constexpr double TRAJECTORY_HPWL_TOL = 1e-4;   // |rel| difference of the HPWL, every iteration
-constexpr double TRAJECTORY_OVFL_TOL = 1e-3;   // |abs| difference of the overflow, every iteration
+constexpr double TRAJECTORY_HPWL_TOL = 1e-5;   // |rel| difference of the HPWL, every iteration
+constexpr double TRAJECTORY_OVFL_TOL = 3e-5;   // |abs| difference of the overflow, every iteration
 
 enum class Unit { CU, AIE };
 
