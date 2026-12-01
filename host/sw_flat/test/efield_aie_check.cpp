@@ -33,8 +33,10 @@ namespace efield_aie = plalgo::efield_aie;
 namespace {
 
 constexpr double BOUND_DOUBLE = 1e-6, BOUND_FLOAT = 2e-5;
-// The AIE path (DSPLib cfloat FFT, x86sim): set from the observation on the three designs; see the report. Meow.
-constexpr double BOUND_AIE = 2e-5;
+// The AIE path (DSPLib cfloat FFT, x86sim). Observed 2026-12-01: 2.2e-07 .. 2.97e-07 on mgc_fft_a, adaptec1,
+// bigblue4 (REPORT_45_aie_field_math_20261201); ~10x margin. Tighter than efield_check's float-FFT bound for today's
+// efield_CU (2e-5); a wiring or framing defect is order 1. Meow.
+constexpr double BOUND_AIE = 3e-6;
 
 // The 8 lanes as the x86sim graph: each pass's frames go to <dir>/pass<p>/data/in<lane>.txt, x86simulator runs the
 // graph package <pkg> (FRAMES = 128 frames a lane), and the lanes' outputs come back from out<lane>.txt. Meow.
