@@ -84,7 +84,7 @@ x86sim, rel_rms vs `Placer::field_solve`:
 - `efield_check`'s float-FFT bound for today's kernel is 2e-5, so the new bound is tighter.
 - Today's card accuracy is 1.65e-6 / 3.4e-7 (noise map) and 2.0e-7 / 2.6e-7 (placement-like map), against field_solve_reference.
 
-The first x86sim run (efm_x1) used the 1-tile scaling kernels. Both kernel versions are bit-identical to the same model, so the field is the same. The rerun on the final kernels is efm_x2.
+The first x86sim run (efm_x1) used the 1-tile scaling kernels. The rerun on the final 4-tile kernels (efm_x2) gives the same numbers to every printed digit on all three designs, as expected from both versions being bit-identical to one model. That run was staged before the bound was tightened, so it printed 2e-5; every value is under 3e-6.
 
 ## 4. PL fabric: each kernel routed ALONE, same flow, 300 MHz
 Basis: `pl/synth/efield_CU/route/` and its twin `pl/synth/efield_aie_CU/route/`. Each kernel is linked alone, its streams looped back through a PL loopback kernel. Kernel-cell utilization comes from the routed dcp. Both builds: HLS at 300 MHz, link at 300 MHz, build02, 2026-12-01 (`efm_today_route`, `efm_aie_route`).
