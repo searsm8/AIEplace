@@ -168,7 +168,7 @@ void WaGroupTile::small_block(input_pktstream* in, output_pktstream* out, int de
     if (beats < MAX_BLOCK_BEATS)   // a short block leaves part of its last group unwritten: those nets are dead
         for (int p = 0; p < vectors; p++) chess_loop_range(1, MAX_VECTORS) chess_prepare_for_pipelining
             x_vec[p] = zeros;
-    for (int w = 0; w < words; w++) chess_loop_range(LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+    for (int w = 0; w < words; w++) chess_loop_range(LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining chess_unroll_loop(2)
         x_words[index[w]] = word_float(readincr(in));
 
     // pass A: per-group bbox; the running max / min restart on each group's first vector
@@ -235,10 +235,10 @@ void WaGroupTile::small_block(input_pktstream* in, output_pktstream* out, int de
     grad_words[DUMP] = 0.0f;
     writeHeader(out, 0, out_id);
     writeincr(out, CMD_SMALL); writeincr(out, tag); writeincr(out, degree | beats << 8);
-    for (int w = 0; w < words; w++) chess_loop_range(LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+    for (int w = 0; w < words; w++) chess_loop_range(LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining chess_unroll_loop(2)
         writeincr(out, grad_words[index[w]]);
     const float* __restrict hpwl = group_max[0];
-    for (int w = 0; w < groups * VEC; w++) chess_loop_range(VEC, MAX_GROUPS * VEC) chess_prepare_for_pipelining
+    for (int w = 0; w < groups * VEC; w++) chess_loop_range(VEC, MAX_GROUPS * VEC) chess_prepare_for_pipelining chess_unroll_loop(2)
         writeincr(out, hpwl[w], w == groups * VEC - 1);
 }
 
@@ -255,7 +255,7 @@ void WaGroupTile::large_net(input_pktstream* in, output_pktstream* out, int span
     int32*   __restrict offsets  = &offset_buf[0][0];
     const float* __restrict table = pair_table;
 
-    for (int w = 0; w < words; w++) chess_loop_range(2 * LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+    for (int w = 0; w < words; w++) chess_loop_range(2 * LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining chess_unroll_loop(2)
         x_words[w] = word_float(readincr(in));
     const int counts_low = readincr(in), counts_high = readincr(in);   // the counts beat follows the body
     readincr(in); readincr(in);
@@ -297,7 +297,7 @@ void WaGroupTile::large_net(input_pktstream* in, output_pktstream* out, int span
     float* __restrict grad_words = grad_buf;
     writeHeader(out, 0, out_id);
     writeincr(out, CMD_LARGE); writeincr(out, tag); writeincr(out, span);
-    for (int w = 0; w < words; w++) chess_loop_range(2 * LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining
+    for (int w = 0; w < words; w++) chess_loop_range(2 * LANES, MAX_BLOCK_WORDS) chess_prepare_for_pipelining chess_unroll_loop(2)
         writeincr(out, grad_words[w]);
     writeincr(out, ext_elem(fpsub(net_max, net_min), 0));
     writeincr(out, 0); writeincr(out, 0); writeincr(out, 0, true);
