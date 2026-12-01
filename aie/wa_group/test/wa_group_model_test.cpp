@@ -65,10 +65,24 @@ std::vector<float> relaxed_positions(const packer::Netlist& nl, int axis, unsign
     return pos;
 }
 
-void write_vector(FILE* file, const float* values) {
-    for (int i = 0; i < wagroup::VEC; i += 4)
-        std::fprintf(file, "%.9e %.9e %.9e %.9e\n", values[i], values[i + 1], values[i + 2], values[i + 3]);
+// AIE packet header as the PL writes it: id, type 0, source row/column all ones, odd parity in bit 31.
+uint32_t packet_header(unsigned id) {
+    uint32_t header = (id & 0x1F) | (0x1Fu << 16) | (0x7Fu << 21);
+    return header | (__builtin_popcount(header) % 2 ? 0u : 0x80000000u);
 }
+
+// A simulator PLIO file for a 128-bit packet stream: 4 words a line, "TLAST" before a packet's last line.
+struct PacketWriter {
+    FILE* file = nullptr;
+    bool open(const std::string& path) { file = std::fopen(path.c_str(), "w"); return file; }
+    void packet(const std::vector<uint32_t>& words) {
+        for (size_t w = 0; w < words.size(); w += wagroup::BEAT) {
+            if (w + wagroup::BEAT >= words.size()) std::fprintf(file, "TLAST\n");
+            std::fprintf(file, "%d %d %d %d\n", (int)words[w], (int)words[w + 1], (int)words[w + 2], (int)words[w + 3]);
+        }
+    }
+    ~PacketWriter() { if (file) std::fclose(file); }
+};
 
 } // namespace
 
@@ -91,15 +105,45 @@ int check_reciprocal() {
     return 0;
 }
 
+// The tile's table lookup (round-the-tie by the 2^23 magic, index -1 entry, zero entry) must equal
+// the floor rule value + f * slope on every index, with ties at the integers and both table ends.
+// Swept at 1/4096 steps plus every integer. Meow.
+int check_lut_rule(const wagroup::Config& config, const golden::Lut& lut) {
+    long mismatches = 0, checked = 0;
+    auto floor_rule = [&](float c) {
+        if (c >= (float)(config.lut_size - 1)) return 0.0f;   // (int) of a huge c is undefined
+        const int i = (int)c;
+        const float f = c - (float)i;
+        return lut.table[i] + (lut.table[i + 1] - lut.table[i]) * f;
+    };
+    auto check = [&](float c) {
+        checked++;
+        if (wagroup::float_bits(wagroup::lut_exp_index(config, c)) != wagroup::float_bits(floor_rule(c))) {
+            if (!mismatches) std::printf("lut rule: first mismatch at c = %.9g: %.9g vs %.9g\n", c, wagroup::lut_exp_index(config, c), floor_rule(c));
+            mismatches++;
+        }
+    };
+    for (int k = 0; k <= (config.lut_size + 4) * 4096; k++) check((float)k / 4096.0f);
+    for (float c : {1e3f, 1e6f, 3e38f}) check(c);
+    std::printf("lut rule: %ld of %ld indices differ from the floor rule (bound 0)\n", mismatches, checked);
+    if (mismatches) { std::printf("FAIL: lut rule\n"); return 1; }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     packer::Netlist nl;
     std::string emit_dir;
+    std::vector<unsigned> packet_ids = {0};
     int max_groups = 1 << 30;
     bool real = false;
     for (int i = 1; i < argc; i++) {
         if (!std::strcmp(argv[i], "--netlist") && i + 1 < argc) { nl = packer::read_netlist(argv[++i]); real = true; }
         else if (!std::strcmp(argv[i], "--groups") && i + 1 < argc) max_groups = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--emit") && i + 1 < argc) emit_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--ids") && i + 1 < argc) {
+            packet_ids.clear();
+            for (char* token = std::strtok(argv[++i], ","); token; token = std::strtok(nullptr, ",")) packet_ids.push_back((unsigned)std::atoi(token));
+        }
     }
     if (!real) nl = fixture::build_synthetic(7);
 
@@ -107,8 +151,7 @@ int main(int argc, char** argv) {
     wagroup::Config config;
     config.inv_gamma    = 1.0f / golden::GAMMA;
     config.inv_lut_step = lut.inv_step;
-    config.lut_size     = lut.size;
-    config.lut          = lut.table;
+    config.set_lut(lut.table);
 
     std::vector<Group> groups = make_groups(nl);
     const bool full_design = max_groups >= (int)groups.size();
@@ -118,28 +161,27 @@ int main(int argc, char** argv) {
         groups = sampled;
     }
 
-    FILE* input_file = nullptr; FILE* expected_file = nullptr;
+    PacketWriter input, expected;
     if (!emit_dir.empty()) {
-        input_file    = std::fopen((emit_dir + "/input.dat").c_str(), "w");
-        expected_file = std::fopen((emit_dir + "/expected.dat").c_str(), "w");
-        if (!input_file || !expected_file) { std::fprintf(stderr, "cannot write into %s\n", emit_dir.c_str()); return 2; }
-        float config_vector[wagroup::VEC] = {config.inv_gamma, config.inv_lut_step, (float)config.lut_size, 0, 0, 0, 0, 0};
-        write_vector(input_file, config_vector);
-        for (int v = 0; v < wagroup::lut_vectors(config.lut_size); v++) {
-            float lut_vector[wagroup::VEC] = {};
-            for (int lane = 0; lane < wagroup::VEC; lane++)
-                if (v * wagroup::VEC + lane < config.lut_size) lut_vector[lane] = config.lut[v * wagroup::VEC + lane];
-            write_vector(input_file, lut_vector);
+        if (!input.open(emit_dir + "/input.dat") || !expected.open(emit_dir + "/expected.dat")) {
+            std::fprintf(stderr, "cannot write into %s\n", emit_dir.c_str()); return 2;
+        }
+        for (unsigned id : packet_ids) {
+            std::vector<uint32_t> words = {packet_header(id), (uint32_t)wagroup::CMD_CONFIG, 0, (uint32_t)lut.size,
+                                           wagroup::float_bits(config.inv_gamma), wagroup::float_bits(config.inv_lut_step), 0, 0};
+            for (int i = 0; i < wagroup::lut_words(lut.size); i++) words.push_back(i < lut.size ? wagroup::float_bits(lut.table[i]) : 0);
+            input.packet(words);
         }
     }
 
-    int failures = check_reciprocal();
+    int failures = check_reciprocal() + check_lut_rule(config, lut);
     long lookups = 0, interior = 0, cutoff = 0, padded_lanes = 0;
     for (int axis = 0; axis < 2; axis++) {
         const std::vector<float> node_pos = relaxed_positions(nl, axis, 100 + axis);
         std::vector<double> node_grad(nl.movable.size(), 0.0);
         long hpwl_mismatches = 0;
         std::vector<char> in_groups(nl.nets.size(), 0);
+        int group_index = 0;
         for (const Group& group : groups) {
             std::vector<float> x((size_t)group.degree * wagroup::VEC, 0.0f), grad(x.size()), hpwl(wagroup::VEC);
             for (int lane = 0; lane < wagroup::VEC; lane++) {
@@ -169,15 +211,16 @@ int main(int argc, char** argv) {
                             else if ((int)index_float > 0) interior++;
                         }
             }
-            if (axis == 0 && input_file) {
-                float group_vector[wagroup::VEC] = {(float)group.degree, 0, 0, 0, 0, 0, 0, 0};
-                write_vector(input_file, group_vector);
-                for (int j = 0; j < group.degree; j++) {
-                    write_vector(input_file, &x[j * wagroup::VEC]);
-                    write_vector(expected_file, &grad[j * wagroup::VEC]);
-                }
-                write_vector(expected_file, hpwl.data());
+            if (axis == 0 && input.file) {
+                const uint32_t tag = (uint32_t)group_index;
+                std::vector<uint32_t> in_words = {packet_header(packet_ids[group_index % packet_ids.size()]), (uint32_t)group.degree, tag, 0};
+                std::vector<uint32_t> out_words = {0, (uint32_t)group.degree, tag, 0};
+                for (size_t w = 0; w < x.size(); w++) { in_words.push_back(wagroup::float_bits(x[w])); out_words.push_back(wagroup::float_bits(grad[w])); }
+                for (float value : hpwl) out_words.push_back(wagroup::float_bits(value));
+                input.packet(in_words);
+                expected.packet(out_words);
             }
+            group_index++;
         }
         // golden over exactly the nets this run packed
         std::vector<int> all_nets;
@@ -204,11 +247,7 @@ int main(int argc, char** argv) {
     if (interior_share < MIN_INTERIOR_LOOKUP) { std::printf("FAIL: positions do not exercise the table interior\n"); failures++; }
     if (cutoff_share < MIN_CUTOFF_LOOKUP)     { std::printf("FAIL: positions never reach the cutoff branch\n"); failures++; }
 
-    if (input_file) {
-        float end_vector[wagroup::VEC] = {0, 0, 0, 0, 0, 0, 0, 0};
-        write_vector(input_file, end_vector);
-        std::fclose(input_file); std::fclose(expected_file);
-    }
+    if (input.file) for (unsigned id : packet_ids) input.packet({packet_header(id), (uint32_t)wagroup::CMD_END, 0, 0});
     std::printf(failures ? "FAIL\n" : "PASS\n");
     return failures ? 1 : 0;
 }

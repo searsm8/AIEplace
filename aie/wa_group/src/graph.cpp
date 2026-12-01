@@ -1,30 +1,27 @@
-// graph.cpp -- one wa_group tile between a PLIO in and a PLIO out, for simulation (WaGroupGraph).
-// The real design runs ~25 of these behind packet splitters; one is enough to verify the kernel and
-// time a group. The call ends on the stream's degree-0 vector, so the graph runs once. Meow.
+// graph.cpp -- simulation top: SIM_TILES wa_group tiles behind one PLIO pair. The kernels return on
+// CMD_END, so graph.run(1) processes the whole input file once. Meow.
 
 #include <adf.h>
-#include "wa_group_kernel.h"
+#include "wa_group_graph.h"
 
-using namespace adf;
+#ifndef SIM_TILES
+#define SIM_TILES 2
+#endif
 
-class WaGroupGraph : public graph {
+class WaGroupSim : public adf::graph {
 public:
-    kernel wa_kernel;
-    input_plio  pl_in;
-    output_plio pl_out;
-
-    WaGroupGraph() {
-        wa_kernel = kernel::create(wa_group_kernel);
-        pl_in  = input_plio::create("wa_in",   plio_128_bits, "data/input.dat");
-        pl_out = output_plio::create("wa_out", plio_128_bits, "output.dat");
-        connect<stream>(pl_in.out[0], wa_kernel.in[0]);
-        connect<stream>(wa_kernel.out[0], pl_out.in[0]);
-        source(wa_kernel) = "wa_group_kernel.cpp";
-        runtime<ratio>(wa_kernel) = 0.9;
+    adf::input_plio  pl_in;
+    adf::output_plio pl_out;
+    WaGroupFanout<SIM_TILES> fanout;
+    WaGroupSim() {
+        pl_in  = adf::input_plio::create("wa_in",   adf::plio_128_bits, "data/input.dat");
+        pl_out = adf::output_plio::create("wa_out", adf::plio_128_bits, "output.dat");
+        adf::connect<>(pl_in.out[0], fanout.in);
+        adf::connect<>(fanout.out, pl_out.in[0]);
     }
 };
 
-WaGroupGraph wa_graph;
+WaGroupSim wa_graph;
 
 #if defined(__AIESIM__) || defined(__X86SIM__)
 int main(void) {
