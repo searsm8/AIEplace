@@ -43,3 +43,12 @@ From [[PLAN_45_aie_offload_20261102.md]]: the first 8-row batch after load is ex
 3. Stand-in experiment for congestion (above) on the build server.
 4. If both look good: PL pump (DDR -> gather -> stream, delay FIFO, scatter) with sw_emu bit-exactness vs the model; packer group assignment (bank conflicts, hazard distance); sw_flat sums switch.
 5. Card: ramp test above, then `wa_group` through a PL pump.
+
+## Update 2026-12-01 (session aie-hpwl-grad, branch claude/aie-hpwl-grad-38318e)
+**Done and verified:**
+- Tile takes the PL's own record order (small blocks of <=8 beats, one large net per packet, counts beat after the body; contract `pl/src/format/wa_group_format.hpp`), regroups by a per-degree table. Exp: packed (value, slope) table, floor by the 2^23 magic (no software float->int), one fpselect16, fpmac. Model == floor rule on 1M indices.
+- Bit-exact vs model in x86sim AND aiesimulator (300 adaptec1 packets, 2 tiles, packet switching). AIE1 fpmac is two-rounding (confirmed).
+- PL pump `pl/src/modules/hpwl_gradient_aie_CU.hpp` (gather/scatter as the CU, 4 PLIOs, reorder buffers so scatter keeps record order). Tier 1 `pl/test/hpwl_gradient_aie_CU_test` (threads + model answering out of order): synthetic, fft_a, adaptec1, bigblue4 (3 chunks) PASS, rel_rms <= 1.1e-6 vs double golden, HPWL bit-exact, bit-identical under another answer order.
+**Cycles (aiesim, before the __restrict/udiv fix):** ~348 cycles per small-block pin-vector (pass B 154 bundles, C 48, per-group 190, software udiv 60/pv). Root cause found with a micro probe (`test/micro_pipe.cpp`, `test/micro_pipe.sh`): AIE1 VFPMUL/VFPMAC take x only from ya/yd, so chained fp ops serialise at ~1 op per 3-4 cycles; unrolling/pipelining hints do not help. Floor for ~45 fp ops/pv is ~150 cycles. A re-measure of the __restrict + table version was launched (remote_aiesim.sh) but not read.
+**Not done:** pump csynth (II=1 fix for the round-robin state applied, run launched, not read); graph with 4 PLIOs x K tiles + AIE region claim (C8 holds cols 0-7 rows 0-5); sw_flat float comparison + 30-iteration trajectory (plan: model on test/record_stream_check.cpp; device_loop.hpp is still a skeleton, so the trajectory needs a gradient hook in Placer); routing at 250 MHz; card run; final REPORT.
+**Tools:** `remote_compile.sh` (4 min, loop body sizes from the listing + chess "pipelining has not succeeded" warnings in Work/aie/<tile>/<tile>.log), `remote_aiesim.sh` (per-run scratch dir), `test/hot_pcs.py`, `test/loop_bundles.py`. Meow.

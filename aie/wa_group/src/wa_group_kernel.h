@@ -29,6 +29,7 @@ private:
     alignas(32) float group_neg_cpg[MAX_GROUPS][wagroup::VEC], group_cmg[MAX_GROUPS][wagroup::VEC];
     alignas(32) int32 large_mask[MAX_VECTORS];
     alignas(32) int16 word_index[wagroup::MAX_SMALL + 1][wagroup::MAX_BLOCK_WORDS];
+    int32 nets_per_beat_table[wagroup::MAX_SMALL + 1];
     alignas(32) float pair_table[(wagroup::LUT_MAX + 1) * wagroup::PAIR_FLOATS];
     float inv_gamma = 0.0f, inv_lut_step = 0.0f, last_index = 0.0f;
 

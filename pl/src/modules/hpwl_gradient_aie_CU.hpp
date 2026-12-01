@@ -201,6 +201,12 @@ static void pump_loop(hls::stream<pinrec::RecordBeat>& records, int num_beats, c
     uint32_t packet_header_word = 0, packet_tag = 0, packet_argument = 0;
     int large_done = 0;
     uint64_t large_counts = 0;
+    // the tile round robins in registers for the loop: through the by-reference cursor they were a memory
+    // and broke II=1 (HLS 200-880). Meow.
+    int tile_next[AIE_PLIOS];
+#pragma HLS ARRAY_PARTITION variable=tile_next complete dim=0
+    for (int p = 0; p < AIE_PLIOS; p++) tile_next[p] = cursor.tile[p];
+    int plio_next = cursor.plio;
 
 pump:
     while (scatter_pos < num_beats) {
@@ -311,7 +317,7 @@ pump:
                 }
             } else {
                 const bool opens = packet_left == 0;
-                const int p = opens ? cursor.plio : packet_plio;
+                const int p = opens ? plio_next : packet_plio;
                 int beats = 0;
                 if (large) beats = group - pinrec::NET_DEGREES_PROCESSED + 2;   // span
                 else       beats = group_end_REG[group] - issue_pos < wagroup::MAX_BLOCK_BEATS ? group_end_REG[group] - issue_pos
@@ -319,15 +325,15 @@ pump:
                 const bool room = ring_room && !send[p].full() && (!opens || in_flight[p] + beats <= RB_ROWS);
                 if (room) {
                     if (opens) {
-                        const int tile = cursor.tile[p];
+                        const int tile = tile_next[p];
                         packet_plio = p;
                         packet_left = beats;
                         packet_header_word = aie_packet_header((uint32_t)tile);
                         packet_tag = (uint32_t)rb_write[p];
                         packet_argument = large ? (uint32_t)beats : (uint32_t)((group + pinrec::MIN_NET_DEGREE) | beats << 8);
                         rb_write[p] = (rb_write[p] + beats) & (RB_ROWS - 1);
-                        cursor.tile[p] = tile + 1 == AIE_TILES_PER_PLIO ? 0 : tile + 1;
-                        cursor.plio = p + 1 == AIE_PLIOS ? 0 : p + 1;
+                        tile_next[p] = tile + 1 == AIE_TILES_PER_PLIO ? 0 : tile + 1;
+                        plio_next = p + 1 == AIE_PLIOS ? 0 : p + 1;
                         large_done = 0;
                         large_counts = 0;
                     }
@@ -374,6 +380,8 @@ pump:
         end_entry.end = true;
         send[p].write(end_entry);
     }
+    for (int p = 0; p < AIE_PLIOS; p++) cursor.tile[p] = tile_next[p];
+    cursor.plio = plio_next;
     chunk_hpwl_fixed = hpwl_sum;
 }
 
@@ -399,10 +407,12 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     read_records(records_DDR, num_beats, records);
     pump_loop(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, send, from_aie, grad_URAM,
               first_fixed_slot, cursor, chunk_hpwl_fixed);
-    for (int p = 0; p < AIE_PLIOS; p++) {
-#pragma HLS UNROLL
-        plio_serializer(send[p], to_aie[p]);
-    }
+    // written out: a loop is not a canonical DATAFLOW statement (HLS 214-114)
+    static_assert(AIE_PLIOS == 4, "one serializer call per PLIO");
+    plio_serializer(send[0], to_aie[0]);
+    plio_serializer(send[1], to_aie[1]);
+    plio_serializer(send[2], to_aie[2]);
+    plio_serializer(send[3], to_aie[3]);
 #endif
 }
 
