@@ -291,7 +291,9 @@ receive:
             }
         }
 
-        if (head_ready && !rows.full()) {
+        // blocking write, no full() test: the test and the write sat stages apart around the row read (HLS
+        // 200-880). A full rows stream stalls this receiver only while its row waits at the scatter. Meow.
+        if (head_ready) {
             RowBeat out;
             for (int c = 0; c < wagroup::BEAT; c++)
                 for (int w = 0; w < wagroup::BEAT; w++) out.g[c * wagroup::BEAT + w] = rb[c][rb_read][w];

@@ -87,6 +87,9 @@ void aie_model(hls::stream<PlioBeat> to_aie[AIE_PLIOS], hls::stream<PlioBeat> fr
             if (!count) continue;
             idle = false;
             const int t = ready[rng() % count];
+            // release only an answer that fits: one thread serves every PLIO, and a blocking write into a full
+            // from_aie[p] would stop the others, which on the array run independently. Meow.
+            if (from_aie[p].size() + (int)(pending[p][t].front().size() / wagroup::BEAT) > 64) continue;
             const std::vector<uint32_t> out = pending[p][t].front();
             pending[p][t].pop_front();
             if (seq[p][t].front() < last_released_seq[p]) stats.out_of_order++;
