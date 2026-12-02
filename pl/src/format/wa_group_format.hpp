@@ -29,6 +29,8 @@
 //               last beat. Answer: head, s gradient beats, [HPWL, 0, 0, 0].
 //   CMD_CONFIG  arg = lut_size. Body [inv_gamma, inv_lut_step, 0, 0] then the LUT padded to a beat
 //               (lut[i] = exp(-i * step)). No answer. Sent to every tile whenever gamma changes.
+//   CMD_FLUSH   no body; the tile answers with the head beat alone. The pump sends one to every tile at a
+//               chunk's end: a PLIO's answer receiver stops once all its tiles have answered it.
 //   CMD_END     ends the kernel call (simulation only; on the card the tiles run forever). Meow.
 
 namespace wagroup {
@@ -46,6 +48,7 @@ constexpr int LUT_MAX    = 256;   // the PL's GRAD_LUT_MAX; every host table is 
 constexpr int CMD_END    = 0;
 constexpr int CMD_SMALL  = 1;
 constexpr int CMD_LARGE  = 2;
+constexpr int CMD_FLUSH  = 3;
 constexpr int CMD_CONFIG = -1;
 
 constexpr int lut_words(int lut_size) { return (lut_size + BEAT - 1) / BEAT * BEAT; }

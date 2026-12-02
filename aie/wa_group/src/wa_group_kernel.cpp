@@ -312,6 +312,10 @@ void WaGroupTile::run(input_pktstream* __restrict in, output_pktstream* __restri
         const int argument = readincr(in);
         if (command == CMD_END) break;
         if (command == CMD_CONFIG)     configure(in, argument);
+        else if (command == CMD_FLUSH) {   // the answer is the head beat alone, in order behind this tile's other answers
+            writeHeader(out, 0, out_id);
+            writeincr(out, CMD_FLUSH); writeincr(out, tag); writeincr(out, 0, true);
+        }
         else if (command == CMD_SMALL) small_block(in, out, argument & 0xFF, argument >> 8, tag, out_id);
         else                           large_net(in, out, argument, tag, out_id);
     }

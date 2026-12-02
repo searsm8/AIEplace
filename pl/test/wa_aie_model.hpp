@@ -41,6 +41,11 @@ void aie_model(hls::stream<PlioBeat> to_aie[AIE_PLIOS], hls::stream<PlioBeat> fr
         wagroup::Config& c = config[p][tile];
         std::vector<float> body;
         for (size_t w = 4; w < words.size(); w++) body.push_back(wagroup::bits_float(words[w]));
+        if (command == wagroup::CMD_FLUSH) {
+            pending[p][tile].push_back({0, (uint32_t)wagroup::CMD_FLUSH, tag, 0});
+            seq[p][tile].push_back(issued_seq[p]++);
+            return;
+        }
         if (command == wagroup::CMD_CONFIG) {
             c.inv_gamma = body[0];
             c.inv_lut_step = body[1];
