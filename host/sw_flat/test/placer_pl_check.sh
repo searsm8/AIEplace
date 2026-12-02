@@ -23,7 +23,7 @@ FIELD=${FIELD:-device}
 [[ -z $FIELD ]] && FIELD=device
 DESIGNS=("$@")
 [[ ${#DESIGNS[@]} -eq 0 ]] && DESIGNS=(ispd2015/mgc_fft_a ispd2005/adaptec1 ispd2005/bigblue4)
-MUTANTS=(${MUTANTS-no_restore stale_momentum skip_swap lambda_after_schedule stale_field gather_axes_swapped rho_region})
+MUTANTS=(${MUTANTS-no_restore stale_momentum skip_swap lambda_after_schedule stale_field gather_axes_swapped rho_region hpwl_before_step})
 
 R24=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import wa_fixed_quality as q; print(q.R24N36)" 2>/dev/null)
 [[ $R24 == name=R24n36,* ]] || { echo "FAIL: could not read the R24n36 widths from wa_fixed_quality.py"; exit 1; }

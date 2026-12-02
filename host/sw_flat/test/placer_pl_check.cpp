@@ -88,7 +88,8 @@ pp::Mutant mutant_from_env()
     const std::pair<const char*, pp::Mutant> names[] = {
         {"no_restore", pp::Mutant::NO_RESTORE}, {"stale_momentum", pp::Mutant::STALE_MOMENTUM}, {"skip_swap", pp::Mutant::SKIP_SWAP},
         {"lambda_after_schedule", pp::Mutant::LAMBDA_AFTER_SCHEDULE}, {"stale_field", pp::Mutant::STALE_FIELD},
-        {"gather_axes_swapped", pp::Mutant::GATHER_AXES_SWAPPED}, {"rho_region", pp::Mutant::RHO_REGION}};
+        {"gather_axes_swapped", pp::Mutant::GATHER_AXES_SWAPPED}, {"rho_region", pp::Mutant::RHO_REGION},
+        {"hpwl_before_step", pp::Mutant::HPWL_BEFORE_STEP}};
     for (const auto& [n, m] : names) if (!std::strcmp(name, n)) return m;
     fprintf(stderr, "placer_pl_check: unknown PLACER_PL_MUTANT %s\n", name);
     exit(2);
@@ -279,7 +280,7 @@ int main(int argc, char** argv)
                 row = row_bind = 0;
                 row_iteration = t.iteration;
             }
-            row += t.bind_us + t.run_us + t.scalars_us;
+            row += t.bind_us + t.wait_us + t.scalars_us;   // wait, not run: HPWL runs beside the deposit and field. Meow.
             row_bind += t.bind_us;
             if (t.iteration >= 2) per_stage[(int)t.stage].push_back(t.run_us);
         }

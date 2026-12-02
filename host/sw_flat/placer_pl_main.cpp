@@ -70,9 +70,10 @@ int main(int argc, char** argv)
     const double seconds = std::chrono::duration<double>(clock::now() - start).count();
 
     std::ofstream launches(fs::path(cfg.output_dir) / "placer_pl_launches.csv");
-    launches << "iteration,stage,bind_us,run_us,scalars_us\n";
+    launches << "iteration,stage,bind_us,run_us,wait_us,scalars_us\n";
     for (const pp::LaunchTimes& t : loop.times())
-        launches << t.iteration << ',' << pp::stage_name(t.stage) << ',' << t.bind_us << ',' << t.run_us << ',' << t.scalars_us << '\n';
+        launches << t.iteration << ',' << pp::stage_name(t.stage) << ',' << t.bind_us << ',' << t.run_us << ',' << t.wait_us << ','
+                 << t.scalars_us << '\n';
     std::ofstream rows(fs::path(cfg.output_dir) / "placer_pl_iterations.csv");
     rows << "iteration,wall_us,positions_us,field_us,schedule_us\n";
     for (const auto& [k, us] : iteration_us) {

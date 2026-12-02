@@ -1,10 +1,11 @@
 // placer_pl_loop.cpp -- the placement loop on the placer_pl xclbin (placer_pl_loop.hpp). Built with -DPLACER_PL_XRT it
-// can also drive the three kernels through XRT; without it only their g++ models are available. Meow.
+// can also drive the four kernels through XRT; without it only their g++ models are available. Meow.
 
 #include "placer_pl_loop.hpp"
 
 #include "../../pl/test/tier1_stub.hpp"   // PL_TIER1_STUB + hls::stream stand-in, BEFORE the modules
 #include "placer_pl.cpp"
+#include "hpwl_gradient_pl.cpp"
 #include "../../pl/synth/density_CU/density_CU_top.cpp"
 #include "borrowed_fusion.hpp"
 #include "density_inputs.hpp"
@@ -38,7 +39,7 @@ namespace sw_flat::placer_pl {
 
 const char* stage_name(Stage stage)
 {
-    static const char* NAMES[] = {"step+hpwl", "hpwl", "deposit", "field", "gather_x", "gather_y", "combine"};
+    static const char* NAMES[] = {"step", "hpwl", "deposit", "field", "gather_x", "gather_y", "combine"};
     return NAMES[(int)stage];
 }
 
@@ -47,10 +48,11 @@ namespace {
 using pinrec::LANES;
 using pinrec::SlotBeat;
 
-enum Kernel { K_PLACER, K_DENSITY, K_FIELD, NUM_KERNELS };
+enum Kernel { K_PLACER, K_HPWL, K_DENSITY, K_FIELD, NUM_KERNELS };
 Kernel kernel_of(Stage stage)
 {
     switch (stage) {
+    case Stage::HPWL: return K_HPWL;
     case Stage::DEPOSIT: case Stage::GATHER_X: case Stage::GATHER_Y: return K_DENSITY;
     case Stage::FIELD: return K_FIELD;
     default: return K_PLACER;
@@ -100,11 +102,28 @@ auto placer_arguments(const Args& a, const Constants& c, Ref&& ref)   // pl/src/
 {
     auto cur  = [&](int field) { return ref(state_buffer(a.current_set, field)); };
     auto next = [&](int field) { return ref(state_buffer(1 - a.current_set, field)); };
+    return std::make_tuple(
+        a.phase_mask, c.num_chunks, ref(CHUNKS), ref(OWNERS), ref(FUSED_OPS),
+        c.filler_beat_offset, c.num_filler_beats, ref(MOVABLE),
+        ref(a.zero_force ? ZERO_FORCE : FORCE_X), ref(a.zero_force ? ZERO_FORCE : FORCE_Y),
+        cur(NODE_X), cur(NODE_Y), cur(PROBE_X), cur(PROBE_Y), cur(GRAD_X), cur(GRAD_Y),
+        next(NODE_X), next(NODE_Y), next(PROBE_X), next(PROBE_Y), next(GRAD_X), next(GRAD_Y),
+        a.combined_scratch ? ref(SCRATCH_X) : next(GRAD_X),   // combined_x, combined_y: COMBINE writes over next's gradient
+        a.combined_scratch ? ref(SCRATCH_Y) : next(GRAD_Y),
+        ref(INV_PRECOND), ref(SLOT_WORDS), ref(SLOT_TABLE), c.num_table_rows,
+        a.step.step_length, a.step.momentum_coeff, a.step.lambda_area_coef, a.step.precond_enabled, a.step.step_from_norms,
+        ref(NORMS));
+}
+
+// pl/src/hpwl_gradient_pl.cpp: the next probe positions into the next gradient. Meow.
+template <class Ref>
+auto hpwl_arguments(const Args& a, const Constants& c, Ref&& ref)
+{
+    auto next = [&](int field) { return ref(state_buffer(1 - a.current_set, field)); };
     return std::tuple_cat(
         std::make_tuple(
-            a.phase_mask, c.num_chunks,
-            ref(CHUNKS), ref(GROUP_ENDS),
-            ref(RECORDS), ref(RECORDS),   // hpwl reads alternate 4 KB blocks of the records on two ports
+            c.num_chunks, ref(CHUNKS), ref(GROUP_ENDS),
+            ref(RECORDS), ref(RECORDS),   // the gradient reads alternate 4 KB blocks of the records on two ports
             ref(MACRO_BEATS), ref(MACRO_OFFSETS), ref(OFFSET_TABLE), c.offset_table_size_x, c.offset_table_size_y,
             ref(EXP_LUT), c.lut_size, c.offset_bits),
 #ifdef PL_WA_FIXED
@@ -113,17 +132,7 @@ auto placer_arguments(const Args& a, const Constants& c, Ref&& ref)   // pl/src/
 #else
         std::make_tuple(a.inv_gamma, a.inv_lut_step),
 #endif
-        std::make_tuple(
-            ref(HPWL_TOTALS), ref(OWNERS), ref(FUSED_OPS),
-            c.filler_beat_offset, c.num_filler_beats, ref(MOVABLE),
-            ref(a.zero_force ? ZERO_FORCE : FORCE_X), ref(a.zero_force ? ZERO_FORCE : FORCE_Y),
-            cur(NODE_X), cur(NODE_Y), cur(PROBE_X), cur(PROBE_Y), cur(GRAD_X), cur(GRAD_Y),
-            next(NODE_X), next(NODE_Y), next(PROBE_X), next(PROBE_Y), next(GRAD_X), next(GRAD_Y),
-            a.combined_scratch ? ref(SCRATCH_X) : next(GRAD_X),   // combined_x, combined_y: COMBINE writes over next's gradient
-            a.combined_scratch ? ref(SCRATCH_Y) : next(GRAD_Y),
-            ref(INV_PRECOND), ref(SLOT_WORDS), ref(SLOT_TABLE), c.num_table_rows,
-            a.step.step_length, a.step.momentum_coeff, a.step.lambda_area_coef, a.step.precond_enabled, a.step.step_from_norms,
-            ref(NORMS)));
+        std::make_tuple(next(PROBE_X), next(PROBE_Y), next(GRAD_X), next(GRAD_Y), ref(HPWL_TOTALS)));
 }
 
 // pl/synth/density_CU/density_CU_top.cpp: the next probe positions (STEP wrote them); chunks' first num_chunks entries
@@ -152,6 +161,7 @@ void for_each_kernel_arguments(const Args& a, const Constants& c, F&& f)
 {
     auto id = [](Buffer b) { return b; };
     f(K_PLACER, placer_arguments(a, c, id));
+    f(K_HPWL, hpwl_arguments(a, c, id));
     f(K_DENSITY, density_arguments(a, c, id));
     f(K_FIELD, field_arguments(a, c, id));
 }
@@ -184,8 +194,9 @@ public:
 
 namespace {
 
-// The three kernels compiled into this process: the same C++ their v++ kernels are built from, the AIE FFT a
-// software stand-in (efield_model). Meow.
+// The four kernels compiled into this process: the same C++ their v++ kernels are built from, the AIE FFT a
+// software stand-in (efield_model). start() runs a kernel to its end, so a launch left running (HPWL) is already done
+// when the next one starts. Meow.
 class ModelBackend : public Backend {
     // A buffer as a kernel's parameter type: any pointer, or the stub's burst_maxi. Meow.
     struct HostRef {
@@ -213,6 +224,7 @@ public:
     void start(Kernel kernel) override {
         auto r = [&](Buffer b) { return ref(b); };
         if (kernel == K_PLACER) std::apply(::placer_pl, placer_arguments(args, constants, r));   // the kernel, not this namespace
+        else if (kernel == K_HPWL) std::apply(hpwl_gradient_pl, hpwl_arguments(args, constants, r));
         else if (kernel == K_DENSITY) std::apply(density_CU_top, density_arguments(args, constants, r));
         else stream_faults += efield_model(static_cast<SlotBeat*>(ref(FIELD).data), constants.forward_scale);
     }
@@ -220,10 +232,10 @@ public:
 };
 
 #ifdef PLACER_PL_XRT
-// The three kernels of placer_pl.xclbin. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C); under
+// The four kernels of placer_pl.xclbin. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C); under
 // XCL_EMULATION_MODE it is the emulator. Every scalar is its own port (sw_emu cannot pass a struct). Meow.
 class XrtBackend : public Backend {
-    static constexpr const char* NAMES[NUM_KERNELS] = {"placer_pl", "density_CU_top", "efield_CU_top"};
+    static constexpr const char* NAMES[NUM_KERNELS] = {"placer_pl", "hpwl_gradient_pl", "density_CU_top", "efield_CU_top"};
     xrt::device device;
     xrt::uuid uuid;
     xrt::kernel kernels[NUM_KERNELS];
@@ -238,7 +250,7 @@ public:
             kernels[k] = xrt::kernel(device, uuid, NAMES[k]);
             runs[k] = xrt::run(kernels[k]);
         }
-        // The two all-m_axi kernels: the binding table must have every argument. Meow.
+        // The all-m_axi kernels: the binding table must have every argument. Meow.
         for_each_kernel_arguments(Args{}, constants, [&](Kernel k, auto&& table) {
             if (k == K_FIELD) return;
             const int table_size = (int)std::tuple_size_v<std::decay_t<decltype(table)>>;
@@ -269,6 +281,7 @@ public:
         auto r = [&](Buffer b) { return bos[b]; };
         auto set = [&](auto&& table) { for_each_indexed(table, [&](int index, auto& value) { runs[kernel].set_arg(index, value); }); };
         if (kernel == K_PLACER) set(placer_arguments(a, c, r));
+        else if (kernel == K_HPWL) set(hpwl_arguments(a, c, r));
         else if (kernel == K_DENSITY) set(density_arguments(a, c, r));
         else set(field_arguments(a, c, r));
     }
@@ -526,15 +539,49 @@ void PlacerPlLoop::run_kernel(Stage stage, const Args& args)
     start = std::chrono::steady_clock::now();
     backend->start(kernel);
     backend->wait(kernel);
-    t.run_us = micros_since(start);
+    t.run_us = t.wait_us = micros_since(start);
     start = std::chrono::steady_clock::now();
     if (stage == Stage::DEPOSIT) backend->read(OVERFLOW_EXCESS, &overflow_excess, sizeof overflow_excess);
-    if (kernel == K_PLACER) {
-        if (args.phase_mask & PHASES_HPWL) backend->read(HPWL_TOTALS, hpwl_totals, sizeof hpwl_totals);
-        backend->read(NORMS, norms.data(), bytes_of(norms));
-    }
+    if (kernel == K_PLACER) backend->read(NORMS, norms.data(), bytes_of(norms));
     t.scalars_us = micros_since(start);
     launch_times.push_back(t);
+}
+
+// HPWL reads only the next probe positions, which nothing writes until the next STEP, and writes only the next
+// gradient and its totals, which only COMBINE and the schedule read: so it runs beside the deposit and the field, and
+// wait_hpwl comes before either reader. Meow.
+void PlacerPlLoop::start_hpwl()
+{
+    Args a;
+    a.inv_gamma = host.inv_gamma;
+    a.inv_lut_step = 1.0f / (PL_LUT_STEP_NORM * host.gamma);
+#ifdef PL_WA_FIXED
+    a.wa = wa_fixed_scalars(host.gamma, PL_LUT_STEP_NORM, host.die_w, host.die_h, host.exp_lut.size());
+#endif
+    a.current_set = current_set;
+    hpwl_launch = LaunchTimes{};
+    hpwl_launch.iteration = host.iteration;
+    hpwl_launch.stage = Stage::HPWL;
+    auto start = std::chrono::steady_clock::now();
+    backend->bind(K_HPWL, a, constants);
+    hpwl_launch.bind_us = micros_since(start);
+    hpwl_start = std::chrono::steady_clock::now();
+    backend->start(K_HPWL);
+    hpwl_running = true;
+}
+
+void PlacerPlLoop::wait_hpwl()
+{
+    if (!hpwl_running) return;
+    const auto blocked = std::chrono::steady_clock::now();
+    backend->wait(K_HPWL);
+    hpwl_launch.wait_us = micros_since(blocked);
+    hpwl_launch.run_us = micros_since(hpwl_start);
+    hpwl_running = false;
+    const auto start = std::chrono::steady_clock::now();
+    backend->read(HPWL_TOTALS, hpwl_totals, sizeof hpwl_totals);
+    hpwl_launch.scalars_us = micros_since(start);
+    launch_times.push_back(hpwl_launch);
 }
 
 // The deposit into RHO and the field solve from it: efield_CU_top, or the host's Placer::field_solve on the device's
@@ -586,23 +633,24 @@ void PlacerPlLoop::deposit_and_field()
     field_solves++;
 }
 
-// STEP (unless `with_step` is false: iteration zero) and HPWL x, y on placer_pl, then the deposit and the field. Meow.
+// STEP on placer_pl (unless `with_step` is false: iteration zero), then HPWL started on hpwl_gradient_pl and left
+// running while the deposit and the field run. Meow.
 void PlacerPlLoop::step_hpwl(bool with_step, float step_length, int step_from_norms)
 {
-    Args a;
-    a.phase_mask = (with_step ? phase_bit(PHASE_STEP) : 0) | PHASES_HPWL;
-    a.inv_gamma = host.inv_gamma;
-    a.inv_lut_step = 1.0f / (PL_LUT_STEP_NORM * host.gamma);
-#ifdef PL_WA_FIXED
-    a.wa = wa_fixed_scalars(host.gamma, PL_LUT_STEP_NORM, host.die_w, host.die_h, host.exp_lut.size());
-#endif
-    a.step.step_length = step_length;
-    a.step.momentum_coeff = host.momentum_coeff;
-    a.step.lambda_area_coef = host.precond_coef * host.density_weight;   // update_precond_weights' product
-    a.step.precond_enabled = host.cfg.enable_preconditioning;
-    a.step.step_from_norms = step_from_norms;
-    a.current_set = current_set;
-    run_kernel(a.phase_mask == PHASES_HPWL ? Stage::HPWL : Stage::STEP_HPWL, a);
+    const bool hpwl_first = mutant == Mutant::HPWL_BEFORE_STEP && host.iteration == 3;
+    if (hpwl_first) { start_hpwl(); wait_hpwl(); }
+    if (with_step) {
+        Args a;
+        a.phase_mask = phase_bit(PHASE_STEP);
+        a.step.step_length = step_length;
+        a.step.momentum_coeff = host.momentum_coeff;
+        a.step.lambda_area_coef = host.precond_coef * host.density_weight;   // update_precond_weights' product
+        a.step.precond_enabled = host.cfg.enable_preconditioning;
+        a.step.step_from_norms = step_from_norms;
+        a.current_set = current_set;
+        run_kernel(Stage::STEP, a);
+    }
+    if (!hpwl_first) start_hpwl();
     deposit_and_field();
 }
 
@@ -621,6 +669,7 @@ void PlacerPlLoop::gather(int axis, float force_lambda)
 
 void PlacerPlLoop::combine(bool zero_force, bool combined_scratch)
 {
+    wait_hpwl();   // COMBINE reads the gradient
     Args a;
     a.phase_mask = PHASES_COMBINE;
     a.current_set = current_set;
@@ -714,6 +763,7 @@ void PlacerPlLoop::initialization()
 // only fill the trace and the next STEP's BB step (formed on the device). Meow.
 bool PlacerPlLoop::close_iteration()
 {
+    wait_hpwl();   // the schedule reads the HPWL
     HostTimes& t = host_time();
     const StopReason row_stop_reason = host.stop_reason;
 

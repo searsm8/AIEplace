@@ -1,19 +1,21 @@
 #ifndef SW_FLAT_PLACER_PL_LOOP_HPP
 #define SW_FLAT_PLACER_PL_LOOP_HPP
 
-// placer_pl_loop.hpp -- sw_flat's placement loop on the placer_pl xclbin (#45, 2026-11-26): three kernels, every
+// placer_pl_loop.hpp -- sw_flat's placement loop on the placer_pl xclbin (#45, 2026-11-26): four kernels, every
 // per-iteration slot pass and the field solve on the device, data between them in shared DDR buffers. The host keeps
 // sw_flat's own schedule and stop test (a Placer whose state it feeds from the device's scalars). Derived from
 // device_loop.{hpp,cpp}, which drives the one-kernel pl/src/top.cpp.
 //
-//   placer_pl        pl/src/placer_pl.cpp            STEP, HPWL x / y, COMBINE x / y
-//   density_CU_top   pl/synth/density_CU/            the deposit (rho, overflow excess); the gather, one axis a launch
-//   efield_CU_top    pl/synth/efield_CU/ + AIE FFT   Ex, Ey from rho
+//   placer_pl          pl/src/placer_pl.cpp            STEP, COMBINE x / y
+//   hpwl_gradient_pl   pl/src/hpwl_gradient_pl.cpp     HPWL and the WL gradient, x then y
+//   density_CU_top     pl/synth/density_CU/            the deposit (rho, overflow excess); the gather, one axis a launch
+//   efield_CU_top      pl/synth/efield_CU/ + AIE FFT   Ex, Ey from rho
 //
-// One iteration (field on) is six launches: STEP + HPWL x, y; deposit; field; gather x; gather y; COMBINE x, y. Between
-// the field and the gathers the host reads the HPWL and the excess and runs the schedule; the gathers take the lambda
-// from before the schedule moved it. The field solve is the device's (FieldSolve::DEVICE) or, for the bit-exact
-// gate, the host's Placer::field_solve on the device's rho (FieldSolve::HOST).
+// One iteration (field on) is seven launches: STEP; HPWL, started and left running beside the deposit and the field;
+// gather x; gather y; COMBINE x, y. The host waits for HPWL before it reads the HPWL and the excess and runs the
+// schedule (between the field and the gathers), and before any COMBINE; the gathers take the lambda from before the
+// schedule moved it. The field solve is the device's (FieldSolve::DEVICE) or, for the bit-exact gate, the host's
+// Placer::field_solve on the device's rho (FieldSolve::HOST).
 //
 //   initialization()      the initial placement, iteration zero's gradient / deposit / field, lambda_0, the BB
 //                         estimate's trial step, then step 1
@@ -25,6 +27,7 @@
 
 #include "placer/placer.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -32,20 +35,21 @@
 
 namespace sw_flat::placer_pl {
 
-class Backend;   // the g++ models of the three kernels, or the xrt::kernels; placer_pl_loop.cpp
+class Backend;   // the g++ models of the four kernels, or the xrt::kernels; placer_pl_loop.cpp
 
 enum class FieldSolve { DEVICE, HOST };
 
 // What one launch ran: a kernel and the stage of the iteration it is. Meow.
-enum class Stage { STEP_HPWL, HPWL, DEPOSIT, FIELD, GATHER_X, GATHER_Y, COMBINE, NUM_STAGES };
+enum class Stage { STEP, HPWL, DEPOSIT, FIELD, GATHER_X, GATHER_Y, COMBINE, NUM_STAGES };
 const char* stage_name(Stage stage);
 
 // Microseconds per launch, by what the host spends them on. Meow.
 struct LaunchTimes {
     int    iteration = 0;
-    Stage  stage = Stage::STEP_HPWL;
+    Stage  stage = Stage::STEP;
     double bind_us = 0;        // the kernel arguments (set_arg)
-    double run_us = 0;         // start to wait's return
+    double run_us = 0;         // start to wait's return: for HPWL this spans the deposit and field it overlaps
+    double wait_us = 0;        // the host blocked in wait: run_us, except for HPWL
     double scalars_us = 0;     // HPWL totals, norms or the overflow excess back
 };
 
@@ -58,7 +62,9 @@ struct HostTimes {
 };
 
 // Host-side and interface mistakes the check must catch (placer_pl_check). Never set outside it. Meow.
-enum class Mutant { NONE, NO_RESTORE, STALE_MOMENTUM, SKIP_SWAP, LAMBDA_AFTER_SCHEDULE, STALE_FIELD, GATHER_AXES_SWAPPED, RHO_REGION };
+// HPWL_BEFORE_STEP: the gradient kernel started before STEP has written the probe positions it reads. Meow.
+enum class Mutant { NONE, NO_RESTORE, STALE_MOMENTUM, SKIP_SWAP, LAMBDA_AFTER_SCHEDULE, STALE_FIELD, GATHER_AXES_SWAPPED, RHO_REGION,
+                    HPWL_BEFORE_STEP };
 
 // One SlotState of the device, slot-major per axis: what read_state returns. Meow.
 struct DeviceState { std::vector<float> node[2], probe[2], grad[2]; };
@@ -77,7 +83,7 @@ struct Constants {
 
 class PlacerPlLoop {
 public:
-    // `host` has run setup(). xclbin "" runs the three kernels as their g++ models in this process. Meow.
+    // `host` has run setup(). xclbin "" runs the four kernels as their g++ models in this process. Meow.
     PlacerPlLoop(Placer& host, const std::string& xclbin, FieldSolve field_solve, Mutant mutant = Mutant::NONE);
     ~PlacerPlLoop();
 
@@ -107,7 +113,9 @@ public:
 private:
     void upload();
     void run_kernel(Stage stage, const Args& args);
-    void step_hpwl(bool with_step, float step_length, int step_from_norms);   // [STEP +] HPWL, then deposit and field
+    void start_hpwl();   // HPWL on the next probe positions, left running
+    void wait_hpwl();    // its end and its totals; a no-op when none is running
+    void step_hpwl(bool with_step, float step_length, int step_from_norms);   // [STEP,] HPWL started, deposit and field
     void deposit_and_field();
     void gathers_and_combine(float force_lambda);
     void gather(int axis, float force_lambda);
@@ -129,6 +137,9 @@ private:
     int field_solves = 0;
     std::vector<float> norms;          // the device's norms buffer after the last launch (plalgo::NUM_NORMS)
     int64_t hpwl_totals[2] = {0, 0};
+    bool hpwl_running = false;
+    LaunchTimes hpwl_launch;           // the running HPWL's, until wait_hpwl
+    std::chrono::steady_clock::time_point hpwl_start;
     uint64_t overflow_excess = 0;
     std::vector<float> probe_image[2];
     std::vector<LaunchTimes> launch_times;

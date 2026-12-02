@@ -1,10 +1,10 @@
 # analyze.tcl <routed.dcp> <out_dir>: the placer_pl xclbin's routed numbers, per kernel (density_kernel/analyze.tcl for
-# three kernels): setup slack of the paths ending in each kernel whatever its clock, failing and near endpoints, hold,
+# four kernels): setup slack of the paths ending in each kernel whatever its clock, failing and near endpoints, hold,
 # utilization flat and by hierarchy; then the clocks, the device utilization, the Pblocks and congestion. Meow.
 lassign $argv dcp out
 open_checkpoint $dcp
 report_clocks -file ${out}/clocks.rpt
-foreach name {placer_pl_1 density_CU_top_1 efield_CU_top_1} {
+foreach name {placer_pl_1 hpwl_gradient_pl_1 density_CU_top_1 efield_CU_top_1} {
     set k [lindex [get_cells -hier -filter "NAME =~ *${name} && IS_PRIMITIVE == 0"] 0]
     set to [get_cells -hier -filter "NAME =~ $k/*"]
     set th [open ${out}/${name}.txt w]
