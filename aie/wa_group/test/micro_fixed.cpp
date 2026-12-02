@@ -219,6 +219,153 @@ void fixed_pass_r2(int groups) {
     }
 }
 
+// v3: the exp work split out of the sum loop. d -> t -> a per pin-vector carries nothing between
+// iterations, so the compiler may overlap them; x2 hands it two independent pin-vectors an iteration
+// (separate offset slots, so their scalar loads do not wait on each other's stores). The sums then
+// run in their own short loop (sum_side). Int (R24 recipe) and float (wa_group_kernel's exp_pair, one
+// side) side by side. Meow.
+alignas(32) static int32 d_buf[MAX_VECTORS * VEC];
+alignas(32) static float fd_buf[MAX_VECTORS * VEC], fa_buf[MAX_VECTORS * VEC];
+
+void int_exp_x1(int vectors, int d_shift, int lut_shift) {
+    const ivec* __restrict d_vec = (const ivec*)d_buf;
+    ivec* __restrict t_out = (ivec*)t_buf[0];
+    ivec* __restrict a_out = (ivec*)a_buf[0];
+    int32* __restrict offsets = &offset_buf[0][0];
+    const float* __restrict table = pair_table;
+    const ivec d_sat = splat_i(123456789), lut_mult = splat_i(9876543), t_last = splat_i(241 << 20);
+    for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+        ivec t, a;
+        lut_exp_fixed(d_vec[p], d_sat, d_shift, lut_mult, lut_shift, t_last, table, offsets + p * VEC, t, a);
+        t_out[p] = t; a_out[p] = a;
+    }
+}
+void int_exp_x2(int vectors, int d_shift, int lut_shift) {
+    const ivec* __restrict d_vec = (const ivec*)d_buf;
+    ivec* __restrict t_out = (ivec*)t_buf[0];
+    ivec* __restrict a_out = (ivec*)a_buf[0];
+    int32* __restrict offsets = &offset_buf[0][0];
+    const float* __restrict table = pair_table;
+    const ivec d_sat = splat_i(123456789), lut_mult = splat_i(9876543), t_last = splat_i(241 << 20);
+    for (int p = 0; p < vectors; p += 2) chess_loop_range(1, MAX_VECTORS / 2) chess_prepare_for_pipelining {
+        ivec t0, a0, t1, a1;
+        lut_exp_fixed(d_vec[p],     d_sat, d_shift, lut_mult, lut_shift, t_last, table, offsets + p * VEC,       t0, a0);
+        lut_exp_fixed(d_vec[p + 1], d_sat, d_shift, lut_mult, lut_shift, t_last, table, offsets + (p + 1) * VEC, t1, a1);
+        t_out[p] = t0; a_out[p] = a0; t_out[p + 1] = t1; a_out[p + 1] = a1;
+    }
+}
+
+// The float kernel's exp_pair, one side. Meow.
+inline __attribute__((always_inline))
+v8float float_exp(v8float d, v8float inv_lut_step, v8float last_index, const float* __restrict table, int32* __restrict offsets) {
+    const v8float half = aie::broadcast<float, VEC>(0.5f), round_magic = aie::broadcast<float, VEC>(8388608.0f);
+    const v8float index_magic = aie::broadcast<float, VEC>(8388609.0f), offset_shift = aie::broadcast<float, VEC>(8388608.0f - 524288.0f);
+    const ivec magic_bits = splat_i((int32)0x49000000u);
+    const v8float c = fpmin(fpmul(d, inv_lut_step), last_index);
+    const v8float t = fpadd(fpadd(c, half), round_magic);
+    const v8float f = fpsub(c, fpsub(t, index_magic));
+    aie::store_v(offsets, aie::sub(fvec(fpsub(t, offset_shift)).cast_to<int32>(), magic_bits));
+    v32float entries = undef_v32float();
+#define WA_GATHER_LANE(lane) entries = upd_v(entries, lane, *(const v4float*)((const char*)table + offsets[lane]));
+    WA_GATHER_LANE(0) WA_GATHER_LANE(1) WA_GATHER_LANE(2) WA_GATHER_LANE(3)
+    WA_GATHER_LANE(4) WA_GATHER_LANE(5) WA_GATHER_LANE(6) WA_GATHER_LANE(7)
+#undef WA_GATHER_LANE
+    const v16float split = fpselect16(0xF0F0, entries, 0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
+    return fpmac(ext_w(split, 0), ext_w(split, 1), f);
+}
+void float_exp_x1(int vectors) {
+    const v8float* __restrict d_vec = (const v8float*)fd_buf;
+    v8float* __restrict a_out = (v8float*)fa_buf;
+    int32* __restrict offsets = &offset_buf[0][0];
+    const float* __restrict table = pair_table;
+    const v8float inv_step = aie::broadcast<float, VEC>(20.0f), last = aie::broadcast<float, VEC>(240.0f);
+    for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining
+        a_out[p] = float_exp(d_vec[p], inv_step, last, table, offsets + p * VEC);
+}
+void float_exp_x2(int vectors) {
+    const v8float* __restrict d_vec = (const v8float*)fd_buf;
+    v8float* __restrict a_out = (v8float*)fa_buf;
+    int32* __restrict offsets = &offset_buf[0][0];
+    const float* __restrict table = pair_table;
+    const v8float inv_step = aie::broadcast<float, VEC>(20.0f), last = aie::broadcast<float, VEC>(240.0f);
+    for (int p = 0; p < vectors; p += 2) chess_loop_range(1, MAX_VECTORS / 2) chess_prepare_for_pipelining {
+        const v8float a0 = float_exp(d_vec[p],     inv_step, last, table, offsets + p * VEC);
+        const v8float a1 = float_exp(d_vec[p + 1], inv_step, last, table, offsets + (p + 1) * VEC);
+        a_out[p] = a0; a_out[p + 1] = a1;
+    }
+}
+
+// The sums alone, after the exp loop: B and C per group with the restart select (int). Meow.
+void int_sum_side(int vectors, int degree) {
+    const ivec* __restrict t_in = (const ivec*)t_buf[0];
+    const ivec* __restrict a_in = (const ivec*)a_buf[0];
+    ivec* __restrict b_sum = (ivec*)g_bp;
+    ivec* __restrict c_sum = (ivec*)g_cp;
+    const ivec zeros = splat_i(0);
+    int pin = 0, group = 0;
+    ivec sum_b = zeros, sum_c = zeros;
+    for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+        const ivec a = a_in[p];
+        const bool first = pin == 0;
+        sum_b = aie::add(restart(first, sum_b, zeros), a);
+        sum_c = aie::add(restart(first, sum_c, zeros), aie::mul(a, aie::downshift(t_in[p], 5)).to_vector<int32>(15));
+        b_sum[group] = sum_b; c_sum[group] = sum_c;
+        const bool wrap = pin + 1 == degree;
+        group += wrap;
+        pin = wrap ? 0 : pin + 1;
+    }
+}
+
+// v4: the table offsets go vector -> scalar register by ext_elem, not through a store and 8 scalar loads,
+// to test whether that memory round trip is what keeps the x1 loops at 51 / 71 cycles with mostly NOPs. Meow.
+void float_exp_reg_x1(int vectors) {
+    const v8float* __restrict d_vec = (const v8float*)fd_buf;
+    v8float* __restrict a_out = (v8float*)fa_buf;
+    const float* __restrict table = pair_table;
+    const v8float inv_step = aie::broadcast<float, VEC>(20.0f), last = aie::broadcast<float, VEC>(240.0f);
+    const v8float half = aie::broadcast<float, VEC>(0.5f), round_magic = aie::broadcast<float, VEC>(8388608.0f);
+    const v8float index_magic = aie::broadcast<float, VEC>(8388609.0f), offset_shift = aie::broadcast<float, VEC>(8388608.0f - 524288.0f);
+    const ivec magic_bits = splat_i((int32)0x49000000u);
+    for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+        const v8float c = fpmin(fpmul(d_vec[p], inv_step), last);
+        const v8float t = fpadd(fpadd(c, half), round_magic);
+        const v8float f = fpsub(c, fpsub(t, index_magic));
+        const v8int32 off = aie::sub(fvec(fpsub(t, offset_shift)).cast_to<int32>(), magic_bits);
+        v32float entries = undef_v32float();
+#define WA_GATHER_LANE(lane) entries = upd_v(entries, lane, *(const v4float*)((const char*)table + ext_elem(off, lane)));
+        WA_GATHER_LANE(0) WA_GATHER_LANE(1) WA_GATHER_LANE(2) WA_GATHER_LANE(3)
+        WA_GATHER_LANE(4) WA_GATHER_LANE(5) WA_GATHER_LANE(6) WA_GATHER_LANE(7)
+#undef WA_GATHER_LANE
+        const v16float split = fpselect16(0xF0F0, entries, 0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
+        a_out[p] = fpmac(ext_w(split, 0), ext_w(split, 1), f);
+    }
+}
+void int_exp_reg_x1(int vectors, int d_shift, int lut_shift) {
+    const ivec* __restrict d_vec = (const ivec*)d_buf;
+    ivec* __restrict t_out = (ivec*)t_buf[0];
+    ivec* __restrict a_out = (ivec*)a_buf[0];
+    const float* __restrict table = pair_table;
+    const ivec d_sat = splat_i(123456789), lut_mult = splat_i(9876543), t_last = splat_i(241 << 20);
+    for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+        const ivec d = d_vec[p];
+        const auto saturated = aie::ge(d, d_sat);
+        ivec t = aie::mul(aie::downshift(d, d_shift), lut_mult).to_vector<int32>(lut_shift);
+        t = aie::select(aie::min(t, t_last), t_last, saturated);
+        const ivec index = aie::downshift(t, 20);
+        const ivec frac = aie::sub(t, aie::upshift(index, 20));
+        const v8int32 off = aie::upshift(index, 4);
+        v32float entries = undef_v32float();
+#define WA_GATHER_LANE(lane) entries = upd_v(entries, lane, *(const v4float*)((const char*)table + ext_elem(off, lane)));
+        WA_GATHER_LANE(0) WA_GATHER_LANE(1) WA_GATHER_LANE(2) WA_GATHER_LANE(3)
+        WA_GATHER_LANE(4) WA_GATHER_LANE(5) WA_GATHER_LANE(6) WA_GATHER_LANE(7)
+#undef WA_GATHER_LANE
+        const v16float split = fpselect16(0xF0F0, entries, 0, 0x0000C840, 0x0000D951, 16, 0xC8400000, 0xD9510000);
+        const ivec lo = fvec(ext_w(split, 0)).cast_to<int32>(), delta = fvec(ext_w(split, 1)).cast_to<int32>();
+        a_out[p] = aie::sub(lo, aie::mul(delta, frac).to_vector<int32>(20));
+        t_out[p] = t;
+    }
+}
+
 void micro_kernel(input_stream<int32>* __restrict in, output_stream<int32>* __restrict out) {
     const int degree = readincr(in), vectors = readincr(in), d_shift = readincr(in), lut_shift = readincr(in);
     fixed_pass_a(vectors, degree);
@@ -228,5 +375,12 @@ void micro_kernel(input_stream<int32>* __restrict in, output_stream<int32>* __re
     fixed_pass_b_side(vectors, degree, d_shift, lut_shift, 0);
     fixed_pass_b_side(vectors, degree, d_shift, lut_shift, 1);
     fixed_pass_r2((vectors + degree - 1) / degree);
+    int_exp_x1(vectors, d_shift, lut_shift);
+    int_exp_x2(vectors, d_shift, lut_shift);
+    float_exp_x1(vectors);
+    float_exp_x2(vectors);
+    int_sum_side(vectors, degree);
+    float_exp_reg_x1(vectors);
+    int_exp_reg_x1(vectors, d_shift, lut_shift);
     writeincr(out, grad_buf[0]);
 }
