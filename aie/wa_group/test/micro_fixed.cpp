@@ -366,6 +366,34 @@ void int_exp_reg_x1(int vectors, int d_shift, int lut_shift) {
     }
 }
 
+// v5: exp with no table. exp(-d/gamma) = 2^-s, s = d log2(e) / gamma clamped at 24 (below that a is 0 for
+// the sums). n = floor(s) by the 2^23 magic, f = s - n in [0, 1), 2^-f by a degree-5 Horner polynomial,
+// 2^-n built straight into the exponent bits: (127 - n) << 23. Coefficients are Taylor placeholders: this
+// measures cost; a minimax fit and its error bound come after. Meow.
+void float_poly_x1(int vectors) {
+    const v8float* __restrict d_vec = (const v8float*)fd_buf;
+    v8float* __restrict a_out = (v8float*)fa_buf;
+    const v8float scale = aie::broadcast<float, VEC>(28.85f), s_max = aie::broadcast<float, VEC>(24.0f);
+    const v8float floor_magic = aie::broadcast<float, VEC>(8388608.0f - 0.5f), magic = aie::broadcast<float, VEC>(8388608.0f);
+    const v8float c5 = aie::broadcast<float, VEC>(-0.0013333558f), c4 = aie::broadcast<float, VEC>(0.0096181291f);
+    const v8float c3 = aie::broadcast<float, VEC>(-0.0555041087f), c2 = aie::broadcast<float, VEC>(0.2402265070f);
+    const v8float c1 = aie::broadcast<float, VEC>(-0.6931471806f), c0 = aie::broadcast<float, VEC>(1.0f);
+    const ivec magic_bits = splat_i((int32)0x4B000000u), one_bits = splat_i(127);
+    for (int p = 0; p < vectors; p++) chess_loop_range(2, MAX_VECTORS) chess_prepare_for_pipelining {
+        const v8float s = fpmin(fpmul(d_vec[p], scale), s_max);
+        const v8float t = fpadd(s, floor_magic);
+        const v8float f = fpsub(s, fpsub(t, magic));
+        v8float poly = fpmac(c4, c5, f);
+        poly = fpmac(c3, poly, f);
+        poly = fpmac(c2, poly, f);
+        poly = fpmac(c1, poly, f);
+        poly = fpmac(c0, poly, f);
+        const ivec n = aie::sub(fvec(t).cast_to<int32>(), magic_bits);
+        const ivec pow_bits = aie::upshift(aie::sub(one_bits, n), 23);
+        a_out[p] = fpmul(poly, pow_bits.cast_to<float>());
+    }
+}
+
 void micro_kernel(input_stream<int32>* __restrict in, output_stream<int32>* __restrict out) {
     const int degree = readincr(in), vectors = readincr(in), d_shift = readincr(in), lut_shift = readincr(in);
     fixed_pass_a(vectors, degree);
@@ -382,5 +410,6 @@ void micro_kernel(input_stream<int32>* __restrict in, output_stream<int32>* __re
     int_sum_side(vectors, degree);
     float_exp_reg_x1(vectors);
     int_exp_reg_x1(vectors, d_shift, lut_shift);
+    float_poly_x1(vectors);
     writeincr(out, grad_buf[0]);
 }
