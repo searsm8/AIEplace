@@ -7,14 +7,14 @@
 // scatter-adds the gradients that come back, in the same record order, exactly as wa_gradient does.
 // Same arguments and chunk loop as hpwl_gradient_CU, plus the PLIO streams.
 //
-// Per chunk, a DATAFLOW region of six processes:
+// Per chunk, a DATAFLOW region of twelve processes:
 //   read_records         DDR -> record beats (one burst read)
-//   pump_loop            one II=1 loop doing three jobs a cycle, so its flow control stays local:
-//     issue                gather a record beat and hand it to a PLIO's packet FIFO (blocks of up to
-//                          8 beats of one degree, or one large net, per packet; tiles round robin)
-//     receive              the four PLIOs' answer beats -> per-PLIO reorder buffers, HPWL quantized
-//     scatter              the oldest record beat's gradients, once its row is back, -> grad_URAM
+//   gather_beats         record beat -> its 16 pin positions (pos_URAM + pin offset)
+//   issue_loop           gathered beat -> a PLIO's packet FIFO (blocks of up to 8 beats of one degree, or one
+//                        large net, per packet; PLIOs and tiles round robin) and the ring, in record order
 //   plio_serializer x4   packet FIFO -> 128-bit PLIO beats (head, 4 data beats, large-net counts)
+//   answer_receiver x4   one PLIO's answer beats -> its reorder buffer -> rows in issue order; HPWL quantized
+//   scatter_loop         the oldest ring entry, once its row is back -> merge -> grad_URAM; credit to issue
 // The scatter follows the record stream's order, whatever order the tiles finish in, so the
 // packer's bank rule (B4) and hazard spacing (B5, L6) hold for it as they do in hpwl_gradient_CU,
 // and every gradient sums in the same order on every run. Meow.
@@ -329,39 +329,28 @@ receive:
     hpwl_out.write(hpwl_sum);
 }
 
-// Issue and scatter, one record beat each a cycle at most:
-//   issue    the next gathered beat into its packet's send FIFO (blocks of up to 8 beats of one degree, or one
-//            large net, per packet; PLIOs and tiles round robin; a PLIO takes a packet only while its reorder
-//            buffer has room), and onto the ring; after the last beat, a CMD_FLUSH to every tile
-//   scatter  the oldest ring entry, once its PLIO's receiver has released its row: merge, then scatter-add into
-//            grad_URAM, as wa_gradient (packer rules B3, B4)
-// The scatter follows the record stream's order, whatever order the tiles finish in. Meow.
-static void pump_loop(hls::stream<GatheredBeat>& gathered, int num_beats, int offset_bits,
-                      hls::stream<SendEntry> send[AIE_PLIOS], hls::stream<RowBeat> rows[AIE_PLIOS],
-                      hls::stream<int64_t> hpwl_in[AIE_PLIOS],
-                      float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot, PumpCursor& cursor,
-                      int64_t& chunk_hpwl_fixed) {
-    // The ring is a FIFO with its oldest entry held in `head`: indexed in BRAM, the scatter's advance waited on the
-    // read (HLS 200-880 on scatter_pos at 400 MHz). Meow.
-    hls::stream<RingEntry> ring;
-#pragma HLS STREAM variable=ring depth=RING_BEATS
-#ifdef PL_TIER1_THREADS
-    ring.set_capacity(RING_BEATS);   // ring_count assumes the pragma depth
-#endif
-    RingEntry head;
-    bool have_head = false;
-    // Entries in the ring, counted here: ring.full() at issue and ring.read() at the scatter are two ends of one
-    // FIFO in one loop, and HLS could not schedule both every cycle (HLS 200-880). The margin covers the FIFO's
-    // own write-to-read latency. Meow.
-    int ring_count = 0;
+// The pump is two processes joined by the ring (record beats in issue order) and the freed stream (the PLIO of
+// each scattered row: issue's credit back). In one loop, issue's choice (open a packet? which PLIO? room?) and
+// scatter's (is the head's row back?) chained through one pipeline enable: 13-16 logic levels, 5.5-6.0 ns routed
+// against 4.0 at 250 MHz (route 7 and its kernel-only runs, 2026-12-03). Meow.
 
-    int rb_write[AIE_PLIOS] = {0, 0, 0, 0}, in_flight[AIE_PLIOS] = {0, 0, 0, 0};
+// Issue: the next gathered beat into its packet's send FIFO (blocks of up to 8 beats of one degree, or one large
+// net, per packet; PLIOs and tiles round robin; a PLIO takes a packet only while its reorder buffer has room), and
+// onto the ring; after the last beat, a CMD_FLUSH to every tile. Meow.
+static void issue_loop(hls::stream<GatheredBeat>& gathered, int num_beats, hls::stream<SendEntry> send[AIE_PLIOS],
+                       hls::stream<RingEntry>& ring, hls::stream<uint8_t>& freed, PumpCursor& cursor) {
+    // reorder-buffer rows each PLIO can still take; a scattered row comes back through `freed`
+    int credit[AIE_PLIOS] = {RB_ROWS, RB_ROWS, RB_ROWS, RB_ROWS};
+#pragma HLS ARRAY_PARTITION variable=credit complete dim=0
+    int rb_write[AIE_PLIOS] = {0, 0, 0, 0};
 #pragma HLS ARRAY_PARTITION variable=rb_write complete dim=0
-#pragma HLS ARRAY_PARTITION variable=in_flight complete dim=0
 
     GatheredBeat pending;
     bool have_pending = false;
-    int issue_pos = 0, scatter_pos = 0, flushes_sent = 0;
+    int issue_pos = 0, flushes_sent = 0, sent_beats = 0, returned_beats = 0;
+    // `packet_open` and `issue_plio` are settled the cycle before they are used: the issue test starts from
+    // flip-flops, not from a compare on packet_left and a PLIO mux. Meow.
+    bool packet_open = false;
     int packet_left = 0, packet_plio = 0;   // beats left in the open small block / large net (counted by real beats)
     uint32_t packet_header_word = 0, packet_tag = 0, packet_argument = 0;
     int large_done = 0;
@@ -372,81 +361,31 @@ static void pump_loop(hls::stream<GatheredBeat>& gathered, int num_beats, int of
 #pragma HLS ARRAY_PARTITION variable=tile_next complete dim=0
     for (int p = 0; p < AIE_PLIOS; p++) tile_next[p] = cursor.tile[p];
     int plio_next = cursor.plio;
+    int issue_plio = plio_next;
     constexpr int ALL_FLUSHES = AIE_PLIOS * AIE_TILES_PER_PLIO;
 
     bool done = false;
-pump:
+issue:
     while (!done) {
 #pragma HLS PIPELINE II=1
-#pragma HLS DEPENDENCE variable=grad_URAM type=inter direction=RAW distance=pinrec::HAZARD_DISTANCE dependent=true
-        // exit on the counts as they stood at the start of the iteration (one idle iteration at the end): read
-        // directly, the exit waited on the scatter's advance (HLS 200-880 on scatter_pos at 400 MHz). Meow.
-        done = scatter_pos == num_beats && flushes_sent == ALL_FLUSHES;
+        done = issue_pos == num_beats && flushes_sent == ALL_FLUSHES;
+        int returned_plio = -1;
+        if (!freed.empty()) { returned_plio = freed.read(); returned_beats++; }
 
-        // ================= scatter: the oldest record beat, once its row is back =================
-        bool row_there[AIE_PLIOS];
-#pragma HLS ARRAY_PARTITION variable=row_there complete dim=0
-        for (int p = 0; p < AIE_PLIOS; p++) row_there[p] = !rows[p].empty();
-        const bool scatter_now = have_head && head.sent && row_there[head.plio];
-        const bool consumed = have_head && (!head.sent || row_there[head.plio]);
-        int freed_plio = -1;
-        if (scatter_now) {
-            const int p = head.plio;
-            RowBeat row;
-            if (p == 0) row = rows[0].read();
-            else if (p == 1) row = rows[1].read();
-            else if (p == 2) row = rows[2].read();
-            else row = rows[3].read();
-            freed_plio = p;
-            float g[pinrec::LANES];
-#pragma HLS ARRAY_PARTITION variable=g complete dim=0
-            for (int i = 0; i < pinrec::LANES; i++) g[i] = row.g[i];
-
-            // ---- merge then scatter-add, as wa_gradient (packer rules B3, B4) ----
-            const DecodedLanes d = decode_lanes(head.record, offset_bits);
-            bool same_as_next[pinrec::LANES];
-#pragma HLS ARRAY_PARTITION variable=same_as_next complete dim=0
-            for (int i = 0; i < pinrec::LANES; i++)
-                same_as_next[i] = i + 1 < pinrec::LANES && !d.empty[i] && d.slot_idx[i] == d.slot_idx[i + 1];
-            for (int step = 1; step < pinrec::LANES; step *= 2) {
-                float next_g[pinrec::LANES];
-#pragma HLS ARRAY_PARTITION variable=next_g complete dim=0
-                for (int i = 0; i < pinrec::LANES; i++) {
-                    const bool joined = i + step < pinrec::LANES && !d.empty[i] && d.slot_idx[i] == d.slot_idx[i + step];
-                    next_g[i] = joined ? scatter_add(g[i], g[i + step]) : g[i];
-                }
-                for (int i = 0; i < pinrec::LANES; i++) g[i] = next_g[i];
-            }
-            for (int b = 0; b < pinrec::BANKS; b++) {
-                bool     hit = false;
-                uint32_t at = 0;
-                float    add = 0.0f;
-                for (int i = 0; i < pinrec::LANES; i++) {
-                    const bool run_head = i == 0 || !same_as_next[i - 1];
-                    if (run_head && !d.empty[i] && d.slot_idx[i] < (uint32_t)first_fixed_slot && d.slot_idx[i] % pinrec::BANKS == (uint32_t)b) {
-                        hit = true; at = d.slot_idx[i] / pinrec::BANKS; add = g[i];
-                    }
-                }
-                if (hit) grad_URAM[b][at] = scatter_add(grad_URAM[b][at], add);
-            }
-        }
-
-        // ================= issue: the pending beat into its packet; then the flushes =================
         int taken_plio = -1;
-        bool issued = false;
-        const bool ring_room = ring_count < RING_BEATS - 4;
         if (have_pending) {
             const bool large = pending.large;
             if (pending.pad) {
-                if (ring_room) {
+                if (!ring.full()) {
                     ring.write(RingEntry{pending.record, 0, false});
-                    issued = true;
+                    issue_pos++;
+                    have_pending = false;
                 }
             } else {
-                const bool opens = packet_left == 0;
-                const int p = opens ? plio_next : packet_plio;
+                const bool opens = !packet_open;
+                const int p = issue_plio;
                 const int beats = large ? pending.degree_or_span : pending.block_beats;   // span, or this block's beats
-                const bool room = ring_room && !send[p].full() && (!opens || in_flight[p] + beats <= RB_ROWS);
+                const bool room = !ring.full() && !send[p].full() && (!opens || credit[p] >= beats);
                 if (room) {
                     if (opens) {
                         const int tile = tile_next[p];
@@ -479,9 +418,13 @@ pump:
                     ring.write(RingEntry{pending.record, (uint8_t)p, true});
                     large_counts = counts;
                     large_done++;
+                    packet_open = packet_left != 1;
+                    if (packet_left == 1) issue_plio = plio_next;
                     packet_left--;
                     taken_plio = p;
-                    issued = true;
+                    issue_pos++;
+                    sent_beats++;
+                    have_pending = false;
                 }
             }
         } else if (issue_pos == num_beats && flushes_sent < ALL_FLUSHES) {
@@ -496,25 +439,95 @@ pump:
                 flushes_sent++;
             }
         }
-        if (issued) { issue_pos++; have_pending = false; }
-        if (consumed) { scatter_pos++; have_head = false; }
-        const bool refill = !have_head && !ring.empty();
-        if (refill) { head = ring.read(); have_head = true; }
-        ring_count += (issued ? 1 : 0) - (refill ? 1 : 0);
         if (!have_pending && issue_pos < num_beats && !gathered.empty()) { pending = gathered.read(); have_pending = true; }
 
         for (int p = 0; p < AIE_PLIOS; p++)
-            in_flight[p] += (taken_plio == p ? 1 : 0) - (freed_plio == p ? 1 : 0);
+            credit[p] += (returned_plio == p ? 1 : 0) - (taken_plio == p ? 1 : 0);
     }
     for (int p = 0; p < AIE_PLIOS; p++) {
         SendEntry end_entry = {};
         end_entry.end = true;
         send[p].write(end_entry);
     }
-    int64_t hpwl_sum = 0;
-    for (int p = 0; p < AIE_PLIOS; p++) hpwl_sum += hpwl_in[p].read();
+    // scatter returns a credit for every beat sent; take the rest so it never blocks on a full `freed`
+drain_credits:
+    while (returned_beats < sent_beats) {
+#pragma HLS PIPELINE II=1
+        freed.read();
+        returned_beats++;
+    }
     for (int p = 0; p < AIE_PLIOS; p++) cursor.tile[p] = tile_next[p];
     cursor.plio = plio_next;
+}
+
+// Scatter: the oldest ring entry, once its PLIO's receiver has released its row: merge, then scatter-add into
+// grad_URAM, as wa_gradient (packer rules B3, B4). It follows the record stream's order, whatever order the tiles
+// finish in. Meow.
+static void scatter_loop(hls::stream<RingEntry>& ring, int num_beats, int offset_bits, hls::stream<RowBeat> rows[AIE_PLIOS],
+                         hls::stream<uint8_t>& freed, hls::stream<int64_t> hpwl_in[AIE_PLIOS],
+                         float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot, int64_t& chunk_hpwl_fixed) {
+    // The oldest entry is held in `head`: indexed in BRAM, the scatter's advance waited on the read (HLS 200-880
+    // on scatter_pos at 400 MHz). Meow.
+    RingEntry head;
+    bool have_head = false;
+    int scatter_pos = 0;
+    bool done = false;
+scatter:
+    while (!done) {
+#pragma HLS PIPELINE II=1
+#pragma HLS DEPENDENCE variable=grad_URAM type=inter direction=RAW distance=pinrec::HAZARD_DISTANCE dependent=true
+        // exit on the count as it stood at the start of the iteration (one idle iteration at the end)
+        done = scatter_pos == num_beats;
+        bool row_there[AIE_PLIOS];
+#pragma HLS ARRAY_PARTITION variable=row_there complete dim=0
+        for (int p = 0; p < AIE_PLIOS; p++) row_there[p] = !rows[p].empty();
+        const bool scatter_now = have_head && head.sent && row_there[head.plio];
+        const bool consumed = have_head && (!head.sent || row_there[head.plio]);
+        if (scatter_now) {
+            const int p = head.plio;
+            RowBeat row;
+            if (p == 0) row = rows[0].read();
+            else if (p == 1) row = rows[1].read();
+            else if (p == 2) row = rows[2].read();
+            else row = rows[3].read();
+            freed.write((uint8_t)p);
+            float g[pinrec::LANES];
+#pragma HLS ARRAY_PARTITION variable=g complete dim=0
+            for (int i = 0; i < pinrec::LANES; i++) g[i] = row.g[i];
+
+            // ---- merge then scatter-add, as wa_gradient (packer rules B3, B4) ----
+            const DecodedLanes d = decode_lanes(head.record, offset_bits);
+            bool same_as_next[pinrec::LANES];
+#pragma HLS ARRAY_PARTITION variable=same_as_next complete dim=0
+            for (int i = 0; i < pinrec::LANES; i++)
+                same_as_next[i] = i + 1 < pinrec::LANES && !d.empty[i] && d.slot_idx[i] == d.slot_idx[i + 1];
+            for (int step = 1; step < pinrec::LANES; step *= 2) {
+                float next_g[pinrec::LANES];
+#pragma HLS ARRAY_PARTITION variable=next_g complete dim=0
+                for (int i = 0; i < pinrec::LANES; i++) {
+                    const bool joined = i + step < pinrec::LANES && !d.empty[i] && d.slot_idx[i] == d.slot_idx[i + step];
+                    next_g[i] = joined ? scatter_add(g[i], g[i + step]) : g[i];
+                }
+                for (int i = 0; i < pinrec::LANES; i++) g[i] = next_g[i];
+            }
+            for (int b = 0; b < pinrec::BANKS; b++) {
+                bool     hit = false;
+                uint32_t at = 0;
+                float    add = 0.0f;
+                for (int i = 0; i < pinrec::LANES; i++) {
+                    const bool run_head = i == 0 || !same_as_next[i - 1];
+                    if (run_head && !d.empty[i] && d.slot_idx[i] < (uint32_t)first_fixed_slot && d.slot_idx[i] % pinrec::BANKS == (uint32_t)b) {
+                        hit = true; at = d.slot_idx[i] / pinrec::BANKS; add = g[i];
+                    }
+                }
+                if (hit) grad_URAM[b][at] = scatter_add(grad_URAM[b][at], add);
+            }
+        }
+        if (consumed) { scatter_pos++; have_head = false; }
+        if (!have_head && !ring.empty()) { head = ring.read(); have_head = true; }
+    }
+    int64_t hpwl_sum = 0;
+    for (int p = 0; p < AIE_PLIOS; p++) hpwl_sum += hpwl_in[p].read();
     chunk_hpwl_fixed = hpwl_sum;
 }
 
@@ -534,6 +547,14 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
 #pragma HLS STREAM variable=rows depth=4
     hls::stream<int64_t> hpwl[AIE_PLIOS];
 #pragma HLS STREAM variable=hpwl depth=2
+    hls::stream<RingEntry> ring;
+#pragma HLS STREAM variable=ring depth=RING_BEATS
+    hls::stream<uint8_t> freed;
+#pragma HLS STREAM variable=freed depth=8
+#ifdef PL_TIER1_THREADS
+    ring.set_capacity(RING_BEATS);
+    freed.set_capacity(8);
+#endif
 #ifdef PL_TIER1_THREADS   // tier 1 (test/aie_tier1_stub.hpp): the AIE answers live, so the processes must run at once
     std::thread reader([&] { read_records(records_DDR, num_beats, records); });
     std::thread gatherer([&] { gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered); });
@@ -542,7 +563,9 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
         serializers[p] = std::thread([&, p] { plio_serializer(send[p], to_aie[p]); });
         receivers[p] = std::thread([&, p] { answer_receiver(from_aie[p], rows[p], hpwl[p]); });
     }
-    pump_loop(gathered, num_beats, offset_bits, send, rows, hpwl, grad_URAM, first_fixed_slot, cursor, chunk_hpwl_fixed);
+    std::thread issuer([&] { issue_loop(gathered, num_beats, send, ring, freed, cursor); });
+    scatter_loop(ring, num_beats, offset_bits, rows, freed, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
+    issuer.join();
     reader.join();
     gatherer.join();
     for (int p = 0; p < AIE_PLIOS; p++) { serializers[p].join(); receivers[p].join(); }
@@ -555,7 +578,8 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     answer_receiver(from_aie[1], rows[1], hpwl[1]);
     answer_receiver(from_aie[2], rows[2], hpwl[2]);
     answer_receiver(from_aie[3], rows[3], hpwl[3]);
-    pump_loop(gathered, num_beats, offset_bits, send, rows, hpwl, grad_URAM, first_fixed_slot, cursor, chunk_hpwl_fixed);
+    issue_loop(gathered, num_beats, send, ring, freed, cursor);
+    scatter_loop(ring, num_beats, offset_bits, rows, freed, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
     plio_serializer(send[0], to_aie[0]);
     plio_serializer(send[1], to_aie[1]);
     plio_serializer(send[2], to_aie[2]);
