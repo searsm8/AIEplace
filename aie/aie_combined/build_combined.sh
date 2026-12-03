@@ -3,18 +3,21 @@
 # the WA-gradient sources from branch claude/aie-hpwl-grad-38318e at WA_REV (aie/wa_group/src and the two format
 # headers it uses, into wa/), and runs aiecompiler --target=hw on combined_graph.cpp there, detached.
 # Result in build02:/pub/scratch/msears/<name>/build/combined (libadf.a, Work/, aiecompiler.log); run.done = exit code.
-#   [EXTRA_DEFS="-DWA_BANDS"] bash aie/aie_combined/build_combined.sh [name]
+# CARD=1 then links both PL movers into an xclbin (pl/synth/combined_card/build.sh, build/combined_card).
+#   [EXTRA_DEFS="-DWA_BANDS"] [CARD=1] bash aie/aie_combined/build_combined.sh [name]
 # Meow.
 set -euo pipefail
 name=${1:-aie_combined_$(date +%Y%m%d_%H%M)}
-WA_REV=${WA_REV:-f23c587}
+WA_REV=${WA_REV:-33614db}
 remote=/pub/scratch/msears/$name
 bash aie/efield_math/stage.sh "$name"
-# wa/ goes first on the include path: the wa_group kernels need that branch's format headers. Meow.
+# wa/format goes first on the AIE include path with only the two headers the wa_group kernels need, so no other header
+# of that branch can shadow this one's; wa/pl (that branch's pl/src and PL mover kit) is for the card build. Meow.
 git --git-dir=/home/msears/phd/AIEplace/.git archive --prefix=wa/ "$WA_REV" \
-    aie/wa_group/src pl/src/format/wa_group_format.hpp pl/src/format/pin_record.hpp |
-    ssh -o BatchMode=yes build02 "cd $remote && tar xf - && mv wa/aie/wa_group/src wa/src && mv wa/pl/src/format wa/format && rm -rf wa/aie wa/pl && echo $WA_REV > wa/source_rev"
-{ echo "EXTRA_DEFS='${EXTRA_DEFS:-}'"; cat <<'EOF'
+    aie/wa_group/src pl/src pl/synth/hpwl_gradient_aie_CU |
+    ssh -o BatchMode=yes build02 "cd $remote && tar xf - && mv wa/aie/wa_group/src wa/src && rm -rf wa/aie && mkdir -p wa/format \
+      && cp wa/pl/src/format/wa_group_format.hpp wa/pl/src/format/pin_record.hpp wa/format/ && echo $WA_REV > wa/source_rev"
+{ echo "EXTRA_DEFS='${EXTRA_DEFS:-}'"; echo "CARD='${CARD:-}'"; cat <<'EOF'
 set -euo pipefail
 REPO=$PWD
 OUT=$REPO/build/combined
@@ -31,6 +34,7 @@ aiecompiler --target=hw --platform="$PLATFORM" --include="$REPO/wa/src" --includ
     ${EXTRA_DEFS:+--Xpreproc="$EXTRA_DEFS"} --stacksize=2048 --workdir="$OUT/Work" "$REPO/aie/aie_combined/combined_graph.cpp" --output-archive "$OUT/libadf.a" \
     > aiecompiler.log 2>&1 || { tail -40 aiecompiler.log; exit 1; }
 echo "== built $OUT/libadf.a"
+[[ -z "$CARD" ]] || bash "$REPO/pl/synth/combined_card/build.sh"
 EOF
 } > /tmp/combined_cmd_$$.sh
 scp -q /tmp/combined_cmd_$$.sh build02:$remote/combined_cmd.sh && rm /tmp/combined_cmd_$$.sh
