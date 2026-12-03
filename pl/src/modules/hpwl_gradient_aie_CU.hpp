@@ -172,6 +172,10 @@ gather_beats:
 // data beat or a large net's counts beat. Meow.
 static void plio_serializer(hls::stream<SendEntry>& entries, hls::stream<PlioBeat>& to_aie) {
     SendEntry entry;
+    // The positions in registers: left in entry, HLS kept them in a RAM and its 16 stores per entry held the loop
+    // at II=12 (route 7, 2026-12-03). Meow.
+    float pos[pinrec::LANES];
+#pragma HLS ARRAY_PARTITION variable=pos complete dim=0
     int beat = 0, beats = 0;
     bool done = false;
 serialize:
@@ -179,24 +183,28 @@ serialize:
 #pragma HLS PIPELINE II=1
         if (beat == 0) {
             entry = entries.read();
-            if (entry.end) { done = true; continue; }
+            for (int i = 0; i < pinrec::LANES; i++) pos[i] = entry.pos[i];
             beats = entry.flush ? 1 : (entry.first ? 1 : 0) + 4 + (entry.last && entry.large ? 1 : 0);
         }
-        const int data = beat - (entry.first ? 1 : 0);   // -1 head, 0..3 positions, 4 counts
-        PlioBeat out;
-        if (entry.flush) {
-            out = make_beat(entry.header, entry.command, 0, 0, true);
-        } else if (data < 0) {
-            out = make_beat(entry.header, entry.command, entry.tag, entry.argument, false);
-        } else if (data < 4) {
-            out = make_beat(float_word(entry.pos[4 * data]), float_word(entry.pos[4 * data + 1]),
-                            float_word(entry.pos[4 * data + 2]), float_word(entry.pos[4 * data + 3]),
-                            entry.last && !entry.large && data == 3);
+        if (entry.end) {
+            done = true;
         } else {
-            out = make_beat(entry.counts_low, entry.counts_high, 0, 0, true);
+            const int data = beat - (entry.first ? 1 : 0);   // -1 head, 0..3 positions, 4 counts
+            PlioBeat out;
+            if (entry.flush) {
+                out = make_beat(entry.header, entry.command, 0, 0, true);
+            } else if (data < 0) {
+                out = make_beat(entry.header, entry.command, entry.tag, entry.argument, false);
+            } else if (data < 4) {
+                out = make_beat(float_word(pos[4 * data]), float_word(pos[4 * data + 1]),
+                                float_word(pos[4 * data + 2]), float_word(pos[4 * data + 3]),
+                                entry.last && !entry.large && data == 3);
+            } else {
+                out = make_beat(entry.counts_low, entry.counts_high, 0, 0, true);
+            }
+            to_aie.write(out);
+            beat = beat + 1 == beats ? 0 : beat + 1;
         }
-        to_aie.write(out);
-        beat = beat + 1 == beats ? 0 : beat + 1;
     }
 }
 
