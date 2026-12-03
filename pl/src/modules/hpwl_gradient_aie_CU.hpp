@@ -38,7 +38,8 @@ constexpr int AIE_PLIOS          = 4;                       // 16 floats a cycle
 constexpr int AIE_TILES_PER_PLIO = PL_AIE_TILES_PER_PLIO;
 constexpr int RB_ROW_BITS        = 8;
 constexpr int RB_ROWS            = 1 << RB_ROW_BITS;        // reorder-buffer rows (record beats) per PLIO
-constexpr int RING_BITS          = 10;
+constexpr int RB_READY_WORDS     = RB_ROWS / 64;
+constexpr int RING_BITS         = 10;
 constexpr int RING_BEATS         = 1 << RING_BITS;          // record beats between issue and scatter
 // A reorder-buffer row is read only this many iterations after it was written, so
 // the BRAM write has landed whatever stages HLS puts the read and the write in. Meow.
@@ -224,9 +225,11 @@ static void answer_receiver(hls::stream<PlioBeat>& from_aie, hls::stream<RowBeat
     float rb[wagroup::BEAT][RB_ROWS][wagroup::BEAT];   // [column beat][row][word]: a PLIO beat writes one column
 #pragma HLS ARRAY_PARTITION variable=rb complete dim=1
 #pragma HLS ARRAY_PARTITION variable=rb complete dim=3
-    bool ready[RB_ROWS];
+    // Row-ready flags packed 64 to a word: as RB_ROWS partitioned bools under three variable indexes a cycle,
+    // HLS took 16.7 h and 13 GB to schedule this loop, once per receiver (route 6, 2026-12-02). Meow.
+    uint64_t ready[RB_READY_WORDS];
 #pragma HLS ARRAY_PARTITION variable=ready complete dim=0
-    for (int r = 0; r < RB_ROWS; r++) ready[r] = false;
+    for (int r = 0; r < RB_READY_WORDS; r++) ready[r] = 0;
     // a completed row waits READ_LAG iterations before it is readable (READ_LAG note above)
     int  lag_row[READ_LAG];
     bool lag_valid[READ_LAG];
@@ -247,10 +250,9 @@ receive:
         // exit on the counts as they stood at the start of the iteration (one idle iteration at the end)
         done = flushes == AIE_TILES_PER_PLIO && released == received;
 
-        if (lag_valid[READ_LAG - 1]) {
-            ready[lag_row[READ_LAG - 1]] = true;
-            if (lag_row[READ_LAG - 1] == rb_read) head_ready = true;
-        }
+        const bool landed_valid = lag_valid[READ_LAG - 1];
+        const int  landed_row   = lag_row[READ_LAG - 1];
+        if (landed_valid && landed_row == rb_read) head_ready = true;
         for (int s = READ_LAG - 1; s > 0; s--) { lag_row[s] = lag_row[s - 1]; lag_valid[s] = lag_valid[s - 1]; }
         lag_valid[0] = false;
 
@@ -293,14 +295,26 @@ receive:
 
         // blocking write, no full() test: the test and the write sat stages apart around the row read (HLS
         // 200-880). A full rows stream stalls this receiver only while its row waits at the scatter. Meow.
-        if (head_ready) {
+        const bool release = head_ready;
+        if (release) {
             RowBeat out;
             for (int c = 0; c < wagroup::BEAT; c++)
                 for (int w = 0; w < wagroup::BEAT; w++) out.g[c * wagroup::BEAT + w] = rb[c][rb_read][w];
             rows.write(out);
-            ready[rb_read] = false;
-            rb_read = (rb_read + 1) & (RB_ROWS - 1);
-            head_ready = ready[rb_read];   // a register's next value: off the release's path
+        }
+        // The landing row's set and the released row's clear are applied to every word side by side, and the next
+        // head bit is read from the old flags: chained through one word, they were the loop's critical path
+        // (4.6 ns estimated at 250 MHz). Meow.
+        const int next_read = (rb_read + 1) & (RB_ROWS - 1);
+        const bool next_ready = ((ready[next_read >> 6] >> (next_read & 63)) & 1) || (landed_valid && landed_row == next_read);
+        for (int w = 0; w < RB_READY_WORDS; w++) {
+            const uint64_t set_mask   = landed_valid && (landed_row >> 6) == w ? uint64_t(1) << (landed_row & 63) : 0;
+            const uint64_t clear_mask = release && (rb_read >> 6) == w ? uint64_t(1) << (rb_read & 63) : 0;
+            ready[w] = (ready[w] | set_mask) & ~clear_mask;
+        }
+        if (release) {
+            rb_read = next_read;
+            head_ready = next_ready;   // a register's next value: off the release's path
             released++;
         }
     }
