@@ -385,6 +385,8 @@ static void issue_loop(hls::stream<GatheredBeat>& gathered, int num_beats, hls::
     GatheredBeat pending;
     bool have_pending = false;
     int issue_pos = 0, flushes_sent = 0;
+    int reads_left = num_beats;
+    bool more_to_read = num_beats > 0;
     // `packet_open` and `issue_plio` are settled the cycle before they are used: the issue test starts from
     // flip-flops, not from a compare on packet_left and a PLIO mux. Meow.
     bool packet_open = false;
@@ -470,7 +472,14 @@ issue:
                 flushes_sent++;
             }
         }
-        if (!have_pending && issue_pos < num_beats && !gathered.empty()) { pending = gathered.read(); have_pending = true; }
+        // `more_to_read` is a flip-flop: `issue_pos < num_beats` here sat on the enable of the 1050-bit gathered
+        // register, 20 ps short at 250 MHz (route 9). Meow.
+        if (!have_pending && more_to_read && !gathered.empty()) {
+            pending = gathered.read();
+            have_pending = true;
+            more_to_read = reads_left != 1;
+            reads_left--;
+        }
     }
     for (int p = 0; p < AIE_PLIOS; p++) {
         SendEntry end_entry = {};
