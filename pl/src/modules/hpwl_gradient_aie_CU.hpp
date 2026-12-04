@@ -236,11 +236,14 @@ struct RowBeat { float g[pinrec::LANES]; };
 // CMD_FLUSH and every row it received has left. Meow.
 static void answer_receiver(hls::stream<PlioBeat>& from_aie, hls::stream<uint8_t>& lengths, hls::stream<RowBeat>& rows,
                             hls::stream<int64_t>& hpwl_out) {
+    static_assert(AIE_TILES_PER_PLIO <= 32, "one bit per tile in a 32-bit word");
+    static_assert(QUEUE_ROWS < 65536, "queue positions and addresses fit uint16_t");
     float queue[wagroup::BEAT][QUEUE_ROWS][wagroup::BEAT];   // [column beat][tile * TILE_QUEUE_ROWS + row][word]
 #pragma HLS ARRAY_PARTITION variable=queue complete dim=1
 #pragma HLS ARRAY_PARTITION variable=queue complete dim=3
-    // per tile: next queue row written, next queue row released, rows landed and not yet released
-    int write_row[AIE_TILES_PER_PLIO], read_row[AIE_TILES_PER_PLIO], landed[AIE_TILES_PER_PLIO];
+    // per tile: next queue row written, next queue row released (both saved when the tile is left), rows landed
+    // and not yet released
+    uint16_t write_row[AIE_TILES_PER_PLIO], read_row[AIE_TILES_PER_PLIO], landed[AIE_TILES_PER_PLIO];
 #pragma HLS ARRAY_PARTITION variable=write_row complete dim=0
 #pragma HLS ARRAY_PARTITION variable=read_row complete dim=0
 #pragma HLS ARRAY_PARTITION variable=landed complete dim=0
@@ -249,18 +252,24 @@ static void answer_receiver(hls::stream<PlioBeat>& from_aie, hls::stream<uint8_t
     int held[AIE_TILES_PER_PLIO] = {};   // rows written and not released: checks TILE_QUEUE_ROWS's bound
 #endif
     // a completed row waits READ_LAG iterations before it is readable (READ_LAG note above)
-    int  lag_tile[READ_LAG];
-    bool lag_valid[READ_LAG];
+    uint8_t lag_tile[READ_LAG];
+    bool    lag_valid[READ_LAG];
 #pragma HLS ARRAY_PARTITION variable=lag_tile complete dim=0
 #pragma HLS ARRAY_PARTITION variable=lag_valid complete dim=0
     for (int s = 0; s < READ_LAG; s++) lag_valid[s] = false;
 
-    int state = 0;   // 0 head, 1 gradient rows, 2 HPWL beats
-    int tile = 0, tile_base = 0, write_pos = 0, rows_left = 0, row = 0, column = 0, hpwl_beats = 0;
+    uint8_t state = 0;   // 0 head, 1 gradient rows, 2 HPWL beats
+    uint8_t tile = 0, rows_left = 0, row = 0, column = 0, hpwl_beats = 0;
+    uint16_t write_base = 0, write_pos = 0;
     int received = 0, released = 0, flushes = 0;
-    // The release: the rotation's tile and the rows left in its packet; the next packet's length is read ahead,
-    // so a packet of one row follows another without a gap. Meow.
-    int release_tile = 0, release_left = 0, next_length = 0;
+    // The release: the rotation's tile (as an index, its queue base and a one-hot bit), its read position and the
+    // rows left in its packet. nonempty holds landed[t] != 0 a bit a tile, so the release decision is one bit
+    // picked from registers: as a 28-way mux of 32-bit counters it set the pipeline's stall at 6.3 ns (HLS
+    // estimate, 2026-12-04). The next packet's length is read ahead, so a packet of one row follows another
+    // without a gap. Meow.
+    uint8_t  release_tile = 0, release_left = 0, next_length = 0;
+    uint16_t read_base = 0, read_pos = 0;
+    uint32_t release_bit = 1, nonempty = 0;
     bool have_next = false;
     int64_t hpwl_sum = 0;
     bool done = false;
@@ -271,8 +280,8 @@ receive:
         // exit on the counts as they stood at the start of the iteration (one idle iteration at the end)
         done = flushes == AIE_TILES_PER_PLIO && released == received;
 
-        const bool landed_valid = lag_valid[READ_LAG - 1];
-        const int  landed_tile  = lag_tile[READ_LAG - 1];
+        const bool    landed_valid = lag_valid[READ_LAG - 1];
+        const uint8_t landed_tile  = lag_tile[READ_LAG - 1];
         for (int s = READ_LAG - 1; s > 0; s--) { lag_tile[s] = lag_tile[s - 1]; lag_valid[s] = lag_valid[s - 1]; }
         lag_valid[0] = false;
 
@@ -283,22 +292,22 @@ receive:
                 if (command == (uint32_t)wagroup::CMD_FLUSH) {
                     flushes++;
                 } else {
-                    tile = (int)beat_word(beat, 2);
-                    tile_base = tile * TILE_QUEUE_ROWS;
+                    tile = (uint8_t)beat_word(beat, 2);
+                    write_base = (uint16_t)(tile * TILE_QUEUE_ROWS);
                     write_pos = write_row[tile];
                     row = 0; column = 0;
                     if (command == (uint32_t)wagroup::CMD_SMALL) {
-                        const int degree = (int)(argument & 0xFF), beats = (int)(argument >> 8);
-                        rows_left = beats;
-                        hpwl_beats = 2 * ((beats * nets_per_beat_rom(degree) + wagroup::VEC - 1) >> 3);   // 8 words a group
+                        const int degree = (int)(argument & 0xFF), beats = (int)((argument >> 8) & 0xFF);
+                        rows_left = (uint8_t)beats;
+                        hpwl_beats = (uint8_t)(2 * ((beats * nets_per_beat_rom(degree) + wagroup::VEC - 1) >> 3));   // 8 words a group
                     } else {
-                        rows_left = (int)argument;
+                        rows_left = (uint8_t)argument;
                         hpwl_beats = 1;
                     }
                     state = 1;
                 }
             } else if (state == 1) {
-                const int at = tile_base + write_pos;
+                const uint16_t at = write_base + write_pos;
                 for (int w = 0; w < wagroup::BEAT; w++) queue[column][at][w] = word_float(beat_word(beat, w));
                 if (column == wagroup::BEAT - 1) {
 #ifdef PL_TIER1_STUB
@@ -321,24 +330,31 @@ receive:
 
         // blocking write, no full() test: the test and the write sat stages apart around the row read (HLS
         // 200-880). A full rows stream stalls this receiver only while its row waits at the scatter. Meow.
-        const int from_tile = release_tile;
-        const bool release = release_left != 0 && landed[from_tile] != 0;
+        const uint32_t from_bit = release_bit;
+        const bool release = release_left != 0 && (nonempty & from_bit) != 0;
         if (release) {
-            const int at = from_tile * TILE_QUEUE_ROWS + read_row[from_tile];
+            const uint16_t at = read_base + read_pos;
             RowBeat out;
             for (int c = 0; c < wagroup::BEAT; c++)
                 for (int w = 0; w < wagroup::BEAT; w++) out.g[c * wagroup::BEAT + w] = queue[c][at][w];
             rows.write(out);
 #ifdef PL_TIER1_STUB
-            held[from_tile]--;
+            held[release_tile]--;
 #endif
-            read_row[from_tile] = read_row[from_tile] + 1 == TILE_QUEUE_ROWS ? 0 : read_row[from_tile] + 1;
             released++;
+            const uint16_t next_pos = read_pos + 1 == TILE_QUEUE_ROWS ? 0 : read_pos + 1;
             if (release_left == 1) {
-                release_tile = from_tile + 1 == AIE_TILES_PER_PLIO ? 0 : from_tile + 1;
+                // the packet's last row: save this tile's position and move to the next tile in the rotation
+                read_row[release_tile] = next_pos;
+                const bool wrap = release_tile + 1 == AIE_TILES_PER_PLIO;
+                release_tile = wrap ? 0 : release_tile + 1;
+                read_base = wrap ? 0 : read_base + TILE_QUEUE_ROWS;
+                release_bit = wrap ? 1u : from_bit << 1;
+                read_pos = read_row[release_tile];
                 release_left = have_next ? next_length : 0;
                 have_next = false;
             } else {
+                read_pos = next_pos;
                 release_left--;
             }
         } else if (release_left == 0 && have_next) {
@@ -346,8 +362,13 @@ receive:
             have_next = false;
         }
         if (!have_next && !lengths.empty()) { next_length = lengths.read(); have_next = true; }
-        for (int t = 0; t < AIE_TILES_PER_PLIO; t++)
-            landed[t] += (landed_valid && landed_tile == t ? 1 : 0) - (release && from_tile == t ? 1 : 0);
+        uint32_t next_nonempty = 0;
+        for (int t = 0; t < AIE_TILES_PER_PLIO; t++) {
+            const uint16_t count = landed[t] + (landed_valid && landed_tile == t ? 1 : 0) - (release && ((from_bit >> t) & 1) ? 1 : 0);
+            landed[t] = count;
+            next_nonempty |= (count != 0 ? 1u : 0u) << t;
+        }
+        nonempty = next_nonempty;
     }
     hpwl_out.write(hpwl_sum);
 }
