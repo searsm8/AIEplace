@@ -4,8 +4,9 @@
 #   build/combined/libadf.a      the combined graph (field math cols 0-11, WA gradient cols 12-49)
 #   wa/pl                        claude/aie-hpwl-grad's pl/src and pl/synth/hpwl_gradient_aie_CU at WA_REV
 # v++ -c both PL movers (each with its own kit's HLS clock and defines) -> v++ -l (link.ini) -> v++ -p.
-# Frequency scaling is left ON: the WA mover routed alone at WNS -1.571 ns at 250 MHz (wa_route7), so v++ may lower the
-# kernel clock rather than ship a failing one. Outputs in build/combined_card; each step leaves <step>.done. Meow.
+# Frequency scaling does not rescue a miss: the kernel clock is an unscalable system clock, so a failing WNS stops the link
+# at write_device_image (aie_card_1 at 250 MHz: -1.390 ns, 2026-12-04). Lower KERNEL_FREQ_HZ instead. Outputs in
+# build/combined_card; each step leaves <step>.done. Meow.
 set -euo pipefail
 REPO=$(realpath "$(dirname "${BASH_SOURCE[0]}")/../../..")
 OUT=$REPO/build/combined_card
