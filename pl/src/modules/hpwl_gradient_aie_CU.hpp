@@ -570,10 +570,10 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered);
     // written out: a loop is not a canonical DATAFLOW statement (HLS 214-114)
     static_assert(AIE_PLIOS == 4, "one receiver and one serializer call per PLIO");
-    answer_receiver(from_aie[0], rows[0], hpwl[0]);
-    answer_receiver(from_aie[1], rows[1], hpwl[1]);
-    answer_receiver(from_aie[2], rows[2], hpwl[2]);
-    answer_receiver(from_aie[3], rows[3], hpwl[3]);
+    answer_receiver(from_aie[0], lengths[0], rows[0], hpwl[0]);
+    answer_receiver(from_aie[1], lengths[1], rows[1], hpwl[1]);
+    answer_receiver(from_aie[2], lengths[2], rows[2], hpwl[2]);
+    answer_receiver(from_aie[3], lengths[3], rows[3], hpwl[3]);
     issue_loop(gathered, num_beats, send, lengths, ring);
     scatter_loop(ring, num_beats, offset_bits, rows, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
     plio_serializer(send[0], to_aie[0]);
