@@ -11,10 +11,10 @@
 //   read_records         DDR -> record beats (one burst read)
 //   gather_beats         record beat -> its 16 pin positions (pos_URAM + pin offset)
 //   issue_loop           gathered beat -> a PLIO's packet FIFO (blocks of up to 8 beats of one degree, or one
-//                        large net, per packet; PLIOs and tiles round robin) and the ring, in record order
+//                        large net, per packet; PLIOs and tiles in a fixed rotation) and the ring, in record order
 //   plio_serializer x4   packet FIFO -> 128-bit PLIO beats (head, 4 data beats, large-net counts)
-//   answer_receiver x4   one PLIO's answer beats -> its reorder buffer -> rows in issue order; HPWL quantized
-//   scatter_loop         the oldest ring entry, once its row is back -> merge -> grad_URAM; credit to issue
+//   answer_receiver x4   one PLIO's answer beats -> per-tile queues -> rows in the issue rotation; HPWL quantized
+//   scatter_loop         the oldest ring entry, once its row is back -> merge -> grad_URAM
 // The scatter follows the record stream's order, whatever order the tiles finish in, so the
 // packer's bank rule (B4) and hazard spacing (B5, L6) hold for it as they do in hpwl_gradient_CU,
 // and every gradient sums in the same order on every run. Meow.
@@ -34,17 +34,26 @@ namespace plalgo {
 #endif
 constexpr int AIE_PLIOS          = 4;                       // 16 floats a cycle = 4 x 128-bit PLIO
 // Behind each pktsplit the tiles take packet ids 0..K-1, in an order the compiler picks (split.out[0] got id 4,
-// 2026-12-01): any order works, the pump only needs every id to reach one tile. Answers are matched by tag. Meow.
+// 2026-12-01): any order works, the pump only needs every id to reach one tile. A packet's tag is the id it was
+// sent to, and the tile echoes it, so the receiver knows which tile an answer came from. Meow.
 constexpr int AIE_TILES_PER_PLIO = PL_AIE_TILES_PER_PLIO;
-constexpr int RB_ROW_BITS        = 8;
-constexpr int RB_ROWS            = 1 << RB_ROW_BITS;        // reorder-buffer rows (record beats) per PLIO
-constexpr int RB_READY_WORDS     = RB_ROWS / 64;
 constexpr int RING_BITS         = 10;
 constexpr int RING_BEATS         = 1 << RING_BITS;          // record beats between issue and scatter
-// A reorder-buffer row is read only this many iterations after it was written, so
+// Packets go out in a fixed rotation (PLIO 0..3, then the next tile) and answers are released in the same
+// rotation, so each tile's answers wait in their own queue. A queue never overflows: at most RING_BEATS + 1 beats
+// are between issue and scatter (the ring and scatter's head), and for one tile to hold k packets of MAX_BLOCK_BEATS
+// rows, the other ROTATION - 1 slots must hold at least one beat each between them, k - 1 times:
+//   k * MAX_BLOCK_BEATS + (k - 1) * (ROTATION - 1) <= RING_BEATS + 1. Meow.
+constexpr int ROTATION           = AIE_PLIOS * AIE_TILES_PER_PLIO;
+constexpr int TILE_QUEUE_ROWS    = wagroup::MAX_BLOCK_BEATS *
+                                   ((RING_BEATS + 1 + ROTATION - 1) / (wagroup::MAX_BLOCK_BEATS + ROTATION - 1));
+constexpr int QUEUE_ROWS         = AIE_TILES_PER_PLIO * TILE_QUEUE_ROWS;   // per PLIO: 2016 at 28 tiles
+static_assert(wagroup::MAX_SPAN <= wagroup::MAX_BLOCK_BEATS, "a large net's packet is no longer than a small block's");
+// A queue row is read only this many iterations after it was written, so
 // the BRAM write has landed whatever stages HLS puts the read and the write in. Meow.
 constexpr int READ_LAG           = 4;
 constexpr int SEND_FIFO_DEPTH    = 2 * wagroup::MAX_BLOCK_BEATS;   // two whole packets per PLIO
+constexpr int LENGTHS_DEPTH      = 2 * RING_BEATS / AIE_PLIOS;      // packet lengths issue -> receiver, per PLIO
 
 // ---- 128-bit PLIO beats ----
 #ifdef PL_TIER1_STUB
@@ -215,53 +224,56 @@ static inline int nets_per_beat_rom(int degree) {
     return NETS[degree & 31];
 }
 
-// Pump state that outlives a chunk: where the tile round robins stand. Meow.
-struct PumpCursor {
-    int plio = 0;
-    int tile[AIE_PLIOS] = {0, 0, 0, 0};
-};
-
 // One record beat's 16 gradients, released in issue order by a PLIO's answer receiver. Meow.
 struct RowBeat { float g[pinrec::LANES]; };
 
 // One PLIO's answers, in its own process so the pump loop stays small (with the four parsers, the reorder
-// buffers and the scatter in one loop, HLS spent 16-23 h scheduling it, 2026-12-01). Answers land in this PLIO's
-// reorder buffer at the row their tag names, in whatever order the tiles finish; rows leave in issue order, one a
-// cycle, to the scatter. HPWL words are quantized and summed here. The chunk ends for this receiver when all
-// AIE_TILES_PER_PLIO tiles have answered the pump's CMD_FLUSH and every row it received has left. Meow.
-static void answer_receiver(hls::stream<PlioBeat>& from_aie, hls::stream<RowBeat>& rows, hls::stream<int64_t>& hpwl_out) {
-    float rb[wagroup::BEAT][RB_ROWS][wagroup::BEAT];   // [column beat][row][word]: a PLIO beat writes one column
-#pragma HLS ARRAY_PARTITION variable=rb complete dim=1
-#pragma HLS ARRAY_PARTITION variable=rb complete dim=3
-    // Row-ready flags packed 64 to a word: as RB_ROWS partitioned bools under three variable indexes a cycle,
-    // HLS took 16.7 h and 13 GB to schedule this loop, once per receiver (route 6, 2026-12-02). Meow.
-    uint64_t ready[RB_READY_WORDS];
-#pragma HLS ARRAY_PARTITION variable=ready complete dim=0
-    for (int r = 0; r < RB_READY_WORDS; r++) ready[r] = 0;
+// buffers and the scatter in one loop, HLS spent 16-23 h scheduling it, 2026-12-01). Each answer lands in the
+// queue of the tile its tag names, in whatever order the tiles finish; rows leave in the issue rotation (this
+// PLIO's tile 0's packet, tile 1's, ...), one a cycle, to the scatter. `lengths` carries each packet's rows in
+// issue order, so the release knows where a packet ends without reading it back. HPWL words are quantized and
+// summed here. The chunk ends for this receiver when all AIE_TILES_PER_PLIO tiles have answered the pump's
+// CMD_FLUSH and every row it received has left. Meow.
+static void answer_receiver(hls::stream<PlioBeat>& from_aie, hls::stream<uint8_t>& lengths, hls::stream<RowBeat>& rows,
+                            hls::stream<int64_t>& hpwl_out) {
+    float queue[wagroup::BEAT][QUEUE_ROWS][wagroup::BEAT];   // [column beat][tile * TILE_QUEUE_ROWS + row][word]
+#pragma HLS ARRAY_PARTITION variable=queue complete dim=1
+#pragma HLS ARRAY_PARTITION variable=queue complete dim=3
+    // per tile: next queue row written, next queue row released, rows landed and not yet released
+    int write_row[AIE_TILES_PER_PLIO], read_row[AIE_TILES_PER_PLIO], landed[AIE_TILES_PER_PLIO];
+#pragma HLS ARRAY_PARTITION variable=write_row complete dim=0
+#pragma HLS ARRAY_PARTITION variable=read_row complete dim=0
+#pragma HLS ARRAY_PARTITION variable=landed complete dim=0
+    for (int t = 0; t < AIE_TILES_PER_PLIO; t++) { write_row[t] = 0; read_row[t] = 0; landed[t] = 0; }
+#ifdef PL_TIER1_STUB
+    int held[AIE_TILES_PER_PLIO] = {};   // rows written and not released: checks TILE_QUEUE_ROWS's bound
+#endif
     // a completed row waits READ_LAG iterations before it is readable (READ_LAG note above)
-    int  lag_row[READ_LAG];
+    int  lag_tile[READ_LAG];
     bool lag_valid[READ_LAG];
-#pragma HLS ARRAY_PARTITION variable=lag_row complete dim=0
+#pragma HLS ARRAY_PARTITION variable=lag_tile complete dim=0
 #pragma HLS ARRAY_PARTITION variable=lag_valid complete dim=0
     for (int s = 0; s < READ_LAG; s++) lag_valid[s] = false;
 
     int state = 0;   // 0 head, 1 gradient rows, 2 HPWL beats
-    int row_base = 0, rows_left = 0, row = 0, column = 0, hpwl_beats = 0;
-    int rb_read = 0, received = 0, released = 0, flushes = 0;
-    bool head_ready = false;   // ready[rb_read], kept as a register: the release tests one bit
+    int tile = 0, tile_base = 0, write_pos = 0, rows_left = 0, row = 0, column = 0, hpwl_beats = 0;
+    int received = 0, released = 0, flushes = 0;
+    // The release: the rotation's tile and the rows left in its packet; the next packet's length is read ahead,
+    // so a packet of one row follows another without a gap. Meow.
+    int release_tile = 0, release_left = 0, next_length = 0;
+    bool have_next = false;
     int64_t hpwl_sum = 0;
     bool done = false;
 receive:
     while (!done) {
 #pragma HLS PIPELINE II=1
-#pragma HLS DEPENDENCE variable=rb type=inter dependent=false
+#pragma HLS DEPENDENCE variable=queue type=inter dependent=false
         // exit on the counts as they stood at the start of the iteration (one idle iteration at the end)
         done = flushes == AIE_TILES_PER_PLIO && released == received;
 
         const bool landed_valid = lag_valid[READ_LAG - 1];
-        const int  landed_row   = lag_row[READ_LAG - 1];
-        if (landed_valid && landed_row == rb_read) head_ready = true;
-        for (int s = READ_LAG - 1; s > 0; s--) { lag_row[s] = lag_row[s - 1]; lag_valid[s] = lag_valid[s - 1]; }
+        const int  landed_tile  = lag_tile[READ_LAG - 1];
+        for (int s = READ_LAG - 1; s > 0; s--) { lag_tile[s] = lag_tile[s - 1]; lag_valid[s] = lag_valid[s - 1]; }
         lag_valid[0] = false;
 
         if (!from_aie.empty()) {
@@ -271,7 +283,9 @@ receive:
                 if (command == (uint32_t)wagroup::CMD_FLUSH) {
                     flushes++;
                 } else {
-                    row_base = (int)beat_word(beat, 2);
+                    tile = (int)beat_word(beat, 2);
+                    tile_base = tile * TILE_QUEUE_ROWS;
+                    write_pos = write_row[tile];
                     row = 0; column = 0;
                     if (command == (uint32_t)wagroup::CMD_SMALL) {
                         const int degree = (int)(argument & 0xFF), beats = (int)(argument >> 8);
@@ -284,14 +298,18 @@ receive:
                     state = 1;
                 }
             } else if (state == 1) {
-                const int at = (row_base + row) & (RB_ROWS - 1);
-                for (int w = 0; w < wagroup::BEAT; w++) rb[column][at][w] = word_float(beat_word(beat, w));
+                const int at = tile_base + write_pos;
+                for (int w = 0; w < wagroup::BEAT; w++) queue[column][at][w] = word_float(beat_word(beat, w));
                 if (column == wagroup::BEAT - 1) {
-                    lag_row[0] = at; lag_valid[0] = true;
+#ifdef PL_TIER1_STUB
+                    if (++held[tile] > TILE_QUEUE_ROWS) { std::fprintf(stderr, "FAIL: tile %d queue overflow\n", tile); std::exit(3); }
+#endif
+                    lag_tile[0] = tile; lag_valid[0] = true;
                     received++;
                     column = 0;
                     row++;
-                    if (row == rows_left) state = 2;
+                    write_pos = write_pos + 1 == TILE_QUEUE_ROWS ? 0 : write_pos + 1;
+                    if (row == rows_left) { write_row[tile] = write_pos; state = 2; }
                 } else {
                     column++;
                 }
@@ -303,51 +321,49 @@ receive:
 
         // blocking write, no full() test: the test and the write sat stages apart around the row read (HLS
         // 200-880). A full rows stream stalls this receiver only while its row waits at the scatter. Meow.
-        const bool release = head_ready;
+        const int from_tile = release_tile;
+        const bool release = release_left != 0 && landed[from_tile] != 0;
         if (release) {
+            const int at = from_tile * TILE_QUEUE_ROWS + read_row[from_tile];
             RowBeat out;
             for (int c = 0; c < wagroup::BEAT; c++)
-                for (int w = 0; w < wagroup::BEAT; w++) out.g[c * wagroup::BEAT + w] = rb[c][rb_read][w];
+                for (int w = 0; w < wagroup::BEAT; w++) out.g[c * wagroup::BEAT + w] = queue[c][at][w];
             rows.write(out);
-        }
-        // The landing row's set and the released row's clear are applied to every word side by side, and the next
-        // head bit is read from the old flags: chained through one word, they were the loop's critical path
-        // (4.6 ns estimated at 250 MHz). Meow.
-        const int next_read = (rb_read + 1) & (RB_ROWS - 1);
-        const bool next_ready = ((ready[next_read >> 6] >> (next_read & 63)) & 1) || (landed_valid && landed_row == next_read);
-        for (int w = 0; w < RB_READY_WORDS; w++) {
-            const uint64_t set_mask   = landed_valid && (landed_row >> 6) == w ? uint64_t(1) << (landed_row & 63) : 0;
-            const uint64_t clear_mask = release && (rb_read >> 6) == w ? uint64_t(1) << (rb_read & 63) : 0;
-            ready[w] = (ready[w] | set_mask) & ~clear_mask;
-        }
-        if (release) {
-            rb_read = next_read;
-            head_ready = next_ready;   // a register's next value: off the release's path
+#ifdef PL_TIER1_STUB
+            held[from_tile]--;
+#endif
+            read_row[from_tile] = read_row[from_tile] + 1 == TILE_QUEUE_ROWS ? 0 : read_row[from_tile] + 1;
             released++;
+            if (release_left == 1) {
+                release_tile = from_tile + 1 == AIE_TILES_PER_PLIO ? 0 : from_tile + 1;
+                release_left = have_next ? next_length : 0;
+                have_next = false;
+            } else {
+                release_left--;
+            }
+        } else if (release_left == 0 && have_next) {
+            release_left = next_length;
+            have_next = false;
         }
+        if (!have_next && !lengths.empty()) { next_length = lengths.read(); have_next = true; }
+        for (int t = 0; t < AIE_TILES_PER_PLIO; t++)
+            landed[t] += (landed_valid && landed_tile == t ? 1 : 0) - (release && from_tile == t ? 1 : 0);
     }
     hpwl_out.write(hpwl_sum);
 }
 
-// The pump is two processes joined by the ring (record beats in issue order) and the freed stream (the PLIO of
-// each scattered row: issue's credit back). In one loop, issue's choice (open a packet? which PLIO? room?) and
-// scatter's (is the head's row back?) chained through one pipeline enable: 13-16 logic levels, 5.5-6.0 ns routed
-// against 4.0 at 250 MHz (route 7 and its kernel-only runs, 2026-12-03). Meow.
+// The pump is two processes joined by the ring (record beats in issue order). In one loop, issue's choice (open a
+// packet? which PLIO? room?) and scatter's (is the head's row back?) chained through one pipeline enable: 13-16
+// logic levels, 5.5-6.0 ns routed against 4.0 at 250 MHz (route 7 and its kernel-only runs, 2026-12-03). Meow.
 
 // Issue: the next gathered beat into its packet's send FIFO (blocks of up to 8 beats of one degree, or one large
-// net, per packet; PLIOs and tiles round robin; a PLIO takes a packet only while its reorder buffer has room), and
-// onto the ring; after the last beat, a CMD_FLUSH to every tile. Meow.
+// net, per packet; PLIOs and tiles in a fixed rotation, which the receivers release in), and onto the ring; after
+// the last beat, a CMD_FLUSH to every tile. The ring alone bounds what is in flight (TILE_QUEUE_ROWS). Meow.
 static void issue_loop(hls::stream<GatheredBeat>& gathered, int num_beats, hls::stream<SendEntry> send[AIE_PLIOS],
-                       hls::stream<RingEntry>& ring, hls::stream<uint8_t>& freed, PumpCursor& cursor) {
-    // reorder-buffer rows each PLIO can still take; a scattered row comes back through `freed`
-    int credit[AIE_PLIOS] = {RB_ROWS, RB_ROWS, RB_ROWS, RB_ROWS};
-#pragma HLS ARRAY_PARTITION variable=credit complete dim=0
-    int rb_write[AIE_PLIOS] = {0, 0, 0, 0};
-#pragma HLS ARRAY_PARTITION variable=rb_write complete dim=0
-
+                       hls::stream<uint8_t> lengths[AIE_PLIOS], hls::stream<RingEntry>& ring) {
     GatheredBeat pending;
     bool have_pending = false;
-    int issue_pos = 0, flushes_sent = 0, sent_beats = 0, returned_beats = 0;
+    int issue_pos = 0, flushes_sent = 0;
     // `packet_open` and `issue_plio` are settled the cycle before they are used: the issue test starts from
     // flip-flops, not from a compare on packet_left and a PLIO mux. Meow.
     bool packet_open = false;
@@ -355,13 +371,11 @@ static void issue_loop(hls::stream<GatheredBeat>& gathered, int num_beats, hls::
     uint32_t packet_header_word = 0, packet_tag = 0, packet_argument = 0;
     int large_done = 0;
     uint64_t large_counts = 0;
-    // the tile round robins in registers for the loop: through the by-reference cursor they were a memory
-    // and broke II=1 (HLS 200-880). Meow.
-    int tile_next[AIE_PLIOS];
+    // Every chunk starts the rotation at PLIO 0, tile 0, as the receivers do. Meow.
+    int tile_next[AIE_PLIOS] = {0, 0, 0, 0};
 #pragma HLS ARRAY_PARTITION variable=tile_next complete dim=0
-    for (int p = 0; p < AIE_PLIOS; p++) tile_next[p] = cursor.tile[p];
-    int plio_next = cursor.plio;
-    int issue_plio = plio_next;
+    int plio_next = 0;
+    int issue_plio = 0;
     constexpr int ALL_FLUSHES = AIE_PLIOS * AIE_TILES_PER_PLIO;
 
     bool done = false;
@@ -369,10 +383,6 @@ issue:
     while (!done) {
 #pragma HLS PIPELINE II=1
         done = issue_pos == num_beats && flushes_sent == ALL_FLUSHES;
-        int returned_plio = -1;
-        if (!freed.empty()) { returned_plio = freed.read(); returned_beats++; }
-
-        int taken_plio = -1;
         if (have_pending) {
             const bool large = pending.large;
             if (pending.pad) {
@@ -385,16 +395,18 @@ issue:
                 const bool opens = !packet_open;
                 const int p = issue_plio;
                 const int beats = large ? pending.degree_or_span : pending.block_beats;   // span, or this block's beats
-                const bool room = !ring.full() && !send[p].full() && (!opens || credit[p] >= beats);
+                const bool room = !ring.full() && !send[p].full();
                 if (room) {
                     if (opens) {
                         const int tile = tile_next[p];
                         packet_plio = p;
                         packet_left = beats;
                         packet_header_word = aie_packet_header((uint32_t)tile);
-                        packet_tag = (uint32_t)rb_write[p];
+                        packet_tag = (uint32_t)tile;
                         packet_argument = large ? (uint32_t)beats : (uint32_t)(pending.degree_or_span | beats << 8);
-                        rb_write[p] = (rb_write[p] + beats) & (RB_ROWS - 1);
+                        // no full() test: a PLIO has at most (RING_BEATS + 1) / AIE_PLIOS + 1 packets unreleased,
+                        // under LENGTHS_DEPTH, so this write never waits. Meow.
+                        lengths[p].write((uint8_t)beats);
                         tile_next[p] = tile + 1 == AIE_TILES_PER_PLIO ? 0 : tile + 1;
                         plio_next = p + 1 == AIE_PLIOS ? 0 : p + 1;
                         large_done = 0;
@@ -421,9 +433,7 @@ issue:
                     packet_open = packet_left != 1;
                     if (packet_left == 1) issue_plio = plio_next;
                     packet_left--;
-                    taken_plio = p;
                     issue_pos++;
-                    sent_beats++;
                     have_pending = false;
                 }
             }
@@ -440,31 +450,19 @@ issue:
             }
         }
         if (!have_pending && issue_pos < num_beats && !gathered.empty()) { pending = gathered.read(); have_pending = true; }
-
-        for (int p = 0; p < AIE_PLIOS; p++)
-            credit[p] += (returned_plio == p ? 1 : 0) - (taken_plio == p ? 1 : 0);
     }
     for (int p = 0; p < AIE_PLIOS; p++) {
         SendEntry end_entry = {};
         end_entry.end = true;
         send[p].write(end_entry);
     }
-    // scatter returns a credit for every beat sent; take the rest so it never blocks on a full `freed`
-drain_credits:
-    while (returned_beats < sent_beats) {
-#pragma HLS PIPELINE II=1
-        freed.read();
-        returned_beats++;
-    }
-    for (int p = 0; p < AIE_PLIOS; p++) cursor.tile[p] = tile_next[p];
-    cursor.plio = plio_next;
 }
 
 // Scatter: the oldest ring entry, once its PLIO's receiver has released its row: merge, then scatter-add into
 // grad_URAM, as wa_gradient (packer rules B3, B4). It follows the record stream's order, whatever order the tiles
 // finish in. Meow.
 static void scatter_loop(hls::stream<RingEntry>& ring, int num_beats, int offset_bits, hls::stream<RowBeat> rows[AIE_PLIOS],
-                         hls::stream<uint8_t>& freed, hls::stream<int64_t> hpwl_in[AIE_PLIOS],
+                         hls::stream<int64_t> hpwl_in[AIE_PLIOS],
                          float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot, int64_t& chunk_hpwl_fixed) {
     // The oldest entry is held in `head`: indexed in BRAM, the scatter's advance waited on the read (HLS 200-880
     // on scatter_pos at 400 MHz). Meow.
@@ -490,7 +488,6 @@ scatter:
             else if (p == 1) row = rows[1].read();
             else if (p == 2) row = rows[2].read();
             else row = rows[3].read();
-            freed.write((uint8_t)p);
             float g[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=g complete dim=0
             for (int i = 0; i < pinrec::LANES; i++) g[i] = row.g[i];
@@ -534,8 +531,7 @@ scatter:
 static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, const int group_end_REG[pinrec::NUM_GROUP_ENDS],
                           const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK], const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
                           int offset_bits, hls::stream<PlioBeat> to_aie[AIE_PLIOS], hls::stream<PlioBeat> from_aie[AIE_PLIOS],
-                          float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot, PumpCursor& cursor,
-                          int64_t& chunk_hpwl_fixed) {
+                          float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot, int64_t& chunk_hpwl_fixed) {
 #pragma HLS DATAFLOW
     hls::stream<pinrec::RecordBeat> records;
 #pragma HLS STREAM variable=records depth=4
@@ -549,11 +545,11 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
 #pragma HLS STREAM variable=hpwl depth=2
     hls::stream<RingEntry> ring;
 #pragma HLS STREAM variable=ring depth=RING_BEATS
-    hls::stream<uint8_t> freed;
-#pragma HLS STREAM variable=freed depth=8
+    hls::stream<uint8_t> lengths[AIE_PLIOS];
+#pragma HLS STREAM variable=lengths depth=LENGTHS_DEPTH
 #ifdef PL_TIER1_THREADS
     ring.set_capacity(RING_BEATS);
-    freed.set_capacity(8);
+    for (int p = 0; p < AIE_PLIOS; p++) lengths[p].set_capacity(LENGTHS_DEPTH);
 #endif
 #ifdef PL_TIER1_THREADS   // tier 1 (test/aie_tier1_stub.hpp): the AIE answers live, so the processes must run at once
     std::thread reader([&] { read_records(records_DDR, num_beats, records); });
@@ -561,10 +557,10 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     std::thread serializers[AIE_PLIOS], receivers[AIE_PLIOS];
     for (int p = 0; p < AIE_PLIOS; p++) {
         serializers[p] = std::thread([&, p] { plio_serializer(send[p], to_aie[p]); });
-        receivers[p] = std::thread([&, p] { answer_receiver(from_aie[p], rows[p], hpwl[p]); });
+        receivers[p] = std::thread([&, p] { answer_receiver(from_aie[p], lengths[p], rows[p], hpwl[p]); });
     }
-    std::thread issuer([&] { issue_loop(gathered, num_beats, send, ring, freed, cursor); });
-    scatter_loop(ring, num_beats, offset_bits, rows, freed, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
+    std::thread issuer([&] { issue_loop(gathered, num_beats, send, lengths, ring); });
+    scatter_loop(ring, num_beats, offset_bits, rows, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
     issuer.join();
     reader.join();
     gatherer.join();
@@ -578,8 +574,8 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     answer_receiver(from_aie[1], rows[1], hpwl[1]);
     answer_receiver(from_aie[2], rows[2], hpwl[2]);
     answer_receiver(from_aie[3], rows[3], hpwl[3]);
-    issue_loop(gathered, num_beats, send, ring, freed, cursor);
-    scatter_loop(ring, num_beats, offset_bits, rows, freed, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
+    issue_loop(gathered, num_beats, send, lengths, ring);
+    scatter_loop(ring, num_beats, offset_bits, rows, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
     plio_serializer(send[0], to_aie[0]);
     plio_serializer(send[1], to_aie[1]);
     plio_serializer(send[2], to_aie[2]);
@@ -644,7 +640,6 @@ static void hpwl_gradient_aie_CU(
     load_offset_table(offset_table_DDR, offset_table_size, offset_BRAM);   // record_gather.hpp
     configure_tiles(exp_lut_DDR, lut_size, inv_gamma, inv_lut_step, to_aie);
 
-    PumpCursor cursor;
     int64_t hpwl_sum = 0;
     // For each chunk: load its positions, stream its records through the tiles, fold and drain, as
     // hpwl_gradient_CU's compute_pass. Meow.
@@ -657,7 +652,7 @@ compute_pass:
         refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM);
         load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG);   // record_gather.hpp
         aie_beat_loop(records_DDR + desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,
-                      to_aie, from_aie, grad_URAM, desc.first_fixed_slot, cursor, chunk_hpwl_fixed);
+                      to_aie, from_aie, grad_URAM, desc.first_fixed_slot, chunk_hpwl_fixed);
         hpwl_sum += chunk_hpwl_fixed;
         fold_macro_pins(macro_beats_DDR + desc.macro_beat_offset, desc.num_macro_beats, grad_URAM, pos_URAM);   // slot_arrays.hpp
         drain_slot_array(grad_URAM, movable_slot_beats, grad_DDR + desc.slot_beat_offset);   // slot_arrays.hpp
