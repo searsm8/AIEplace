@@ -5,6 +5,7 @@
 # NoC QoS, no frequency scaling); then analyze.tcl on the routed dcp:
 #   worst.txt      WNS / WHS / failing / near (<0.1 ns) on the kernel clock, congestion lines, kernel utilization
 #   near.csv       every endpoint with slack < 0.1 ns
+# LINK_EXTRA (environment) adds v++ -l options, e.g. post-route phys_opt (route 11). Meow.
 # Steps leave <step>.done (exit code). Launch detached:
 #   ssh build02 '{ setsid nohup bash <run_dir>/pl/synth/hpwl_gradient_aie_CU/build_route.sh <run_dir> > <run_dir>/route.out 2>&1 < /dev/null & }'
 # Meow.
@@ -37,12 +38,12 @@ if [ ! -f link.done ]; then
         --clock.freqHz $freq:hpwl_gradient_aie_CU_top_1 \
         --vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$here/no_bufg.tcl \
         --advanced.param compiler.userPostSysLinkOverlayTcl=$here/noc_qos.tcl \
-        --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1 \
+        --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1 $LINK_EXTRA \
         $dir/hpwl_gradient_aie_CU_top.xo $dir/libadf.a -o $dir/wa_aie.xsa > link.log 2>&1
     echo $? > link.done
 fi
 impl=$dir/_x/link/vivado/vpl/prj/prj.runs/impl_1
-dcp=$(ls $impl/*_routed.dcp 2>/dev/null | head -1)
+dcp=$(ls $impl/*_postroute_physopt.dcp $impl/*_routed.dcp 2>/dev/null | head -1)   # the last one written, if phys_opt ran. Meow.
 [ -n "$dcp" ] || { echo nodcp > analysis.done; exit 1; }
 vivado -mode batch -nojournal -log analysis.vlog -source $here/analyze.tcl -tclargs $dcp $dir/near.csv 0.1 $dir/worst.txt > /dev/null 2>&1
 {

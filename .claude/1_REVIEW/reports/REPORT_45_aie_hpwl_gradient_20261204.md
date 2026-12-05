@@ -8,10 +8,15 @@ handoff text is kept below the line. Meow.
   mgc_fft_a, adaptec1 and bigblue4 (3 chunks) — gradient rel_rms <= 4.6e-6, HPWL bit-exact, 30-iteration
   trajectory HPWL |rel| <= 1.3e-6 (`cd host/sw_flat && make check-aie-gradient`; the bounds are asserted, ~8x the
   worst observed). The tile itself is bit-exact against the same model in x86sim and in aiesimulator.
-- **Timing at 250 MHz:** route 9 (round robin) misses by **20 ps on 46 endpoints**, congestion level 4.
+- **Timing at 250 MHz: met in route 11** (WNS +0.006 ns, 0 failing), with post-route phys_opt on. Without it
+  (route 10) one HLS m_axi -> URAM path misses by 1 ps. Route 9 (round robin) missed by 20 ps on 46 endpoints.
   **Route 10** (the gathered read enable from a register) misses by **1 ps on 1 endpoint** (WNS -0.001, TNS
   -0.001): `gmem3` m_axi read-valid -> `pos_URAM_5` EN_B, an HLS-generated AXI-to-URAM path, not the pump.
-  225 endpoints within 0.1 ns. Not formally met; one placement seed or a register on that read would close it.
+  225 endpoints within 0.1 ns.
+  **Route 11 meets 250 MHz:** route 10's kernel and libadf relinked with post-route phys_opt
+  (`LINK_EXTRA="--vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true"`): **WNS +0.006,
+  0 failing, WHS 0**, device image written after the phys_opt. Same resources and congestion as route 10. That
+  option is one more than the float and R24 CU routes used.
 - **Area vs the float CU (route 10):** 76.4 K LUT vs 140.8 K, **133 DSP vs 826**, URAM 256 in both,
   congestion 4-5 vs 6. vs R24n36: fewer LUT (76.4 K vs 102.8 K) and DSP (133 vs 288).
 - **AIE:** 112 tiles (4 PLIOs x 28), columns 14-18, 23-27, 33-37, 41-46, rows 0-7. No overlap with field math
@@ -49,6 +54,7 @@ post-route period against 4.0). "Route" = the full `v++ -l` link with the graph,
 | kernel-only | release from a nonempty bit word + one-hot tile | **3.712 ns** | 77,783 | 83,516 | 133 | 392 | 256 | |
 | route 9 | same (6b9434a) | **WNS -0.020, 46 failing**, TNS -0.309 | 76,568 | 83,402 | 133 | 196 | 256 | 4 |
 | route 10 | gathered read enable from a flag register (5839286) | **WNS -0.001, 1 failing** (m_axi -> pos_URAM) | 76,421 | 83,452 | 133 | 196 | 256 | 5* |
+| route 11 | route 10 + post-route phys_opt (link option only) | **WNS +0.006, 0 failing: met** | 76,421 | 83,452 | 133 | 196 | 256 | 5* |
 
 \*Congestion is the worst row of Vivado's initial estimated congestion table. In route 10 that is long-direction
 north (32x32, 1.58 % of tiles); global and short are 4 or below. In route 9 every direction was 16x16 or below.
@@ -91,7 +97,9 @@ cd host/sw_flat && make check-aie-gradient      # fft_a, adaptec1, bigblue4 vs s
 bash pl/synth/hpwl_gradient_aie_CU/build_route.sh <run_dir> 28 250000000
 ```
 Run dirs: route 8 `/pub/scratch/msears/wa_route8_20261204_0100`, route 9 `.../wa_route9_20261204_2111`,
-route 10 `.../wa_route10_20261204_2351` (each has worst.txt, near.csv, reports/).
+route 10 `.../wa_route10_20261204_2351`, route 11 `.../wa_route11_20261205_1632` (each has worst.txt, near.csv,
+reports/; route 11's worst.txt was read from the pre-phys_opt checkpoint, its met numbers are from
+`impl_1/*timing_summary_postroute_physopted.rpt`; build_route.sh now analyzes the phys_opt checkpoint when there is one).
 
 ---
 *Handoff text as of 2026-12-01, kept for the record:*
