@@ -1,4 +1,100 @@
-# HANDOFF #45 — WA gradient math on an AIE tile (`aie/wa_group`), 2026-11-20
+# REPORT #45 — HPWL (WA) gradient with the math on AIE tiles, the PL only moving data (2026-12-04)
+
+Branch `claude/aie-hpwl-grad-38318e` (not pushed, not merged). Was `HANDOFF_45_aie_wa_group_20261120.md`; the
+handoff text is kept below the line. Meow.
+
+## Result
+- **Correct:** the AIE path (PL pump + tile model) is bit-exact against the scalar model and matches sw_flat on
+  mgc_fft_a, adaptec1 and bigblue4 (3 chunks) — gradient rel_rms <= 4.6e-6, HPWL bit-exact, 30-iteration
+  trajectory HPWL |rel| <= 1.3e-6 (`cd host/sw_flat && make check-aie-gradient`; the bounds are asserted, ~8x the
+  worst observed). The tile itself is bit-exact against the same model in x86sim and in aiesimulator.
+- **Timing at 250 MHz:** route 9 (round robin) misses by **20 ps on 46 endpoints**, congestion level 4.
+  **Route 10** (the gathered read enable from a register) misses by **1 ps on 1 endpoint** (WNS -0.001, TNS
+  -0.001): `gmem3` m_axi read-valid -> `pos_URAM_5` EN_B, an HLS-generated AXI-to-URAM path, not the pump.
+  225 endpoints within 0.1 ns. Not formally met; one placement seed or a register on that read would close it.
+- **Area vs the float CU (route 10):** 76.4 K LUT vs 140.8 K, **133 DSP vs 826**, URAM 256 in both,
+  congestion 4-5 vs 6. vs R24n36: fewer LUT (76.4 K vs 102.8 K) and DSP (133 vs 288).
+- **AIE:** 112 tiles (4 PLIOs x 28), columns 14-18, 23-27, 33-37, 41-46, rows 0-7. No overlap with field math
+  (cols 0-11, rows 0-5) or gather math (cols 0-11, rows 6-7).
+- **Not done:** a card run (none was asked for); the throughput estimate from the net-degree histogram (how
+  much the fixed rotation's head-of-line blocking costs on real designs).
+
+## Design
+- **Tile** (`aie/wa_group/src/wa_group_kernel.cpp`): takes the PL's own record order (small-net blocks of <= 8
+  beats, one large net per packet), regroups by a per-degree table, computes bbox, HPWL, exp, the four WA sums
+  and the combiner, and echoes the packet's tag in the answer header. 286 cycles a pin-vector (aiesim).
+- **Graph** (`aie/wa_group/src/graph_hw.cpp`): 4 x pktsplit/pktmerge of 28 tiles, 4 PLIOs in + 4 out, 128-bit,
+  `--stacksize=4096` (the frames overrun the 1 KB default; x86sim does not model it).
+- **PL pump** (`pl/src/modules/hpwl_gradient_aie_CU.hpp`), one DATAFLOW region:
+  read_records -> gather_beats -> issue_loop -> 4 x plio_serializer -> AIE -> 4 x answer_receiver -> scatter_loop.
+  Gather and scatter-add are `hpwl_gradient_CU`'s. Issue sends packets in a **fixed rotation** (PLIO 0..3, then
+  the next tile, reset each chunk) and passes each packet's length to its PLIO's receiver on a small stream; the
+  receiver queues answers per tile (TILE_QUEUE_ROWS = 72 at 28 tiles) and releases them in the same rotation,
+  so the scatter gets rows in record order. The ring between issue and scatter bounds what is in flight.
+- **libadf.a must be compiled for the card's platform** (and with the same `--stacksize`); the route kit
+  (`pl/synth/hpwl_gradient_aie_CU/build_route.sh`) builds it with aiecompiler `--target=hw`.
+
+## Timing, in order (build02, Vitis 2022.2, kernel clock 250 MHz = 4.0 ns)
+"Kernel-only" = `impl_check.tcl`, the kernel placed and routed alone (2.5 ns HLS clock; read the achieved
+post-route period against 4.0). "Route" = the full `v++ -l` link with the graph, same options as the float/R24 CU.
+
+| run | what changed | result | LUT | FF | DSP | BRAM | URAM | cong. |
+|---|---|---|---|---|---|---|---|---|
+| route 6 | — | HLS scheduled one receiver for 16.7 h, 13 GB (256 partitioned ready bools) | | | | | | |
+| route 7 | ready bits packed in words | 5.5-6.0 ns: serializer II=12, issue+scatter in one loop (13-16 levels) | | | | | | |
+| route 8 | serializer II=1; issue / scatter split, credit stream | WNS -0.335, 3,002 failing | 73,193 | 80,343 | 133 | 101 | 256 | 5 |
+| kernel-only | same as route 8 | 4.135 ns post-route | 74,010 | 80,371 | 133 | 202 | 256 | |
+| kernel-only | + `style=frp` | 4.759 ns (worse, dropped) | | | | | | |
+| kernel-only | round robin, 28-way counter mux in release | 4.78 ns | 81,954 | 89,889 | 133 | 392 | 256 | |
+| kernel-only | release from a nonempty bit word + one-hot tile | **3.712 ns** | 77,783 | 83,516 | 133 | 392 | 256 | |
+| route 9 | same (6b9434a) | **WNS -0.020, 46 failing**, TNS -0.309 | 76,568 | 83,402 | 133 | 196 | 256 | 4 |
+| route 10 | gathered read enable from a flag register (5839286) | **WNS -0.001, 1 failing** (m_axi -> pos_URAM) | 76,421 | 83,452 | 133 | 196 | 256 | 5* |
+
+\*Congestion is the worst row of Vivado's initial estimated congestion table. In route 10 that is long-direction
+north (32x32, 1.58 % of tiles); global and short are 4 or below. In route 9 every direction was 16x16 or below.
+
+- Route 8's failures: issue_loop (2,160 endpoints), answer_receiver_2/3 (~1,150 each), scatter_loop (580),
+  load_pos_zero_grad (~380), fold_macro (~85). Route 9's: all start at `issue_pos` and end on the clock enable
+  of the 1,050-bit `gathered` FIFO output register (11 levels) — the `issue_pos < num_beats` compare sat on that
+  enable. Route 10 reads it from a register (`more_to_read`).
+- **The round robin costs** 3.4-3.8 K LUT, ~3.1 K FF and 95 BRAM (routed) over the split (per-tile queues), and removes the
+  credit loop, the freed stream, the reorder buffers' ready bitmaps and the cross-chunk cursor.
+- Lessons: HLS schedule time explodes on many partitioned flags written under variable indexes (pack them); a
+  stall decision that muxes 28 wide counters sets the clock (keep one bit per tile in a register); a wide FIFO's
+  read enable must come from a flip-flop.
+
+## Accuracy
+| check | result |
+|---|---|
+| tile vs model, x86sim and aiesimulator | bit-exact (adaptec1 packets, 2 tiles, packet switching) |
+| pump + model vs double golden (tier 1, `pl/test/hpwl_gradient_aie_CU_test`) | rel_rms <= 1.1e-6, HPWL bit-exact, bit-identical under another answer order (639 / 1,046 answers out of order) |
+| vs sw_flat, iteration 30 (fft_a, adaptec1, bigblue4) | gradient rel_rms <= 4.6e-6, HPWL bit-exact |
+| 30-iteration trajectory with the AIE gradient substituted | HPWL \|rel\| <= 1.3e-6 vs the CU-substituted control (bit-identical to sw_flat) |
+
+The tile is not bit-equal to the float CU: its reciprocal is an integer seed + 3 Newton steps (<= 2 ULP of a
+divide; AIE1's `aie::inv` cannot be matched off the array) and its sums run in a different order.
+
+## AIE findings (AIE1)
+- VFPMUL/VFPMAC take x only from ya/yd: chained fp ops serialise at ~1 op per 3-4 cycles; unrolling, `__restrict`
+  and operand order barely help (probes `aie/wa_group/test/micro_pipe.cpp`).
+- exp: the packed (value, slope) table with an ext_elem gather is the fastest found, 38 cycles a side; a
+  table-free degree-5 polynomial is 63. R24 int32 is not faster than float on AIE1 (exp+sums 236 vs 126 bundles).
+- AIE1 fpmac rounds twice; `aie::to_fixed` rounds to nearest in x86sim; upd_v's lane must be an immediate on hw;
+  x86sim shares file-scope buffers between tiles (use kernel classes); packet ids behind a split are a
+  compiler-chosen permutation (the tile echoes the tag, so the pump does not care).
+
+## Reproduce
+```bash
+cd pl && make test                              # tier 1, includes hpwl_gradient_aie_CU_test
+cd host/sw_flat && make check-aie-gradient      # fft_a, adaptec1, bigblue4 vs sw_flat + trajectories
+# build02: route kit, detached (see the header of build_route.sh)
+bash pl/synth/hpwl_gradient_aie_CU/build_route.sh <run_dir> 28 250000000
+```
+Run dirs: route 8 `/pub/scratch/msears/wa_route8_20261204_0100`, route 9 `.../wa_route9_20261204_2111`,
+route 10 `.../wa_route10_20261204_2351` (each has worst.txt, near.csv, reports/).
+
+---
+*Handoff text as of 2026-12-01, kept for the record:*
 
 *Draft report; the work is open. Goal (Mark, 11-20): relieve PL routing congestion in `hpwl_gradient_CU` by moving the WA math to the AIE, in float, with net-per-lane groups. Background: [[PLAN_45_aie_offload_20261102.md]], [[REPORT_45_hpwl_cu_congestion_20261110.md]]. Meow.*
 
