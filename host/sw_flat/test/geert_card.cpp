@@ -11,10 +11,12 @@
 //   [2] golden  Ex, Ey x EXPECTED_SCALE vs field_solve_reference (sw_only's own DCT.cpp): rel_rms < BOUND_CARD
 //   [3] done    the kernel finished within LAUNCH_TIMEOUT, 10 s or GEERT_TIMEOUT_S (it hangs if frames do not come
 //               back from the AIE)
+//   [4] bench   LOOP_S > 0 only: back-to-back launches, then an idle window, for runtime and energy (card_bench.hpp)
 // Meow.
 
 #include "geert_model.hpp"
 #include "field_solve_reference.hpp"
+#include "card_bench.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -49,6 +51,10 @@ const std::chrono::seconds LAUNCH_TIMEOUT(std::getenv("GEERT_TIMEOUT_S") ? atoi(
 const char* const REGION_NAMES[NUM_REGIONS] = {"input", "tmp", "freq_no_dc", "potential", "field_x", "field_y"};
 
 struct Error { double rel_rms; size_t non_finite; };
+
+double ms_since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
 
 Error compare(const float* got, const float* want, size_t count, double scale = 1.0) {
     double err = 0, norm = 0;
@@ -88,31 +94,51 @@ struct Device {
         }
     }
 
+    double copy_to_card_ms = 0, copy_from_card_ms = 0;
+
     // Returns false if the kernel did not finish; ms gets the start-to-done time. Meow.
     bool launch(std::vector<float>& memory, double& ms) {
+        const auto copy_start = std::chrono::steady_clock::now();
         bo.write(memory.data());
         bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        copy_to_card_ms = ms_since(copy_start);
+        if (!launch_resident(ms)) return false;
+        const auto copy_back_start = std::chrono::steady_clock::now();
+        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        bo.read(memory.data());
+        copy_from_card_ms = ms_since(copy_back_start);
+        return true;
+    }
+
+    // The kernel alone, on whatever is in the buffer on the card. Meow.
+    bool launch_resident(double& ms) {
         xrt::run run(kernel);
         for (int arg = 0; arg < 12; arg++) run.set_arg(arg, bo);
         const auto start = std::chrono::steady_clock::now();
         run.start();
         const ert_cmd_state state = run.wait(std::chrono::duration_cast<std::chrono::milliseconds>(LAUNCH_TIMEOUT));
-        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        if (state != ERT_CMD_STATE_COMPLETED) return false;
-        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
-        bo.read(memory.data());
-        return true;
+        ms = ms_since(start);
+        return state == ERT_CMD_STATE_COMPLETED;
     }
 };
 #else
 struct Device {
+    double copy_to_card_ms = 0, copy_from_card_ms = 0;
+    std::vector<float> resident;
+
     bool launch(std::vector<float>& memory, double& ms) {
+        resident = memory;
         const auto start = std::chrono::steady_clock::now();
         const geert_model::StreamCheck streams = geert_model::run(memory, false);
-        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        ms = ms_since(start);
         if (!streams.ok) printf("FAIL stand-in streams: frames lane0 %ld, leftover %ld, protocol errors %ld\n",
                                 streams.frames_lane0, streams.leftover, streams.protocol_errors);
         return streams.ok;
+    }
+
+    bool launch_resident(double& ms) {
+        std::vector<float> memory = resident;
+        return launch(memory, ms);
     }
 };
 #endif
@@ -176,6 +202,8 @@ int main(int argc, char** argv) {
             ok &= golden_ok;
         }
     }
+    ok = ok && card_bench::run([&](double& ms) { return device.launch_resident(ms); }, device.copy_to_card_ms,
+                               device.copy_from_card_ms);
     printf("%s geert_card (%s)\n", ok ? "PASS" : "FAIL", backend);
     return ok ? 0 : 1;
 }

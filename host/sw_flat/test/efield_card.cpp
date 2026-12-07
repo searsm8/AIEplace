@@ -11,10 +11,12 @@
 //               no NaN. Scratch ends holding pass 5's output, so a wrong pass 5 shows there first.
 //   [2] golden  Ex, Ey vs field_solve_reference (sw_only's own DCT.cpp): rel_rms < BOUND_CARD
 //   [3] done    the kernel finished within LAUNCH_TIMEOUT, 10 s or EFIELD_TIMEOUT_S
+//   [4] bench   LOOP_S > 0 only: back-to-back launches, then an idle window, for runtime and energy (card_bench.hpp)
 // Meow.
 
 #include "efield_aie_standin.hpp"
 #include "field_solve_reference.hpp"
+#include "card_bench.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -46,6 +48,10 @@ const char* const REGION_NAMES[NUM_REGIONS] = {"rho", "scratch", "field_x", "fie
 constexpr size_t REGION_FLOATS = (size_t)GRID * GRID;
 
 struct Error { double rel_rms; size_t non_finite; };
+
+double ms_since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
 
 Error compare(const float* got, const float* want, size_t count) {
     double err = 0, norm = 0;
@@ -80,34 +86,55 @@ struct Device {
           bo(device, (size_t)NUM_REGIONS * MATRIX_BEATS * sizeof(pinrec::SlotBeat), xrt::bo::flags::normal,
              kernel.group_id(0)) {}
 
+    double copy_to_card_ms = 0, copy_from_card_ms = 0;
+
     // Returns false if the kernel did not finish; ms gets the start-to-done time. Meow.
     bool launch(Memory& memory, float forward_scale, double& ms) {
+        const auto copy_start = std::chrono::steady_clock::now();
         bo.write(memory.data());
         bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        copy_to_card_ms = ms_since(copy_start);
+        const bool done = launch_resident(forward_scale, ms);
+        const auto copy_back_start = std::chrono::steady_clock::now();
+        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        bo.read(memory.data());
+        copy_from_card_ms = ms_since(copy_back_start);
+        return done;
+    }
+
+    // The kernel alone, on whatever is in the buffer on the card. Meow.
+    bool launch_resident(float forward_scale, double& ms) {
         xrt::run run(kernel);
         for (int port = 0; port < 4; port++) run.set_arg(port, bo);   // field_rd0, field_rd1, field_wr0, field_wr1. Meow.
         run.set_arg(4, forward_scale);
         const auto start = std::chrono::steady_clock::now();
         run.start();
         const ert_cmd_state state = run.wait(std::chrono::duration_cast<std::chrono::milliseconds>(LAUNCH_TIMEOUT));
-        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-        bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
-        bo.read(memory.data());
+        ms = ms_since(start);
         return state == ERT_CMD_STATE_COMPLETED;
     }
 };
 #else
 struct Device {
+    double copy_to_card_ms = 0, copy_from_card_ms = 0;
+    Memory resident;
+
     bool launch(Memory& memory, float forward_scale, double& ms) {
+        resident = memory;
         efield_test::AieStandin standin;
         standin.in_double = false;
         const auto start = std::chrono::steady_clock::now();
         efield_test::run_efield(memory, forward_scale, standin);
-        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        ms = ms_since(start);
         const bool ok = standin.leftover_beats() == 0 && standin.protocol_errors == 0;
         if (!ok) printf("FAIL stand-in streams: leftover %ld, protocol errors %ld\n", standin.leftover_beats(),
                         standin.protocol_errors);
         return ok;
+    }
+
+    bool launch_resident(float forward_scale, double& ms) {
+        Memory memory = resident;
+        return launch(memory, forward_scale, ms);
     }
 };
 #endif
@@ -183,6 +210,8 @@ int main(int argc, char** argv) {
             ok &= golden_ok;
         }
     }
+    ok = ok && card_bench::run([&](double& ms) { return device.launch_resident(forward_scale, ms); },
+                               device.copy_to_card_ms, device.copy_from_card_ms);
     printf("%s efield_card (%s)\n", ok ? "PASS" : "FAIL", backend);
     return ok ? 0 : 1;
 }
