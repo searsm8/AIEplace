@@ -38,10 +38,12 @@ if step wa_xo; then
     finish wa_xo
 fi
 if step xsa; then
-    # The WA kit's NoC bandwidth requests (keyed by its kernel's m_axi bundles, so the field kernel is untouched). Meow.
+    # The WA kit's NoC bandwidth requests (keyed by its kernel's m_axi bundles, so the field kernel is untouched). Post-route
+    # phys_opt is how the WA mover met 250 MHz alone (its route 11: -0.001 -> +0.006 ns). Meow.
     "${VPP[@]}" -l --save-temps --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --config "$KIT/link.ini" \
         --clock.freqHz "$KERNEL_FREQ_HZ:efield_aie_CU_top_1" --clock.freqHz "$KERNEL_FREQ_HZ:hpwl_gradient_aie_CU_top_1" \
         --vivado.prop "run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$KIT/no_bufg.tcl" \
+        --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true \
         --advanced.param "compiler.userPostSysLinkOverlayTcl=$WA_KIT/noc_qos.tcl" \
         "$OUT/efield_aie_CU_top.xo" "$OUT/hpwl_gradient_aie_CU_top.xo" "$LIBADF" -o "$SCRATCH/combined_card.xsa"
     cp "$SCRATCH/combined_card.xsa" "$OUT/combined_card.xsa"
