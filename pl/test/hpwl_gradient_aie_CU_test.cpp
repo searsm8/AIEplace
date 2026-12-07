@@ -56,7 +56,8 @@ DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axis, cons
     DeviceAxis out;
     hpwl_gradient_aie_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(), dev.macro_beats.data(),
                          dev.macro_offsets.data(), dev.offset_table.data(), (int)dev.offset_table.size(), lut.table.data(), lut.size,
-                         grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, out.hpwl_total_fixed, to_aie, from_aie);
+                         grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, out.hpwl_total_fixed,
+                         to_aie[0], to_aie[1], to_aie[2], to_aie[3], from_aie[0], from_aie[1], from_aie[2], from_aie[3]);
     stop = true;
     tiles.join();
     for (int p = 0; p < AIE_PLIOS; p++)

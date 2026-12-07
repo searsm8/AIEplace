@@ -82,7 +82,8 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis, Unit unit, unsign
         plalgo::hpwl_gradient_aie_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(),
                                      dev.macro_beats.data(), dev.macro_offsets.data(), dev.offset_table.data(), (int)dev.offset_table.size(),
                                      placer.exp_lut.data(), (int)placer.exp_lut.size(), grad.data(), dev.offset_bits,
-                                     placer.inv_gamma, inv_lut_step, out.hpwl_fixed, to_aie, from_aie);
+                                     placer.inv_gamma, inv_lut_step, out.hpwl_fixed,
+                                     to_aie[0], to_aie[1], to_aie[2], to_aie[3], from_aie[0], from_aie[1], from_aie[2], from_aie[3]);
         stop = true;
         tiles.join();
     }
