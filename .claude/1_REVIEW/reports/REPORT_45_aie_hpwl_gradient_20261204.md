@@ -21,8 +21,26 @@ handoff text is kept below the line. Meow.
   congestion 4-5 vs 6. vs R24n36: fewer LUT (76.4 K vs 102.8 K) and DSP (133 vs 288).
 - **AIE:** 112 tiles (4 PLIOs x 28), columns 14-18, 23-27, 33-37, 41-46, rows 0-7. No overlap with field math
   (cols 0-11, rows 0-5) or gather math (cols 0-11, rows 6-7).
-- **Not done:** a card run (none was asked for); the throughput estimate from the net-degree histogram (how
+- **On the card: PASS on all three designs, bit-identical to the tile model** (section below).
+- **Not done:** the throughput estimate from the net-degree histogram (how
   much the fixed rotation's head-of-line blocking costs on real designs).
+
+## On the card (2026-12-08, vck c1:00.1, XRT 2.18)
+The field session's combined xclbin (field math + this WA graph and kernel at af43960, run 8,
+`/pub/scratch/msears/aie_card_1/build/combined_card/combined_card.xclbin`) loads unpatched once the 8 AIE streams are
+separate kernel arguments (af43960: HLS had numbered the array ports 16, 20, ... 44 and XRT refused the xclbin).
+`make card-aie-gradient XCLBIN=...` (c706ed7) runs check-aie-gradient with the gradient from the card, plus
+[5] card == tile model bit for bit at iteration 30:
+
+| design | [5] card vs model | [2] HPWL vs sw_flat | [1] rel_rms | [4] trajectory HPWL \|rel\| | ms a launch (one axis) |
+|---|---|---|---|---|---|
+| mgc_fft_a | 0 of 34,592 slots differ, both axes | bit-exact | 1.30e-6 | 3.3e-6 | 0.41 |
+| adaptec1 | 0 of 228,800 | bit-exact | 4.62e-6 | 5.4e-7 | 2.06 |
+| bigblue4 (3 chunks) | 0 of 2,616,832 | bit-exact | 3.81e-6 | 1.3e-6 | 15.7 |
+
+All PASS, 62 launches each. sw_flat itself is not bit-identical between WSL and vck (fft_a's plain trajectory ends
+at 1.256574e9 on WSL, 1.256567e9 on vck); the model-only run on vck gives the card's numbers exactly, so the
+trajectory columns differ from the WSL table below for that reason, not the card's. Meow.
 
 ## Design
 - **Tile** (`aie/wa_group/src/wa_group_kernel.cpp`): takes the PL's own record order (small-net blocks of <= 8
