@@ -8,7 +8,8 @@ Branch `claude/aie-gather-math-e0fbf2` (from `pl_algo` 20fa960). Not merged. Meo
   recorded no-go (`aie/gather_weights/`, `density_force_aie_CU.hpp`); nothing wires it into a kernel.
 - **What landed instead (`e6f8a29`):** the gather's float compares became integer compares on the float bits.
   Bit-exact on all 44 designs; **density_force_CU −7.4 K LUT (82.4 K → 75.0 K, −9 %)**, DSP/BRAM/URAM unchanged
-  (Vivado OOC synthesis, 4 ns). Not yet routed.
+  (Vivado OOC synthesis, 4 ns). **Routed (density_CU_top, 250 MHz): −6.2 K LUT, WNS 0.000 → +0.006 ns, near-critical
+  paths 5,866 → 270, timing congestion level 6 → 5.**
 
 ## The math
 Per cell and axis (x shown): from the cell's footprint (half width, and half width clamped to at least a bin),
@@ -91,12 +92,42 @@ Vivado OOC synthesis of `density_force_CU_top` (4 lanes), 4 ns, build02 (`pl/syn
 Registers 94.8 K -> 87.7 K; BRAM 86.5, URAM 136 unchanged; post-synth WNS +0.474 ns both. An fcmp synthesized to
 67 LUT here (56 instances before, 40 after; the rest are slow_forces' and other non-gather compares).
 
+### Routed: density_CU_top alone, 250 MHz (2026-12-04)
+build02, `pl/synth/density_CU/route/send.sh` with PBLOCKS=1 POST_PHYS_OPT=1, identical recipe both sides:
+`/pub/scratch/msears/gather_int_before2_20261204` (`909b4e4`) and `gather_int_after_20261204` (`e6f8a29`).
+(The first "before" run died in place_design on an NFS write error, `Common 17-10`; rerun as `before2`.)
+
+| | before (float compares) | after (integer compares) |
+|---|---|---|
+| WNS / WHS | **0.000** / 0.000 | **+0.006** / +0.011 |
+| failing / near (< 0.1 ns) | 0 / **5,866** | 0 / **270** |
+| worst path | gather_columns (gather_passes) | gmem0 load unit -> rho URAM |
+| congestion, global / timing | 5 / **6** (64x64) | 5 / **5** (32x32) |
+| CLB LUT | 188,555 | **182,352 (−6.2 K)** |
+| FF | 219,064 | 211,571 |
+| SLICE | 40,875 | 39,987 |
+| DSP / BRAM36 / URAM | 501 / 118 / 136 | 501 / 118 / 136 |
+
+| block (routed LUT) | before | after |
+|---|---|---|
+| gather_prepare | 23,648 | **19,751 (−3.9 K)** |
+| gather_finish | 3,958 | 3,071 |
+| gather_columns | 29,550 | 29,517 |
+| deposit_region | 94,691 | 93,446 (−1.2 K; the shared `overlap_between`) |
+| slow_forces | 8,830 | 8,982 |
+
+Congestion leaders. **Before:** deposit_region / produce_cells and gather_columns (the bank crossbar) shared the
+level-5 windows, and timing congestion reached level 6. **After:** drain_banks (54-98 % of the window) and
+deposit_region with gather_columns (~33 %). Neither run has gather_prepare among a window's leaders. The routed
+saving (−6.2 K) is smaller than OOC synthesis's −7.4 K for the force CU alone; Vivado optimizes the in-context
+build differently. The timing gain is the larger effect: the design went from exactly at the limit with 5.9 K
+near-critical paths to positive slack with 270.
+
 ## Not covered
-- **Not routed.** The real test is density_CU_top's congestion (gather_prepare led placer_pl try 9's level-6 window
-  at 19 %). The deposit's producers take the same `overlap_between` and should shrink too; not measured.
 - Card run: none (vck busy).
+- One route each side; Vivado placement varies run to run, so the WNS difference (6 ps) is within noise. The
+  near-critical count and congestion level are the steadier signals.
 
 ## Follow-ups
-- Route density_CU_top (density_kernel recipe) with this change: LUT, WNS, congestion vs 188.6 K / +0.016 / 5.
 - Same trick elsewhere: the deposit's ow/oh > 0 masks (`bin_density_CU.hpp` producers) and slow_forces' compares.
 - The 16 fptosi (2.6 K) could go the way of `to_fixed_by_shift`; small.
