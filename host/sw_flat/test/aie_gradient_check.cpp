@@ -22,11 +22,19 @@
 #include "borrowed_fusion.hpp"
 #include "../../../pl/test/wa_aie_model.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <thread>
+
+#ifdef AIE_GRADIENT_XRT
+#include "xrt/xrt_bo.h"
+#include "xrt/xrt_device.h"
+#include "xrt/xrt_kernel.h"
+#endif
 
 namespace {
 
@@ -38,13 +46,36 @@ constexpr double GRAD_MAX_TOL       = 1e-3;
 constexpr double TRAJECTORY_HPWL_TOL = 1e-5;   // |rel| difference of the HPWL, every iteration
 constexpr double TRAJECTORY_OVFL_TOL = 3e-5;   // |abs| difference of the overflow, every iteration
 
-enum class Unit { CU, AIE };
+enum class Unit { CU, AIE, CARD };
 
 struct DeviceAxis {
     std::vector<float> raw;      // per global slot, as the CU drains it (borrowed rows not yet merged)
     std::vector<float> merged;   // after fused_merge: owners hold their whole gradient
     int64_t hpwl_fixed = -1;
 };
+
+#ifdef AIE_GRADIENT_XRT
+// hpwl_gradient_aie_CU_top on the card, its streams wired to the wa_group graph in the xclbin (args 16..23 are
+// those streams, so the host sets only 0..15). The graph runs from load; nothing to start. Meow.
+struct Card {
+    xrt::device device;
+    xrt::uuid uuid;
+    xrt::kernel kernel;
+    double total_ms = 0;
+    long calls = 0;
+    Card(const std::string& bdf, const std::string& xclbin)
+        : device(bdf), uuid(device.load_xclbin(xclbin)), kernel(device, uuid, "hpwl_gradient_aie_CU_top") {}
+
+    template <class T> xrt::bo input(const T* data, size_t count, int arg) {
+        xrt::bo bo(device, std::max<size_t>(count * sizeof(T), 64), kernel.group_id(arg));
+        if (count) bo.write(data, count * sizeof(T), 0);
+        bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
+        return bo;
+    }
+};
+std::unique_ptr<Card> card;
+const std::chrono::milliseconds CARD_TIMEOUT(10000);
+#endif
 
 DeviceAxis run_device(const sw_flat::Placer& placer, int axis, Unit unit, unsigned seed)
 {
@@ -73,6 +104,38 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis, Unit unit, unsign
                                  dev.macro_beats.data(), dev.macro_offsets.data(), dev.offset_table.data(), (int)dev.offset_table.size(),
                                  placer.exp_lut.data(), (int)placer.exp_lut.size(), grad.data(), dev.offset_bits,
                                  placer.inv_gamma, inv_lut_step, out.hpwl_fixed);
+    } else if (unit == Unit::CARD) {
+#ifdef AIE_GRADIENT_XRT
+        Card& c = *card;
+        const int64_t hpwl_init = -1;
+        xrt::bo chunks = c.input(dev.desc.data(), dev.desc.size(), 0), group_ends = c.input(dev.group_ends.data(), dev.group_ends.size(), 1),
+                records_bo = c.input(records.data(), records.size(), 3), pos_bo = c.input(pos.data(), pos.size(), 4),
+                macro_beats = c.input(dev.macro_beats.data(), dev.macro_beats.size(), 5),
+                macro_offsets = c.input(dev.macro_offsets.data(), dev.macro_offsets.size(), 6),
+                offset_table = c.input(dev.offset_table.data(), dev.offset_table.size(), 7),
+                exp_lut = c.input(placer.exp_lut.data(), placer.exp_lut.size(), 9), grad_bo = c.input(grad.data(), grad.size(), 11),
+                hpwl_bo = c.input(&hpwl_init, 1, 15);
+        xrt::run run(c.kernel);
+        run.set_arg(0, chunks); run.set_arg(1, group_ends); run.set_arg(2, (int)dev.desc.size()); run.set_arg(3, records_bo);
+        run.set_arg(4, pos_bo); run.set_arg(5, macro_beats); run.set_arg(6, macro_offsets); run.set_arg(7, offset_table);
+        run.set_arg(8, (int)dev.offset_table.size()); run.set_arg(9, exp_lut); run.set_arg(10, (int)placer.exp_lut.size());
+        run.set_arg(11, grad_bo); run.set_arg(12, dev.offset_bits); run.set_arg(13, placer.inv_gamma); run.set_arg(14, inv_lut_step);
+        run.set_arg(15, hpwl_bo);
+        const auto start = std::chrono::steady_clock::now();
+        run.start();
+        const ert_cmd_state state = run.wait(CARD_TIMEOUT);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (state != ERT_CMD_STATE_COMPLETED) {
+            printf("FAIL card: hpwl_gradient_aie_CU_top did not complete in %lld ms (state %d), call %ld\n",
+                   (long long)CARD_TIMEOUT.count(), (int)state, c.calls);
+            std::exit(1);
+        }
+        c.total_ms += ms; c.calls++;
+        grad_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        grad_bo.read(grad.data(), grad.size() * sizeof(pinrec::SlotBeat), 0);
+        hpwl_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
+        hpwl_bo.read(&out.hpwl_fixed, sizeof(int64_t), 0);
+#endif
     } else {
         hls::default_stream_capacity = 64;
         static hls::stream<plalgo::PlioBeat> to_aie[plalgo::AIE_PLIOS], from_aie[plalgo::AIE_PLIOS];
@@ -133,6 +196,16 @@ int main(int argc, char** argv)
         return 2;
     }
     int failures = 0;
+    Unit device_unit = Unit::AIE;
+#ifdef AIE_GRADIENT_XRT
+    if (const char* xclbin = std::getenv("AIE_GRADIENT_XCLBIN")) {
+        const char* bdf = std::getenv("XRT_DEVICE_BDF");
+        printf("card: loading %s on %s\n", xclbin, bdf ? bdf : "0000:c1:00.1");
+        card = std::make_unique<Card>(bdf ? bdf : "0000:c1:00.1", xclbin);
+        device_unit = Unit::CARD;
+    }
+#endif
+    const char* device_name = device_unit == Unit::CARD ? "card" : "AIE pump";
 
     // [1] [2] at the probe positions after `iterations` plain steps
     sw_flat::Placer placer;
@@ -143,7 +216,18 @@ int main(int argc, char** argv)
     double err2 = 0, ref2 = 0, worst = 0;
     long owned = 0;
     for (int axis = 0; axis < 2; axis++) {
-        const DeviceAxis aie = run_device(placer, axis, Unit::AIE, 7u + axis);
+        const DeviceAxis aie = run_device(placer, axis, device_unit, 7u + axis);
+        if (device_unit == Unit::CARD) {
+            // [5] the card against the tile model: the release rotation fixes the sums' order, so bit for bit. Meow.
+            const DeviceAxis model = run_device(placer, axis, Unit::AIE, 7u + axis);
+            long differ = 0;
+            for (size_t k = 0; k < model.raw.size(); k++)
+                differ += std::memcmp(&model.raw[k], &aie.raw[k], sizeof(float)) != 0;
+            const bool same = differ == 0 && model.hpwl_fixed == aie.hpwl_fixed;
+            printf("%s [5] CARD=MODEL  axis %d: %ld of %zu slots differ, HPWL card %lld model %lld\n", same ? "ok  " : "FAIL", axis,
+                   differ, model.raw.size(), (long long)aie.hpwl_fixed, (long long)model.hpwl_fixed);
+            failures += !same;
+        }
         for (long slot = 0; slot < placer.layout.first_filler_slot; slot++) {
             if (placer.layout.role[slot] != sw_flat::SlotRole::OWNED) continue;
             owned += axis == 0;
@@ -155,7 +239,8 @@ int main(int argc, char** argv)
         int64_t mine[2];
         placer.stream_hpwl_fixed(true, mine);
         const bool same = mine[axis] == aie.hpwl_fixed;
-        printf("%s [2] HPWL        axis %d: sw_flat %lld, AIE pump %lld\n", same ? "ok  " : "FAIL", axis, (long long)mine[axis], (long long)aie.hpwl_fixed);
+        printf("%s [2] HPWL        axis %d: sw_flat %lld, %s %lld\n", same ? "ok  " : "FAIL", axis, (long long)mine[axis], device_name,
+               (long long)aie.hpwl_fixed);
         failures += !same;
     }
     const double rms = std::sqrt(ref2 / (2.0 * owned)), rel_rms = std::sqrt(err2 / ref2), max_rel = worst / rms;
@@ -169,7 +254,7 @@ int main(int argc, char** argv)
     plain.setup(cfg); by_cu.setup(cfg); by_aie.setup(cfg);
     run_until(plain, iterations, false, Unit::CU);
     run_until(by_cu, iterations, true, Unit::CU);
-    run_until(by_aie, iterations, true, Unit::AIE);
+    run_until(by_aie, iterations, true, device_unit);
     const size_t steps = plain.hpwl_history.size();
     const bool control = by_cu.hpwl_history == plain.hpwl_history && by_cu.ovfw_history == plain.ovfw_history;
     printf("%s [3] CONTROL     %zu iterations with hpwl_gradient_CU's gradient: HPWL and overflow %s plain sw_flat's\n",
@@ -187,7 +272,10 @@ int main(int argc, char** argv)
            worst_ovfl, TRAJECTORY_OVFL_TOL, by_aie.hpwl_history.back(), plain.hpwl_history.back());
     failures += !traj_ok;
 
-    printf("%s %s: %d chunks, %ld owned slots, %d iterations\n", failures ? "FAIL" : "PASS", placer.design.name.c_str(),
-           placer.chunked.num_chunks, owned, iterations);
+#ifdef AIE_GRADIENT_XRT
+    if (card) printf("[info] card: %ld launches, %.3f ms a launch (start to done, one axis)\n", card->calls, card->total_ms / card->calls);
+#endif
+    printf("%s %s: %d chunks, %ld owned slots, %d iterations%s\n", failures ? "FAIL" : "PASS", placer.design.name.c_str(),
+           placer.chunked.num_chunks, owned, iterations, device_unit == Unit::CARD ? ", on the card" : "");
     return failures ? 1 : 0;
 }

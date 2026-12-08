@@ -8,7 +8,7 @@
 # Logs in build/aie_gradient_runs/. Exits non-zero unless every design passes. Meow.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-CHECK=$HERE/../build/aie_gradient_check
+CHECK=${CHECK:-$HERE/../build/aie_gradient_check}   # make card-aie-gradient passes the XRT build
 WORK=$HERE/../build/aie_gradient_runs
 DESIGNS=("$@")
 [[ ${#DESIGNS[@]} -eq 0 ]] && DESIGNS=(ispd2015/mgc_fft_a ispd2005/adaptec1 ispd2005/bigblue4)

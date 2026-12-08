@@ -26,6 +26,7 @@
 #   make check-aie-gradient  hpwl_gradient_aie_CU (the AIE WA gradient: PL pump + tile model) vs sw_flat: gradient
 #                         and HPWL at iteration 30, then 30-iteration trajectories, CU-substituted as the control
 #                         (test/aie_gradient_check.sh). 3 designs.
+#   make card-aie-gradient XCLBIN=<xclbin>  the same on the VCK5000 (on vck), + card == tile model bit for bit.
 #   make check-iteration-update  iteration_update_CU's two calls vs Placer::iteration_update, bit for bit, 3 iterations
 #                         on 5 designs, two chunked (test/iteration_update_check.sh).
 #   make hpwl-gradient-xrt  hpwl_gradient_CU through XRT (pl/'s `make xclbin`) vs the same CU in g++, bit for
@@ -111,6 +112,17 @@ $(BUILD)/aie_gradient_check.o: CPPFLAGS += -Ipacker -I$(REPO)/aie/wa_group/src
 $(BUILD)/aie_gradient_check.o: CXXFLAGS += -pthread -ffp-contract=off
 $(BUILD)/aie_gradient_check: $(BUILD)/flat_database.o $(BUILD)/aie_gradient_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) -pthread $^ -o $@ $(LDLIBS)
+
+# The same check on the card (vck): the gradient from hpwl_gradient_aie_CU_top and the wa_group graph through XRT,
+# plus [5] card == tile model bit for bit. XCLBIN=<xclbin with both>; XRT_DEVICE_BDF picks the card. Meow.
+card-aie-gradient: $(BUILD)/aie_gradient_card
+	CHECK=$(abspath $(BUILD)/aie_gradient_card) AIE_GRADIENT_XCLBIN=$(abspath $(XCLBIN)) bash test/aie_gradient_check.sh
+
+$(BUILD)/aie_gradient_card.o: test/aie_gradient_check.cpp
+	$(CXX) $(CXXFLAGS) -pthread -ffp-contract=off $(CPPFLAGS) -Ipacker -I$(REPO)/aie/wa_group/src -DAIE_GRADIENT_XRT \
+	    -I$(XILINX_XRT)/include -c $< -o $@
+$(BUILD)/aie_gradient_card: $(BUILD)/flat_database.o $(BUILD)/aie_gradient_card.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) -pthread $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid
 
 check-iteration-update: $(BUILD)/iteration_update_check
 	bash test/iteration_update_check.sh
