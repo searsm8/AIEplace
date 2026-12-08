@@ -8,7 +8,8 @@
 # Meow.
 set -euo pipefail
 name=${1:-aie_combined_$(date +%Y%m%d_%H%M)}
-WA_REV=${WA_REV:-5c8e1c7}   # WA mover routed alone at 250 MHz, WNS +0.006 (route 11); aie/wa_group as at 33614db. Meow.
+WA_REV=${WA_REV:-af43960}   # WA mover met 250 MHz alone at 5c8e1c7; af43960 makes its 8 AIE streams separate
+                             # parameters (XRT 2.18 rejects array arg ids); aie/wa_group as at 33614db. Meow.
 remote=/pub/scratch/msears/$name
 bash aie/efield_math/stage.sh "$name"
 # wa/format goes first on the AIE include path with only the two headers the wa_group kernels need, so no other header
