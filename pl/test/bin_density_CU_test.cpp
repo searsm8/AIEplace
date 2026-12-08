@@ -24,6 +24,7 @@
 //   [7] WORD      the densest bin fits URAM_WORD_WIDTH (off-synthesis the accumulator is wider, so a
 //                 bin the URAM word would wrap shows up here)
 //   [8] PATHS     both the fast (banked) and the slow path deposit something, cells and fillers alike
+//   [9] TO_FIXED  to_fixed_by_shift vs the cast, exhaustive; [10] COMPARE the integer float compares vs float's
 // C simulation runs the pipeline sequentially, so it cannot test the forwarding; RTL co-simulation
 // does (pl/synth/density_CU/cosim).
 //
@@ -302,8 +303,37 @@ static bool check_to_fixed_exhaustive() {
     return mismatches == 0;
 }
 
+// [10] COMPARE  float_positive equals value > 0.0f on every non-NaN float (exhaustive); float_less equals a < b
+//               on every pair of the special values (+-0, denormals, +-1, +-inf, the extremes) and on 200 M
+//               random non-NaN pairs, half of them a few ulps apart, where an order bug would sit. Meow.
+static bool check_float_compares() {
+    long mismatches = 0;
+    for (uint64_t bits = 0; bits <= 0xFFFFFFFFull; bits++) {
+        float value;
+        const uint32_t word = (uint32_t)bits;
+        std::memcpy(&value, &word, sizeof value);
+        if (!std::isnan(value) && float_positive(value) != (value > 0.0f)) mismatches++;
+    }
+    const float specials[] = {0.0f, -0.0f, 1e-45f, -1e-45f, 1.17549421e-38f, -1.17549421e-38f, 1.0f, -1.0f, 0.5f,
+                              -0.5f, 3.4028235e38f, -3.4028235e38f, INFINITY, -INFINITY, 1024.0f, 1024.0001f};
+    for (float a : specials)
+        for (float b : specials) mismatches += float_less(a, b) != (a < b);
+    std::mt19937 rng(10);
+    for (long i = 0; i < 200000000; i++) {
+        const uint32_t a_bits = rng();
+        const uint32_t b_bits = (i & 1) ? a_bits + (rng() % 9) - 4 : rng();
+        float a, b;
+        std::memcpy(&a, &a_bits, sizeof a);
+        std::memcpy(&b, &b_bits, sizeof b);
+        if (!std::isnan(a) && !std::isnan(b)) mismatches += float_less(a, b) != (a < b);
+    }
+    if (mismatches) printf("[10] COMPARE FAIL: %ld mismatches\n", mismatches);
+    return mismatches == 0;
+}
+
 int main() {
     bool pass = check_to_fixed_exhaustive();
+    pass &= check_float_compares();
     pass &= run(make_design(7, 2000.0f), 128, BOUNDS_128);
     pass &= run(make_design(7, 16000.0f), 1024, BOUNDS_1024);
     printf(pass ? "bin_density_CU_test: PASS\n" : "bin_density_CU_test: FAIL\n");

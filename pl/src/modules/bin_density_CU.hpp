@@ -197,10 +197,32 @@ constexpr int EDGE_BANKS = WINDOW;                              // a window's 4 
 constexpr int EDGE_DEPTH = densrec::GRID_MAX / EDGE_BANKS;
 static_assert((EDGE_DEPTH & (EDGE_DEPTH - 1)) == 0, "the edge address wraps by mask");
 
-// overlap_x / overlap_y with the bin's edges given: the same compares and the same subtract. Meow.
+// Float order by an integer compare: for every non-NaN a, b, a < b exactly when float_order_key(a) <
+// float_order_key(b); -0 and +0 both key 0, so ties pick the same operand as the float compare. A 32-bit integer
+// compare is a carry chain; HLS's fcmp was ~95 LUT each, 9.1 K of the 4-lane gather's prepare (#45). Meow.
+static inline int32_t float_order_key(float value) {
+#pragma HLS INLINE
+    union { float f; uint32_t u; } bits;
+    bits.f = value;
+    const int32_t magnitude = (int32_t)(bits.u & 0x7FFFFFFF);
+    return (bits.u >> 31) ? -magnitude : magnitude;
+}
+static inline bool float_less(float a, float b) {
+#pragma HLS INLINE
+    return float_order_key(a) < float_order_key(b);
+}
+// value > 0.0f for every non-NaN float: sign clear and not +0. Meow.
+static inline bool float_positive(float value) {
+#pragma HLS INLINE
+    union { float f; int32_t i; } bits;
+    bits.f = value;
+    return bits.i > 0;
+}
+
+// overlap_x / overlap_y with the bin's edges given: the same compares, by float_less, and the same subtract. Meow.
 static float overlap_between(float lo_edge, float hi_edge, float lo, float hi) {
 #pragma HLS INLINE
-    return (hi < hi_edge ? hi : hi_edge) - (lo > lo_edge ? lo : lo_edge);
+    return (float_less(hi, hi_edge) ? hi : hi_edge) - (float_less(lo_edge, lo) ? lo : lo_edge);
 }
 
 // A window's overlap lengths per column (ow) and per row (oh), from the bin-edge tables: bank m holds the window

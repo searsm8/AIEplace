@@ -317,8 +317,8 @@ gather_segments:
                 for (int j = 0; j < WINDOW; j++) {
                     c.oh[j] = oh[j];
                     f.ow[j] = ow[j];
-                    if (fast && ow[j] > 0.0f) c.col_mask |= 1 << j;
-                    if (fast && oh[j] > 0.0f) c.row_mask |= 1 << j;
+                    if (fast && float_positive(ow[j])) c.col_mask |= 1 << j;
+                    if (fast && float_positive(oh[j])) c.row_mask |= 1 << j;
                 }
                 const bool slow = !fast && candidate[l].slot == slot;
                 f.col_lo = w.col_lo; f.weight_lambda = fp.weight; f.fast = fast;
@@ -430,7 +430,7 @@ gather_finish_passes:
             const GatherFinish& f = finish.lane[l];
             float total = 0.0f;
             for (int dc = 0; dc < WINDOW; dc++)
-                if (f.fast && f.ow[dc] > 0.0f) total += f.ow[dc] * sums[(f.col_lo + dc) & (BANK_SIDE - 1)].s[l];
+                if (f.fast && float_positive(f.ow[dc])) total += f.ow[dc] * sums[(f.col_lo + dc) & (BANK_SIDE - 1)].s[l];
             if ((sums[0].served >> l) & 1) out.v[GATHER_STEPS * l + step] = f.fast ? f.weight_lambda * total : f.value;
         }
         if (sums[0].quad_done) {
