@@ -100,7 +100,7 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis, Unit unit, unsign
     const float inv_lut_step = 1.0f / (sw_flat::PL_LUT_STEP_NORM * placer.gamma);
     if (unit == Unit::CU) {
         hls::default_stream_capacity = (size_t)1 << 40;   // its stages run one after another here
-        plalgo::hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(),
+        plalgo::hpwl_gradient_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(),
                                  dev.macro_beats.data(), dev.macro_offsets.data(), dev.offset_table.data(), (int)dev.offset_table.size(),
                                  placer.exp_lut.data(), (int)placer.exp_lut.size(), grad.data(), dev.offset_bits,
                                  placer.inv_gamma, inv_lut_step, out.hpwl_fixed);

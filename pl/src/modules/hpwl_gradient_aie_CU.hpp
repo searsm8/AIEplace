@@ -25,6 +25,7 @@
 #endif
 #include "format/wa_group_format.hpp"
 #include "modules/hpwl_gradient/slot_arrays.hpp"
+#include "modules/hpwl_gradient/slot_passes.hpp"
 #include "modules/hpwl_gradient/record_gather.hpp"
 
 namespace plalgo {
@@ -697,7 +698,14 @@ compute_pass:
         const pinrec::ChunkDesc desc = chunks_DDR[k];
         const int movable_slot_beats = desc.first_fixed_slot / pinrec::LANES;
         int64_t chunk_hpwl_fixed;
-        load_pos_zero_grad(pos_DDR + desc.slot_beat_offset, desc.num_slot_beats, movable_slot_beats, pos_URAM, grad_URAM);   // slot_arrays.hpp
+#ifdef PL_TIER1_THREADS   // load_pos_zero_grad's DATAFLOW runs its processes one after another in g++: unbound its FIFO. Meow.
+        const size_t pump_capacity = hls::default_stream_capacity;
+        hls::default_stream_capacity = (size_t)1 << 40;
+#endif
+        load_pos_zero_grad(pos_DDR + desc.slot_beat_offset, desc.num_slot_beats, movable_slot_beats, pos_URAM, grad_URAM);   // slot_passes.hpp
+#ifdef PL_TIER1_THREADS
+        hls::default_stream_capacity = pump_capacity;
+#endif
         refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM);
         load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG);   // record_gather.hpp
         aie_beat_loop(records_DDR + desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <utility>
 #include <mutex>
 #include <thread>
 
@@ -54,10 +55,39 @@ public:
         changed_.notify_all();
         return v;
     }
+    bool read_nb(T& v) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (fifo_.empty()) return false;
+        v = fifo_.front();
+        fifo_.pop_front();
+        changed_.notify_all();
+        return true;
+    }
     void set_capacity(size_t capacity) { std::lock_guard<std::mutex> lock(mutex_); capacity_ = capacity; }   // tier 1: a pragma depth the module counts against. Meow.
     bool empty() const { std::lock_guard<std::mutex> lock(mutex_); return fifo_.empty(); }
     bool full()  const { std::lock_guard<std::mutex> lock(mutex_); return fifo_.size() >= capacity_; }
     int  size()  const { std::lock_guard<std::mutex> lock(mutex_); return (int)fifo_.size(); }
+};
+
+// hls::burst_maxi's read side, as tier1_stub.hpp's: hpwl_gradient_CU (the harnesses' control) reads its records
+// through it. Meow.
+template <class T>
+class burst_maxi {
+    const T* base_;
+    std::deque<std::pair<size_t, unsigned>> requests_;
+    unsigned done_ = 0;
+public:
+    burst_maxi(const T* base) : base_(base) {}
+    void read_request(size_t offset, unsigned len) {
+        if (len == 0) { std::fprintf(stderr, "burst_maxi: zero-length request\n"); std::abort(); }
+        requests_.push_back({offset, len});
+    }
+    T read() {
+        if (requests_.empty()) { std::fprintf(stderr, "burst_maxi: read without a request\n"); std::abort(); }
+        const T value = base_[requests_.front().first + done_];
+        if (++done_ == requests_.front().second) { done_ = 0; requests_.pop_front(); }
+        return value;
+    }
 };
 
 } // namespace hls
