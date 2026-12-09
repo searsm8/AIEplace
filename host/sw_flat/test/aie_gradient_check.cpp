@@ -34,6 +34,7 @@
 #include "xrt/xrt_bo.h"
 #include "xrt/xrt_device.h"
 #include "xrt/xrt_kernel.h"
+#include "card_bench.hpp"
 #endif
 
 namespace {
@@ -131,6 +132,20 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis, Unit unit, unsign
             std::exit(1);
         }
         c.total_ms += ms; c.calls++;
+        // With LOOP_S set: the [bench] loop once, on the first launch's data, for energy per launch (card_bench.hpp).
+        // Its relaunches rewrite the same gradient, so the checks below are unchanged. Meow.
+        static bool benched = false;
+        if (!benched) {
+            benched = true;
+            const bool ok = card_bench::run([&](double& launch_ms) {
+                const auto launch_start = std::chrono::steady_clock::now();
+                run.start();
+                const bool done = run.wait(CARD_TIMEOUT) == ERT_CMD_STATE_COMPLETED;
+                launch_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - launch_start).count();
+                return done;
+            }, 0, 0);
+            if (!ok) std::exit(1);
+        }
         grad_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
         grad_bo.read(grad.data(), grad.size() * sizeof(pinrec::SlotBeat), 0);
         hpwl_bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);

@@ -31,18 +31,39 @@
   - Whether the thesis carries "the WA gradient is boundary-bound on the VC1902" as a characterization result.
   - Merging this branch into `pl_algo` (it carries the AIE branch's merge).
 - **Card queue** (details in the report):
-  **vck hour (2026-12-09, Mark's booking, relayed by the parent session):** nothing ran on the card. This session's
-  permission settings blocked `xbutil program` on vck; a peer's message cannot grant that, so it waits for Mark's own
-  approval in this session. Ready: the card host is `/pub/scratch/msears/wa_card_20261208/host/sw_flat/build/aie_gradient_card`
-  and /pub/scratch is shared NFS. Routes 16x7 and 8x14 were still placing at 21:31 (link not done). Items 2 and 3
-  (pass-through and counter builds) are skipped this hour: they need new builds.
-  0. **16x7 and 8x14 xclbins** (once routed): `make -C host/sw_flat card-aie-gradient XCLBIN=<run_dir>/wa_aie.xclbin`.
-  1. `xbutil examine -d 0000:c1:00.1 -r aie` with `/pub/scratch/msears/aie_card_1/build/combined_card/combined_card.xclbin`
-     loaded, to read the AIE clock (plus `xclbinutil --info` on the build server).
+  **vck hour, 2026-12-09.** Mark booked it, and the parent session relayed it. Mark approved programming the card in
+  this session.
+  - **Results:**
+    - **4. Power, AIE side: DONE.**
+      - Card: e1:00.1.
+      - xclbin: `/pub/scratch/msears/aie_card_1/build/combined_card/combined_card.xclbin`.
+      - Design: ispd2005/bigblue4, axis 0, the first launch's data.
+      - Host: the 12-08 kit `/pub/scratch/msears/wa_card_20261208` plus the `[bench]` loop.
+      - Command: `XRT_DEVICE_BDF=0000:e1:00.1 IDLE_S=8 bash host/sw_flat/test/aie_gradient_power.sh <xclbin>
+        power_aie_bigblue4`, then `power_report.py`.
+      - Result: **1,272 launches in 20 s, median 15.73 ms. Card power 32.2 W in the loop (24 samples), 29.3 W idle
+        with the xclbin loaded (10). 507 mJ a launch, 46 mJ of it above idle.**
+      - The check itself PASSES (62 launches, 15.709 ms). Data: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/power_aie_bigblue4/`.
+    - **4. Power, PL side (build L): skipped.** The hour was used up, so the AIE number has no measured PL partner yet.
+    - **1. AIE clock: not readable on the card.** After `xrt-smi program` of combined_card, `xrt-smi examine -r aie`
+      says "No AIE columns are active", and `-r all` lists no AIE clock. The 1250 MHz from the xclbin's
+      AIE_METADATA stands as the basis.
+    - **0. 16x7 / 8x14: not run.** The links were still placing at 21:31 on build02.
+    - **2, 3: skipped.** They need new builds.
+  - **Lessons, keep:**
+    - **This branch's host does not match `combined_card.xclbin`.** That xclbin carries the pump from af43960, from
+      before the pl_algo merge. Its first launch hangs (state 8 after 10 s) with this branch's host. Use the 12-08
+      kit's host for that xclbin, and this branch's host for the new route builds.
+    - **A hung launch wedges the card's AIE side.** Reloading the same xclbin does not clear it, and on c1 a hot
+      reset did not either. **Loading a different xclbin first** (`r24_C_250/.../hpwl_gradient_CU_top.xclbin`)
+      does. Both cards were wedged this way during the hour and both were recovered: fft_a PASSES on c1 and e1
+      afterwards.
+  0. **16x7 and 8x14 xclbins** (once routed): `make -C host/sw_flat card-aie-gradient XCLBIN=<run_dir>/wa_aie.xclbin`,
+     with this branch's host.
+  1. Done as far as XRT allows (above).
   2. Pass-through tile build (no math, right answer lengths), then `make -C host/sw_flat card-aie-gradient
      XCLBIN=<it>`; read the `[info] card: ... ms a launch` line. Needs a build first.
   3. Pump counters build (serializer blocked cycles, answer beats per active cycle, release stalls, per PLIO).
      Needs a build first.
-  4. Power: add a `[bench]` loop to `aie_gradient_check` first, then sample as `pl/card/run.sh` does, for this
-     xclbin and build L's.
+  4. PL side still to do: build L's `hpwl_gradient_CU_top.xclbin` the same way, for a measured mJ-per-call pair.
 - **Evidence:** [[REPORT_45_aie_vs_pl_gradient_20261209.md]]; logs in `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/`.
