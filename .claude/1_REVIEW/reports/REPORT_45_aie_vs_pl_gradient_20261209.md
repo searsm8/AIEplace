@@ -231,7 +231,20 @@ faster than today, still behind the PL's 4.26. The 16x7 card run is the measurem
 <tiles> <hz> <plios> <rows>` writes the link file and packages an xclbin. A 16-PLIO, 2-tile, 64-row tier-1 harness
 (`hpwl_gradient_aie_CU_p16_test`) passes, with HPWL equal and the gradient within the usual bound. 16x7 and 8x14
 (rows 64) both map in aiecompiler (112 tiles, columns 12-49), and every pump loop holds II=1 in HLS.
-Route results: pending (`/pub/scratch/msears/wa_route_p{16x7,8x14}_20261209`).
+
+**Both routed at 250 MHz** (build02, 2026-12-09, Vivado 2022.2, `build_route.sh`; xclbins packaged). The kernel
+utilization comes from `report_accelerator_utilization` on the routed design:
+
+| build | WNS / WHS | paths within 0.1 ns | congestion (global / timing) | LUT | FF | BRAM | URAM | DSP |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| 4x28 rows 4 (route 11, on the card) | | | | 76.4 K | | 196 | 256 | 133 |
+| 8x14 rows 64 | +0.035 / 0.000 ns | 88 | below 5 / level 5 | 89.9 K | 95.9 K | 256 | 256 | 137 |
+| 16x7 rows 64 | +0.001 / 0.000 ns | 791 | level 5 / level 6 | 120.0 K | 127.2 K | 316 | 256 | 145 |
+
+The worst path in both builds runs from a `plio_serializer` beat register into the AXIS register slice in front of
+its PLIO. 16x7 closes, but only just: 791 paths are within 0.1 ns. Against the card's build it costs +43.6 K LUT and
++120 BRAM, which is more LUT than R24n36's whole 102.8 K. 8x14 has timing margin and costs +13.5 K LUT and +60 BRAM.
+Run dirs: `/pub/scratch/msears/wa_route_p{16x7,8x14}_20261209/` (`wa_aie.xclbin`, `worst.txt`, `worst.txt.util`).
 
 **Measured power, AIE side (vck e1, 2026-12-09):** `combined_card.xclbin`, bigblue4 axis 0, 1,272 back-to-back
 launches in 20 s. Median launch 15.73 ms; the card drew 32.2 W during the loop and 29.3 W idle with the xclbin
@@ -239,7 +252,7 @@ loaded. That is **507 mJ a launch, 46 mJ of it above idle**. The earlier 425-645
 side (build L) is not measured yet. Data: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/power_aie_bigblue4/`.
 
 ## Card queue (not run; vck is booked by Mark)
-0. **The wider builds (new, needs the routes above):** `make -C host/sw_flat card-aie-gradient
+0. **The wider builds (routed; xclbins ready):** `make -C host/sw_flat card-aie-gradient
    XCLBIN=<run_dir>/wa_aie.xclbin` for 16x7 and 8x14 (copy from build02 first). Read `[info] card: ... ms a launch`.
    Bit-exactness [5] must still pass: the scatter is in record order, so the PLIO count cannot change the sums. If
    16x7 comes in near 4.8 ms, the 1.9x is per-PLIO. If it comes in near 7.6 ms, the 1.9x is a card factor that

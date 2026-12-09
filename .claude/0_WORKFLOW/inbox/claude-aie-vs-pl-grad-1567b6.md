@@ -16,7 +16,9 @@
     Clocks ruled out (AIE 1250 MHz, kernel 250 MHz, read from the xclbin). ADF stream FIFOs on the tile nets do not
     route.
   - **Wider PLIO built:** `PL_AIE_PLIOS` / `PL_AIE_ROWS_DEPTH` (pump) and `WA_PLIOS` (graph). 16x7 and 8x14 with rows 64
-    map and pass HLS at II=1; routes on build02 (`/pub/scratch/msears/wa_route_p{16x7,8x14}_20261209`). Prediction for
+    map and pass HLS at II=1. **Both route at 250 MHz**; xclbins in `/pub/scratch/msears/wa_route_p{16x7,8x14}_20261209/`.
+    8x14: WNS +0.035 ns, 89.9 K LUT, 256 BRAM, 137 DSP. 16x7: WNS +0.001 ns (791 paths within 0.1 ns), 120.0 K LUT,
+    316 BRAM, 145 DSP. The card's 4x28 build is 76.4 K LUT, 196 BRAM, 133 DSP (kernel, routed). Prediction for
     bigblue4: 16x7 between 4.8 ms (no extra card factor) and ~7.6 ms (the 1.9x persists), vs 15.7 today and PL 4.26.
   - Best case: 8 PLIO pairs (same 112 tiles), receiver not blocking (rows depth 64), two records ports, I/O at aiesim's
     rate or better. That gives 4.3-4.5 ms on bigblue4, **parity with the PL's 4.26 ms, never better**: both share the
@@ -24,7 +26,7 @@
   - PL budget: fully explained by build L's counters (beat loop 1.002 c/beat).
   - Merge of `claude/aie-hpwl-grad-38318e` done on this branch. The semantic fixes are in `05bfa34`. All gates pass:
     `make -C pl test`, `check-aie-gradient`, `check-record-stream`, `test-regress`.
-- **Next:** finish the 16x7 / 8x14 routes (timing, utilization, xclbin), then card queue item 0.
+- **Next:** card queue item 0, the 16x7 / 8x14 xclbins on the card (needs a vck booking from Mark).
 - **Waiting on Mark:**
   - **Which gradient goes into `placer_pl`.** Recommendation: PL R24n36, with the AIE gradient kept as the swap if
     the top does not fit.
@@ -58,7 +60,7 @@
       reset did not either. **Loading a different xclbin first** (`r24_C_250/.../hpwl_gradient_CU_top.xclbin`)
       does. Both cards were wedged this way during the hour and both were recovered: fft_a PASSES on c1 and e1
       afterwards.
-  0. **16x7 and 8x14 xclbins** (once routed): `make -C host/sw_flat card-aie-gradient XCLBIN=<run_dir>/wa_aie.xclbin`,
+  0. **16x7 and 8x14 xclbins** (routed, ready): `make -C host/sw_flat card-aie-gradient XCLBIN=<run_dir>/wa_aie.xclbin`,
      with this branch's host.
   1. Done as far as XRT allows (above).
   2. Pass-through tile build (no math, right answer lengths), then `make -C host/sw_flat card-aie-gradient
