@@ -17,9 +17,9 @@ The host session (the one that starts and merges the others) folds the file into
 
 ## Card Window and Card Queue (official terms, 2026-12-09)
 - **Card Queue** — every card job waiting to run: the union of the **Card queue** sections in this folder's
-  files plus the Card queue line in . Each job names its exact command, xclbin path and design.
+  files plus the Card queue line in `tasks.md`. Each job names its exact command, xclbin path and design.
   Any verb works on it: sessions *fill* the Card Queue as they find card work, and we *drain* it in a Card Window.
-- **Card Window** — a block of time Mark has booked on . Only Mark opens one; no session runs on the
+- **Card Window** — a block of time Mark has booked on `ssh vck`. Only Mark opens one; no session runs on the
   card outside it.
 - **Draining the Card Queue** in a Card Window: run the ready jobs, the cheapest and most informative first. Skip
   any job whose build is not done, and don't start a new job once the window has closed. Then, for each job,

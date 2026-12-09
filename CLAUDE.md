@@ -26,6 +26,8 @@ day one lands. Meow.
 They sit in a dotfolder so a newcomer browsing the repo sees the code first, not our workflow.
 **A session on a branch of its own writes its status to `.claude/0_WORKFLOW/inbox/<branch>.md`, not to
 summary/tasks/milestones.** The host session folds the inbox in when it merges the branch. See `inbox/README.md`. Meow.
+Card jobs go in the **Card Queue** and run only in a **Card Window** (time Mark booked on `vck`); both are
+defined in `inbox/README.md`. Meow.
 
 **`journal.md` is the dated narrative** — the chronological story of how the numbers and state
 evolved, and the home for the superseded status snapshots `summary.md` sheds. Distinct from
