@@ -24,6 +24,8 @@ collects **3+ timestamps**, promote it to [[rules.md]] and delete it from noteTo
 **`milestones.md`** is the short list of verified landmarks (a new capability vs a golden): add a line the
 day one lands. Meow.
 They sit in a dotfolder so a newcomer browsing the repo sees the code first, not our workflow.
+**A session on a branch of its own writes its status to `.claude/0_WORKFLOW/inbox/<branch>.md`, not to
+summary/tasks/milestones.** The host session folds the inbox in when it merges the branch. See `inbox/README.md`. Meow.
 
 **`journal.md` is the dated narrative** — the chronological story of how the numbers and state
 evolved, and the home for the superseded status snapshots `summary.md` sheds. Distinct from

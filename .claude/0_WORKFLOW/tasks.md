@@ -1,45 +1,29 @@
 # Tasks
 
-**Active Task (2026-11-16): #45 — one kernel.** Every CU now routes ALONE at 250 MHz, each with almost no slack and congestion level 5 (routed alone, kernel-cell utilization):
-
-| CU | WNS (ns) | LUT | DSP | URAM | evidence |
-|---|---|---|---|---|---|
-| `hpwl_gradient_CU`, fixed point R24n36 (`PL_WA_FIXED`, 36-bit slot words) | +0.028 | 140.7 K | 288 | 256 | [[REPORT_45_cu_r24_20261112.md]] |
-| partial top = float gradient CU + `update_combine_CU` + `update_step_CU`, 24 bundles | 0.000 | – | – | 256 | [[REPORT_45_top_ports_timing_20261110.md]] |
-| `bin_density_CU` (bank-column units, 4 lanes, macro tiles) + 4-lane gather, with URAM Pblocks and post-route phys_opt | 0.000 | 186.7 K | 501 | 128 | [[HANDOFF_48_bin_density_routed_20261112.md]] |
-
-All merged to `pl_algo` (`c536949`), gates re-run there. Float gradient CU V5 (826 DSP, +0.008) is still the default build ([[REPORT_45_hpwl_cu_congestion_20261110.md]]). Ruled out: cutting the top's m_axi bundles (9 and 11 both raise congestion). 44-design suite float vs R24: post-DP within ±0.5 % on 41 of 43; mms/adaptec5 is the overflow-plateau stop (#49, confirmed, **MMS parked by Mark 11-12**) ([[REPORT_45_wa_fixed_quality_20261110.md]]). **11-19 state, session branches not merged:** `top-full` (`claude/top-full-65b8c1`): all five CUs in `top.cpp`, R24n36, field from the host; **model bit-exact field on 5/5 over 32 iterations incl. initialization, sw_emu PASS on mgc_fft_a; routed at 250 MHz does NOT close: WNS -0.551 ns (~220 MHz), 88,960 failing, congestion 6/7, 89 % of slices, every CU failing by the same amount; 230 MHz target gives -0.465, spread placement -0.583; die view: each CU smeared across the die along the hard-block columns.** Per-CU Pblocks build `ft_cu2` running ([[HANDOFF_45_full_top_20261117.md]]). `update-margin` (`claude/update-margin-ed7d28`): update CUs routed ALONE meet +0.146 ns, congestion 4, at baseline; none of five changes beats it; DSP 281, no bit-exact cut ([[REPORT_45_update_cu_margin_20261117.md]]). `bin-density`: margin without post-route phys_opt, waiting on routes. `field-pl` (new): field pre/post on the PL, built and sized standalone, plus the AIE interface spec for Geert.
-**Mark's decisions 11-19:** (1) **R24n36 is the intended build and the default** (CLAUDE.md divergence amended; `top-full` flips the device defaults; sw_flat's own default stays float for `check-placer`). (2) Field pre/post on the PL if it fits: build it now standalone and size it. (3) **8 deposit lanes on hold** until the full top's bottlenecks are understood. **Not done:** routing closure of the full top, field on the device, any card run of the new work (booking deferred). Meow.
-**11-26, density kernel on the card (branch `claude/density-kernel-8afd20`, not merged):**
-- `density_CU_top` (deposit + gather, renamed from `bin_density_CU_top` by Mark) + `efield_CU_top` with the 8-lane AIE FFT, in one xclbin.
-- Routed: 250 MHz WNS +0.016 ns, 300 MHz WNS 0.000 ns.
-- **Card: 3/3 PASS vs sw_flat on mgc_fft_a, adaptec1 and bigblue4.** rho and gather bit-exact, force rel_rms ≤ 2.6e-7. Chain 4.49 / 6.59 / 22.36 ms per call.
-- The first build's gather deadlocked on slow slots, which C sim can't show; fixed in `bc4eace` and RTL-verified.
-- Not covered: the overflow excess on the card; the chain inside a placement loop.
-- [[REPORT_45_density_kernel_20261126.md]]. Meow.
-- **Next, parked until integration (Mark):** the chain to 10 ms on bigblue4, in order: cycle counters → one x/y gather pass → 8 lanes → streams between kernels. [[PLAN_45_density_chain_10ms_20261126.md]]. Meow.
-
-**12-07, manual card runs for Mark and Geert (field solves):** `pl/card/Makefile`: `make run-vck|report|analyzer|log|runs DESIGN=geert|efield`. Runs directly on the cluster (hostname `hacc-*`), over ssh from WSL; report/analyzer copy what they read to `build/card/<design>/` (analyzer opens in WSLg, no X forwarding). Each run goes to `<kit>/runs/<ts>/`. `make report`: resources (routed kernel util, DSP, AIE cores/tiles) + runtime (`[bench]`: LOOP_S s of back-to-back launches, `card_bench.hpp` in both card hosts) + energy (xbutil power samples over the loop vs an idle window; mJ = W x median ms). Resources today: Geert 387 K LUT / 768 DSP / 288 AIE cores; efield_CU 36.8 K LUT / 96 DSP / 24 AIE cores. Tested offline: both hosts (g++ + XRT compile), fetch, analyzer, cluster branch, run.sh + report with stub card and stub xbutil. **Card, 12-07 (LOOP_S=10, card c1):** Geert 4.640 ms median (2,134 launches), 41.2 W, **191 mJ/solve**; efield_CU 8820653 (kit `~/efield_card_v7`) 2.655 ms (3,742), 26.8 W, **71 mJ/solve**; both PASS. Power = sum of the three 12 V rails (V x A); xbutil's "Power" line is whole watts; one sample every 0.4-3.2 s, so ~12 per 10 s loop. "Above idle" is noise at this sample count, and Geert's AIE graph free-runs, so his idle is not idle. `~/efield_card`'s default xclbin is the older 2-port build: the 4-port host segfaults in XRT `set_arg` there, so DESIGN=efield points at `efield_card_v7`. Not checked: the run_summary in analyzer 2022.2. Both builds lost `_x/link/int` (no `--save-temps`): the System Diagram json is recovered from the xclbin's SYSTEM_METADATA. Meow.
-
-**Completion plan (2026-11-10):** what is left across all tasks, in order, with estimates -> [[PLAN_project_completion_20261110.md]]. **Mark's decisions (11-10):** target phase-1 GP on the card; improve `hpwl_gradient_CU` timing/congestion (230 MHz acceptable, clock matters); gather 4 lanes; all AIEs do FFTs, wait for Geert; explore fixed-point WA in depth with a cost/benefit analysis; grid 1024 for all designs; aim for one kernel. Step 1 + step 4 run as five parallel worktree sessions (branches `hpwl-cu-timing`, `top-ports-timing`, `xrt-host-loop`, `wa-fixed-hw`, `wa-fixed-quality`; branch names carry a `claude/` prefix and a suffix) -> [[PLAN_45_partial_top_closure_20261110.md]]. **11-11 results, all on session branches, none merged:** B done short of the card: device-resident loop bit-exact vs sw_flat (`field = "off"`) in g++ (re-run here, 10+ designs incl. bigblue4) and by its report in sw_emu on fft_a + bigblue3; `claude/xrt-host-loop-988a33`, card script ready. C1 + C2 done: fixed-point WA frees ~425 of 826 DSP (fx24, Vivado OOC) for +33 K LUT and no clock gain; quality inside float's band on 7 designs (R24). **Gap: hardware measured the 11-06 die-frame model, quality recommends the gamma-frame R24, not yet built in hardware** -> [[REPORT_45_wa_fixed_cost_benefit_20261111.md]]. **11-12: R24 built in hardware (288 DSP, 102.8 K LUT beat loop vs float 794 / 136.0 K; routed alone 250 MHz WNS +0.015) and REGISTERED as a divergence by Mark (CLAUDE.md list).** Both fixed-point branches merged to `pl_algo` (`87fdecb`), gates pass (check-placer, check-wa-fixed, check-record-stream, pl tier-1, hpwl_fixed check). **11-16: all five pieces finished and merged; see the Active Task at the top.**
-
-**AIE offload plan (2026-11-02):** DCT pre/post + spectral move first, gather and update stay on PL; ~450 DSP gap remains after that (gather ~500, hand count). Blocked: on the card the FFT is exact for the first frame after load, then drifts (cause open, sim clean); XRT 2.18 refuses graph control. Awaiting Mark on the "AIE does only the FFT" rule. -> [[PLAN_45_aie_offload_20261102.md]]
-
-**Previous active task (2026-10-29, superseded 11-16 by the line at the top): #48 — on-chip density path.** Bank address at a fixed pitch landed 2026-10-28
-(the 64 per-producer multiplies gone: banked deposit 1,168 -> 656 DSP, 69 % of the chip beside
-`hpwl_gradient_CU`; bit-exact, forwarding distance still 5) -> [[REPORT_48_bank_address_multiplies_20261028.md]].
-Drain timing closed 2026-10-29 in **Vivado synthesis: 2.93 ns at 3.33 (WNS +0.40)**, bit-exact; the write-back
-moved one iteration later, so the 64-bank co-sim must sweep the forwarding depth -> [[REPORT_48_drain_timing_20261028.md]].
-**64-bank RTL co-sim done 2026-10-29: forwarding distance 4** (depths 1-3 FAIL, 4-6 PASS; code keeps 6), termination
-and deadlock clean -> [[REPORT_48_banked_cosim_20261029.md]]. **Folded into `bin_density_CU` 2026-10-29: the real CU is now
-8 producers × 64 banks** — 44/44 bit-equal, csynth 2.571 ns / 689 DSP / 517 K LUT (57 %) / 128 URAM, RTL co-sim of the CU
-distance 4 (depth 6 kept) -> [[REPORT_48_fold_banked_into_cu_20261029.md]]. **Vivado synth of the folded CU (10-30):
-NOT met, 4.062 ns, WNS −0.732, 504 endpoints, all one path:** `drain_banks`' stall logic → the CU's shared URAM
-port mux → URAM `EN_A` (294 K LUT / 687 DSP / 128 URAM). `style=frp` is impossible here (HLS 200-1964: the `empty()`
-checks). Cause (both checkpoints): the never-true FIFO stall on the URAM enable, which Vivado removed in `banked_top`
-(13 startpoints, +0.65) but left 168 `empty_n` of in the CU. **Closed 11-04 with `read_nb`: Vivado synth met, 2.883 ns at 3.33 (WNS +0.447).** **Now:** macro tiles
-([[HANDOFF_48_macro_tiles_20261022.md]]; `slow_rows` is II = 7).
-`hpwl_gradient_CU` passes on the VCK5000 at **250 MHz** (build H, 2026-10-29, [[REPORT_45_build_H_250mhz_20261028.md]]).
+**Active Task (2026-12-09): #45 — a placement loop on the card.** The full state is in summary.md under
+"Where pl_algo stands". What is left, in order: [[REPORT_project_status_and_workflow_20261208.md]] §4.
+- **Now:**
+  - Session `aie-vs-pl-grad` (branch `claude/aie-vs-pl-grad-*`): why the AIE WA gradient is 3.7× slower than
+    the PL CU. It feeds the PL-vs-AIE gradient choice.
+  - Session `density-squeeze` (`claude/density-squeeze-2caff9`): route the density kernel in the full design's
+    footprint.
+- **Next:**
+  1. Merge aie-hpwl-grad, aie-field-math and density-squeeze/placer-pl into `pl_algo`, then run the gates.
+  2. One xclbin holding every stage.
+  3. The `placer_pl` loop on the card, checked against `check-placer-pl`.
+  4. Full GP, then `dse.py` legal-vs-legal vs XPlace.
+  5. Time and energy against XPlace on the GPU.
+- **Waiting on Mark:**
+  - PL vs AIE gradient;
+  - a 200 MHz floor for the first full loop;
+  - the thesis claim (speed, energy or characterization);
+  - a card booking;
+  - the talk with Geert before the merge to `main`.
+- **Card queue:** none open. Sessions list theirs in their inbox file. To run a card job by hand, use
+  `pl/card/Makefile` (`make run-vck|report|analyzer DESIGN=geert|efield`, 12-07).
+- **Branch status:** `.claude/0_WORKFLOW/inbox/<branch>.md`. Fold it in here when the branch merges, then
+  delete the file.
+- The dated 10-29 → 12-07 paragraphs that stood here moved verbatim to journal.md under 2026-12-09. Meow.
 
 Open work, one section per task. **Status lives here; evidence lives in a
 report.** Don't reuse task numbers, find the highest number and add one.
@@ -487,6 +471,12 @@ last bullet word for word. #23 keeps the one copy, now marked ↪ pl_algo.)*
       banner still goes straight to `cout`, the last source of trailing whitespace; `run.log` written
       for **every** run including DSE sweeps (~125 MB per 500-run sweep); and "Algorithm time (s) |
       0.000" in Run Statistics, noticed in passing and never investigated.
+- [ ] **Routability-driven placement on the AIE (future, Mark 2026-11-30).** The idle AIE array could
+      add a feature the PL alone could not afford: XPlace's routability mode, a congestion map from
+      per-net bounding boxes (RUDY) plus cell inflation. The AIE would compute and smooth the map; the
+      per-net deposit into the grid stays on the PL (random access). It adds capability, not just
+      offload, so it is the strongest research angle for the AIE. Not started; read XPlace's routability
+      code first (`grep -rn "rudy\|inflat" ~/phd/Xplace/src/`). Meow.
 *(2026-08-17: the **`init_step_seed` narrow-range Morris** bullet was deleted — self-marked optional
 and low-priority, and its own warning said #23 changed its premise. #23 found the mechanism
 outright (the seed was in raw DBU, not site widths); a sensitivity sweep would now be measuring a

@@ -1,6 +1,6 @@
 # EXPLAINER #45: what we changed from Geert's field solve, and why (2026-11-25)
 
-A short narrative for Mark to walk Geert through efield_CU. The numbers are in [[REPORT_45_efield_CU_final_20261125.md]].
+A short narrative for Mark to walk Geert through efield_CU. The numbers are in [[REPORT_45_efield_CU_final_20261126.md]].
 All times are on the same VCK5000 at the same 300 MHz kernel clock. Meow.
 
 ## Where we started
