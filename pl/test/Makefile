@@ -13,12 +13,12 @@ CXXFLAGS ?= -std=c++17 -O2 -Wall
 # ../src: the modules and the format contract. host/sw_flat/packer: the encoder the record harnesses
 # build their inputs with, and host/sw_flat: the software goldens (tests may include host/; pl/src/
 # may not). Meow.
-INCLUDES  = -I../src -I../../host/sw_flat/packer -I../../host/sw_flat
+INCLUDES  = -I../src -I../../host/sw_flat/packer -I../../host/sw_flat -I../../aie/wa_group/src
 BUILD     = build
 # -MMD -MP: a header edit rebuilds exactly the harnesses that include it. Meow.
 DEPFLAGS  = -MMD -MP
 
-HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants
+HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test hpwl_gradient_aie_CU_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants
 BINS      = $(addprefix $(BUILD)/, $(HARNESSES))
 
 .PHONY: test clean
@@ -64,6 +64,10 @@ $(BUILD)/efield_mutants: efield_mutants.sh
 $(BUILD)/%: %.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -o $@ $<
+
+# The AIE pump harness runs its DATAFLOW processes and the tile model as threads (aie_tier1_stub.hpp);
+# the model must round like the tile, so nothing may be fused. Meow.
+$(BUILD)/hpwl_gradient_aie_CU_test: CXXFLAGS += -pthread -ffp-contract=off
 
 clean:
 	rm -rf $(BUILD)
