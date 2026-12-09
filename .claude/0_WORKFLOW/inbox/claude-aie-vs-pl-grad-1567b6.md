@@ -31,6 +31,11 @@
   - Whether the thesis carries "the WA gradient is boundary-bound on the VC1902" as a characterization result.
   - Merging this branch into `pl_algo` (it carries the AIE branch's merge).
 - **Card queue** (details in the report):
+  **vck hour (2026-12-09, Mark's booking, relayed by the parent session):** nothing ran on the card. This session's
+  permission settings blocked `xbutil program` on vck; a peer's message cannot grant that, so it waits for Mark's own
+  approval in this session. Ready: the card host is `/pub/scratch/msears/wa_card_20261208/host/sw_flat/build/aie_gradient_card`
+  and /pub/scratch is shared NFS. Routes 16x7 and 8x14 were still placing at 21:31 (link not done). Items 2 and 3
+  (pass-through and counter builds) are skipped this hour: they need new builds.
   0. **16x7 and 8x14 xclbins** (once routed): `make -C host/sw_flat card-aie-gradient XCLBIN=<run_dir>/wa_aie.xclbin`.
   1. `xbutil examine -d 0000:c1:00.1 -r aie` with `/pub/scratch/msears/aie_card_1/build/combined_card/combined_card.xclbin`
      loaded, to read the AIE clock (plus `xclbinutil --info` on the build server).
