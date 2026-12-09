@@ -233,6 +233,11 @@ faster than today, still behind the PL's 4.26. The 16x7 card run is the measurem
 (rows 64) both map in aiecompiler (112 tiles, columns 12-49), and every pump loop holds II=1 in HLS.
 Route results: pending (`/pub/scratch/msears/wa_route_p{16x7,8x14}_20261209`).
 
+**Measured power, AIE side (vck e1, 2026-12-09):** `combined_card.xclbin`, bigblue4 axis 0, 1,272 back-to-back
+launches in 20 s. Median launch 15.73 ms; the card drew 32.2 W during the loop and 29.3 W idle with the xclbin
+loaded. That is **507 mJ a launch, 46 mJ of it above idle**. The earlier 425-645 mJ estimate brackets it. The PL
+side (build L) is not measured yet. Data: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/power_aie_bigblue4/`.
+
 ## Card queue (not run; vck is booked by Mark)
 0. **The wider builds (new, needs the routes above):** `make -C host/sw_flat card-aie-gradient
    XCLBIN=<run_dir>/wa_aie.xclbin` for 16x7 and 8x14 (copy from build02 first). Read `[info] card: ... ms a launch`.
