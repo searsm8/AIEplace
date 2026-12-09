@@ -1,0 +1,205 @@
+# REPORT #45: why the AIE WA gradient is 3.7x slower than the PL one, and what an AIE design would need (2026-12-09)
+
+Branch `claude/aie-vs-pl-grad-1567b6` (pl_algo `58ba7d8` + `claude/aie-hpwl-grad-38318e`, merged here only). This feeds
+one decision for the integrated placer xclbin (`placer_pl`): **PL gradient (`hpwl_gradient_CU`, R24n36) or AIE
+gradient (`hpwl_gradient_aie_CU` + `wa_group`)**. Meow.
+
+## Answer in five lines
+1. **The AIE path is limited by I/O, not by AIE compute.** In a cycle-stepped model of the pump and tiles on the real
+   bigblue4 record stream, 112 tiles are busy 46 % of the time. Doubling every tile's compute moves the beat loop by
+   +0.6 %. Halving the tile count to 56 moves it by +1 %. The limit is the answer path: each tile writes its answer
+   itself, one stream word at a time, and one pktmerge per PLIO takes one tile's answer at a time.
+2. **At aiesim's I/O rate the model explains 45 % of the card's 15.7 ms** (6.99 ms; beat loop 2.09 vs the card's
+   5.55 cycles per beat). **One parameter accounts for the rest:** set the tile's stream rate to 5.4 AIE cycles a word
+   instead of aiesim's 2.0 and the model gives 15.85 ms on bigblue4 (+1 %), 1.75 ms on adaptec1 (-15 %) and 0.27 ms on
+   fft_a (-34 %; the residue fits a fixed cost per launch, see "per launch" below). **What makes the card's I/O path
+   2.7x slower than aiesim is not known.** That is the open finding, and the card queue below is built to find it.
+3. **Even with ideal I/O, 4 PLIO pairs cap the AIE path at 1.30 cycles per beat**, i.e. 5.0 ms on bigblue4. Each beat
+   carries 16 pin words, but each direction also carries head beats and the HPWL words: 17.2 words in and 20.6 out
+   per record beat, over 4 x 4 words a cycle.
+4. **Upper bound: parity with the PL, not better.** With 8 PLIO pairs, tile I/O at the PLIO's rate, a receiver that
+   does not block and two records ports, the model gives 1.02 cycles per beat = **4.31 ms vs the PL's 4.26**. Both
+   paths gather and scatter through the same 16-lane URAM stage, which takes 1.0 cycles per beat. The AIE can
+   take the math off the PL. It cannot make the gather or scatter faster.
+5. **So the case for the AIE gradient is area, not time or energy.** It frees 693 DSP and 64 K LUT against the float
+   CU, or 155 DSP and 26 K LUT against R24n36. At today's 15.7 ms it adds 22.9 ms to every bigblue4 iteration
+   (2 axes), and at the card's 27-41 W that is about 3.7x the energy per gradient call (estimated; neither side's
+   power has been measured on this kernel). The gradient is the wrong shape for the AIE on this chip: each pin moves
+   8 B across the PL-AIE boundary for ~40 AIE cycles of math, and the boundary, not the math, sets the time.
+
+## Basis
+- **Design and stream:** sw_flat's packer on the D6 config (`host/sw_flat/test/d6_config.py`), axis 0, positions
+  irrelevant to the cut. bigblue4 (3 chunks): **629,465 record beats, 122,339 packets, 8.77 M pin lanes (87.0 % of
+  lanes), 163,552 slot beats**. adaptec1 (ISPD2005, 1 chunk): 68,575 beats, 13,460 packets. mgc_fft_a: 6,668 beats,
+  959 packets. The 629,465 matches build L's counter (629,454 beats; the 11-beat difference is the packer change
+  since 11-05).
+- **Card, AIE:** 12-08, vck c1:00.1, XRT 2.18, `combined_card.xclbin` (af43960 kernel + graph, 250 MHz PL, route 11).
+  ms per launch, one axis, host timer, mean of 62 launches ([[REPORT_45_aie_hpwl_gradient_20261204.md]] on
+  `claude/aie-hpwl-grad-38318e`, now merged here).
+- **Card, PL:** build L, 250 MHz, COUNTERS=1 (milestones speed ledger;
+  `.claude/2_ARTIFACTS/hpwl_cycles_tpr_cu_20261105/`).
+- **Tile cost:** aiesim 2026-12-02 (`/pub/scratch/msears/wa_group_run_20261202_153534`, the merged kernel), 2 tiles,
+  300 adaptec1 packets, per-call cycles from `--profile`. Extracted by `aie/wa_group/test/call_cycles.py`, which
+  asserts that every call of one shape agrees within 2 % (max spread 1.0 %, so the calls did not wait on their
+  streams). The fit in the model: small block = 196 + 3.41/word + 194/pin-vector + 149/group AIE cycles, large net =
+  399 + 410/span. Worst error against any aiesim row is 2.5 % (asserted at 8 %).
+- **AIE clock 1.25 GHz is assumed**, not confirmed for the card (also open in the field reports). At 1.0 GHz every
+  AIE-side time grows 1.25x. That is too small to close a 2.7x gap.
+- **Model:** `host/sw_flat/test/aie_pump_sim.cpp` (`make -C host/sw_flat aie-pump-sim`), described in its header.
+  It asserts [1] the fit, [2] that the packet cut accounts for every beat, [3] that the simulated loop is no faster
+  than any static bound, [4] that doubling compute moves the loop < 5 % (on designs with >= 50 packets a tile), and
+  [5] that the model is a lower bound of the card. Logs: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/`.
+
+## The PL budget (bigblue4, axis 0, build L; measured by the card counters, fully explained)
+| stage | cycles | per | basis |
+|---|---:|---|---|
+| beat loop | 630,610 | 1.002 c/beat, 16 lanes, II=1, DDR starved 819 | counters |
+| load (pos -> URAM) | 208,688 | 1.276 c/slot beat | counters |
+| drain (grad -> DDR) | 204,129 | 1.337 c/slot beat | counters |
+| other | 842 | offset table, LUT, group ends, finish | counters |
+| **kernel** | **1,044,136 = 4.177 ms** | | |
+| launch | 0.083 ms | host 4.260 - kernel 4.177 | |
+| **total** | **4.260 ms** | | |
+
+The beat loop is at its floor: one record beat (16 pins) per cycle, set by the 32-bank URAM gather and scatter. The
+WA math is a 16-lane pipeline that never stalls the loop.
+
+## The AIE budget (bigblue4, axis 0)
+Static lower bounds on the beat loop in PL cycles per record beat (250 MHz), from the stream above, at aiesim's tile
+I/O rate (2 AIE cycles a word) and 1.25 GHz:
+
+| bound | c/beat | how |
+|---|---:|---|
+| tile work, 112 tiles | 0.95 | sum of fitted per-packet cycles / 112 / 5 |
+| PLIO in (tile reads) | 1.72 | 17.2 words a beat x 2 AIE cycles / 5 / 4 PLIOs |
+| **PLIO out (tile writes, one at a time per merge)** | **2.06** | 20.6 words a beat (16 gradient + head + 8 HPWL a group) |
+| upstream (one records port) | 1.18 | build K, the AIE CU still reads records on one port |
+| the PLIO itself (128 bit at 250 MHz) | 1.07 in / 1.29 out | words a beat / 16 words a cycle |
+
+Model of the whole launch, against the card:
+
+| design | beat loop model | load + drain | launch | **model** | **card** | model / card | card c/beat |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| mgc_fft_a | 0.063 ms (2.38 c/beat) | 0.025 | 0.083 | **0.172** | **0.41** | 42 % | 11.32 |
+| adaptec1 | 0.566 ms (2.06) | 0.148 | 0.083 | **0.797** | **2.06** | 39 % | 6.67 |
+| bigblue4 | 5.251 ms (2.09) | 1.655 | 0.083 | **6.989** | **15.7** | 45 % | 5.55 |
+| bigblue4, tile I/O 5.4 cycles a word | 14.115 ms (5.61) | 1.655 | 0.083 | **15.85** | 15.7 | 101 % | |
+| adaptec1, same | 1.518 ms | 0.148 | 0.083 | **1.75** | 2.06 | 85 % | |
+| fft_a, same | 0.162 ms | 0.025 | 0.083 | **0.27** | 0.41 | 66 % | |
+
+Load and drain are build L's per-slot-beat cost, scaled. The AIE CU runs the same functions (the pre-11-11 single
+loop). "Card c/beat" is what is left of the card's time after load, drain and launch, divided by the beats.
+
+What the model says the time is made of (bigblue4, as built, aiesim I/O rate): tiles 46 % busy and 54 % waiting for
+their PLIO's merge to take their answer. The issue loop stalls on a full send FIFO 615 K cycles, because a
+serializer cannot hand its next packet to a tile that is still waiting to write. The ring (1,024 beats) never fills.
+
+**Unexplained: a factor of 2.7 on the I/O path.** At aiesim's rate the out-path bound alone is 2.06 c/beat. The card
+behaves like 5.5. Each of these would close part or all of it, and none is measured:
+- the AIE clock is 1.0 GHz, not 1.25 (closes 1.25x of the 2.7x);
+- the PL-AIE interface carries 128-bit PLIO beats slower than 1 a cycle at 250 MHz (for example a 64-bit or 32-bit
+  channel at the kernel clock; 32 bits a cycle at 250 MHz is 4 ns a word, close to the card's ~4.3);
+- the 28-way pktsplit / pktmerge, spread over several stream switches, adds per-packet or per-word arbitration
+  cost that the 2-tile aiesim never exercised;
+- the tile's stream loops stall on hardware where aiesim's did not (the per-call spread in aiesim was <= 1 %).
+
+**Per launch.** fft_a's residue (~0.14 ms after the 5.4 fit) fits a fixed cost per launch. The likely cause is
+`configure_tiles`, which sends the 242-entry exp LUT to all 112 tiles on every call. On each PLIO the 28 config
+packets queue behind one another, each read by its tile's `configure()` (6,577 cycles in aiesim). That gives an
+estimated 11-147 µs per launch, by whether the PLIO waits for `configure()`'s read loop only or for all of it. **The
+LUT never changes:** sw_flat builds it once in `setup.cpp:187`, in units normalized by gamma. Only `inv_gamma` and
+`inv_lut_step` change per call.
+
+## Bottlenecks of the AIE path, ranked (bigblue4; model ms per launch, PL 4.26)
+| # | bottleneck | evidence | fix | model after | cost (estimate unless marked) |
+|---|---|---|---|---:|---|
+| 1 | **the card's I/O path is 2.7x slower than aiesim's** | card 5.55 c/beat vs model 2.09; the one-knob fit | find it first: card queue 1-3 | 6.99 (if restored to aiesim's rate) | 0 area if it is a link or clock setting; unknown otherwise |
+| 2 | **answers leave one tile at a time per PLIO, at the core's write rate** (core-driven `writeincr`, serial with compute) | tiles 54 % waiting for the merge; out bound 2.06 c/beat | (a) 8 PLIO pairs of 14 tiles; (b) buffer (DMA) ports, ping-pong, so I/O runs at 1 word a cycle and overlaps compute | (a) 4.49 with #4, #5 (112 tiles) · (b) 5.75 at 4 PLIOs | (a) +4 serializers and receivers: ~+100 BRAM, ~+10 K LUT (route 10 had 196 BRAM for 4 receivers); 8 more shim streams, same 112 tiles · (b) a kernel rewrite; 4 x ~0.7 KB ping-pong per tile, fits in 32 KB |
+| 3 | **4 PLIO pairs cap the path at 1.30 c/beat** even with ideal tiles | 20.6 out words a beat / 16 | more PLIO pairs (as 2a) and/or drop the HPWL words from the answer (8 a group, 29 % of the out stream) | 5.00 -> ~4.3 | HPWL in the tile must stay bit-exact with sw_flat's int64 sum: a re-verification, not free |
+| 4 | **the receiver blocks receiving while a release waits** (`rows` depth 4; scatter takes rows in record order) | with fast I/O at 8 PLIOs: 1.54 c/beat (rows 4) vs 1.02 (rows 64) | deepen `rows` to 64, or split release from receive | 5.61 -> 4.31 | ~16 BRAM or LUTRAM |
+| 5 | one records port upstream | 1.18 c/beat bound | build L's two-port fetch (`record_fetch.hpp`) | part of the 4.31 | ~2-3 K LUT, one m_axi |
+| 6 | fixed per launch (LUT config through the rotation) | fft_a residue ~0.14 ms | send the LUT once at load; per call only `inv_gamma`, `inv_lut_step` | -0.1 to -0.15 ms a launch | small pump + kernel change |
+| - | tile count (112 of 400) | tiles=14 a PLIO: 2.11 c/beat vs 2.09 | none needed; 56 tiles do as well | 6.99 | frees 56 tiles |
+| - | AIE1 vs AIE-ML vector width, exp, reciprocal | compute x2 -> +0.6 % | not a lever on this path | | |
+| - | per-net vs per-pin work split | inside the tile's compute, which is not on the path | not a lever | | |
+
+**Combined best case (2a + 3 + 4 + 5, I/O at the PLIO's rate): 1.02 c/beat = 4.31 ms, parity with the PL's 4.26 ms.**
+With the card's present I/O rate and every structural fix (8 pairs, rows 64, ring 4,096) the model gives 8.80 ms.
+Fixing #1 is the precondition for everything else.
+
+What-if runs (all bigblue4, `./build/aie_pump_sim <toml> 0 key=value ...`):
+
+| change | c/beat | ms |
+|---|---:|---:|
+| as built (aiesim I/O 2.0) | 2.09 | 6.99 |
+| card-equivalent I/O 5.4 | 5.61 | 15.85 |
+| compute x0.5 / x2 | 2.08 / 2.10 | |
+| 14 tiles a PLIO (56 tiles) | 2.11 | |
+| I/O at the PLIO rate (1.25) | 1.59 | 5.75 |
+| + ring 4,096, rows 64, two ports (4 PLIOs) | 1.30 | 5.00 |
+| 8 PLIOs x 14, I/O 1.25, two ports, ring 1,024, rows 4 | 1.54 | 5.61 |
+| same + rows 64 | **1.02** | **4.31** |
+| 8 PLIOs x 14, I/O 2.0, two ports, rows 64 | 1.09 | 4.49 |
+| 8 PLIOs x 28 (224 tiles), I/O 2.0, two ports, ring 4,096, rows 64 | 1.08 | 4.46 |
+| 8 PLIOs x 14, I/O 5.4, ring 4,096, rows 64 | 2.81 | 8.80 |
+
+## Verdict for the integrated xclbin
+- **Upper bound on AIE gradient throughput on the VC1902** with realistic PLIOs (128 bit at 250 MHz, 4 GB/s each):
+  the shared 16-lane URAM gather and scatter, 1.0 cycle per beat, so **parity (~4.3 ms on bigblue4), never better**.
+  Getting there needs 8 PLIO pairs plus fixes 3-6, and first an explanation of #1. Going past it means widening the
+  gather and scatter to 32 lanes. That needs twice the URAM ports, and the URAM columns are already full (256 URAM,
+  the congestion source in [[REPORT_45_hpwl_cu_congestion_20261110.md]]). A 32-lane gather would also speed up the
+  PL CU, which would then need twice its WA math. That is the one regime where carrying the math on the AIE pays: it
+  scales the math without DSP.
+- **The trade today, per bigblue4 iteration (2 axes):**
+
+  | | PL float | PL R24n36 | AIE (as on the card) |
+  |---|---:|---:|---:|
+  | gradient time | 8.5 ms (measured) | same beat loop | **31.4 ms** (measured) |
+  | DSP | 826 | 288 | **133** |
+  | LUT | 140.8 K | 102.8 K | **76.4 K** |
+  | BRAM / URAM | - / 256 | - / 256 | 196 / 256 |
+  | AIE tiles | 0 | 0 | 112 (56 would do) |
+  | energy per call, 27-41 W card | ~115-175 mJ | same | ~425-645 mJ (**estimate**: card power not measured on either kernel) |
+
+  The density chain is 22.4 ms per call on bigblue4 and is the larger cost per iteration. The area the AIE route
+  frees only counts if it buys density lanes. 8-lane deposit, on hold for area since 11-19, is the obvious
+  candidate. That is a fit question for `placer_pl`, not a gradient question.
+- **Recommendation for `placer_pl`: the PL gradient (R24n36).** Keep the AIE gradient as the swap if the top does not
+  fit, and say so in the thesis as a characterization result: *on the VC1902 the WA gradient is boundary-bound, and
+  the AIE can at best match the PL's gather rate*. Only Mark can make that call. It depends on the thesis framing
+  (energy vs characterization).
+- **AIE-shaped placement work:** stages where data is reused inside the array and the math per boundary byte is
+  high. The field solve fits: the FFT is already on the AIE, and the DCT/IDXST pre- and post-twiddles, which run in
+  PL today, would fit too. Irregular per-pin gather and scatter does not, because only the PL's URAM can do it at 16
+  pins a cycle. The WA math in between is ~40 AIE cycles per pin, which 56 tiles cover. It is not where the time
+  goes.
+
+## Card queue (not run; vck is booked by Mark)
+1. **AIE clock and the PLIO path, no new build.** On the build server: `xclbinutil --info -i
+   /pub/scratch/msears/aie_card_1/build/combined_card/combined_card.xclbin | grep -iE -A3 'aie|clock|freq'`. Also
+   read `Work/reports/*` from the libadf build for the PLIO width and frequency. On vck, with that xclbin loaded:
+   `xbutil examine -d 0000:c1:00.1 -r aie`. Settles hypothesis 1 and maybe 2.
+2. **The I/O path alone (needs a build): the pump with a no-math tile.** A `wa_group` kernel that reads each packet and
+   writes an answer of the right length with zeros, same graph and pump, then `make card-aie-gradient
+   XCLBIN=<that xclbin>`. [1]-[4] will FAIL by design, so read only the `[info] card: ... ms a launch` line. If
+   bigblue4 is still ~15 ms, the I/O path sets the time on the card, as the model says (claim [4]).
+3. **Pump counters (needs a build):** per PLIO, cycles a serializer is blocked by `to_aie` backpressure, answer beats
+   received per active cycle, and receiver release stalls, as `-DPL_HPWL_COUNTERS` does for the PL CU. That gives the
+   card's words per ns on each direction, which is the parameter the model fits as 5.4.
+4. **Power (needs a host bench loop first):** `aie_gradient_check` has no `[bench]` loop. Add `card_bench.hpp`'s
+   loop as the field hosts have, then sample `xbutil examine -r electrical` as `pl/card/run.sh` does, for the AIE
+   xclbin and build L's `hpwl_gradient_CU_top.xclbin`. That gives measured mJ per call for the energy row above.
+
+**Build server (no card), next:** aiesim of one PLIO with **28 tiles** on a bigblue4 packet slice, PLIO at 250 MHz
+(`--pl-freq=250`), to tell array-side causes (3, 4) from card-side ones (1, 2). Today's aiesim had 2 tiles. The
+build server was unreachable from this session (jumphost timeout, 12-09), so nothing ran there and the routing
+ledger has no rows.
+
+## What changed in the tree
+- Merge of `claude/aie-hpwl-grad-38318e` (`6d8f7c1`), two Makefile lists resolved as the union. Semantic fixes
+  (`05bfa34`): `load_pos_zero_grad` moved to `slot_passes.hpp` on pl_algo; the AIE tier-1 stub gains `read_nb` and
+  `burst_maxi`; the control CU takes the records on two ports. Gates: `make -C pl test` (9/9),
+  `check-aie-gradient` (3/3), `check-record-stream` (5/5), `test-regress` (2/2) all pass.
+- New: `host/sw_flat/test/aie_pump_sim.{cpp,sh}` + `make aie-pump-sim` (the model, asserting [1]-[5]);
+  `aie/wa_group/test/call_cycles.py` (the calibration extractor, asserting call-to-call spread).

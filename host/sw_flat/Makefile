@@ -221,6 +221,15 @@ $(BUILD)/aie_gradient_check.o: CXXFLAGS += -pthread -ffp-contract=off
 $(BUILD)/aie_gradient_check: $(BUILD)/flat_database.o $(BUILD)/aie_gradient_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) -pthread $^ -o $@ $(LDLIBS)
 
+# #45: the AIE gradient's cycle budget, a cycle-stepped model of the pump and the tiles on the real record stream,
+# against the card's time per launch (test/aie_pump_sim.sh). Meow.
+aie-pump-sim: $(BUILD)/aie_pump_sim
+	bash test/aie_pump_sim.sh
+
+$(BUILD)/aie_pump_sim.o: CPPFLAGS += -Ipacker
+$(BUILD)/aie_pump_sim: $(BUILD)/flat_database.o $(BUILD)/aie_pump_sim.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
 # The same check on the card (vck): the gradient from hpwl_gradient_aie_CU_top and the wa_group graph through XRT,
 # plus [5] card == tile model bit for bit. XCLBIN=<xclbin with both>; XRT_DEVICE_BDF picks the card. Meow.
 card-aie-gradient: $(BUILD)/aie_gradient_card
