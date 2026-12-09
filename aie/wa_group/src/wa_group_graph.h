@@ -9,6 +9,13 @@
 #include <adf.h>
 #include "wa_group_kernel.h"
 
+#ifndef WA_IN_FIFO
+#define WA_IN_FIFO 0    // 32-bit words of FIFO on each tile's in net; 0 = none
+#endif
+#ifndef WA_OUT_FIFO
+#define WA_OUT_FIFO 0   // the same on each tile's out net
+#endif
+
 template <int TILES>
 class WaGroupFanout : public adf::graph {
 public:
@@ -27,8 +34,12 @@ public:
             adf::source(tiles[t]) = "wa_group_kernel.cpp";
             adf::runtime<adf::ratio>(tiles[t]) = 0.9;
             adf::stack_size(tiles[t]) = 4096;
-            adf::connect<adf::pktstream>(split.out[t], tiles[t].in[0]);
-            adf::connect<adf::pktstream>(tiles[t].out[0], merge.in[t]);
+            adf::connect<adf::pktstream> to_tile(split.out[t], tiles[t].in[0]);
+            adf::connect<adf::pktstream> from_tile(tiles[t].out[0], merge.in[t]);
+            // A tile reads a packet, computes, then writes: without room on these nets, a tile still busy holds
+            // the pktsplit (and every tile behind it) and waits on the pktmerge (aiesim 28 tiles, 2026-12-09). Meow.
+            if (WA_IN_FIFO > 0) adf::fifo_depth(to_tile) = WA_IN_FIFO;
+            if (WA_OUT_FIFO > 0) adf::fifo_depth(from_tile) = WA_OUT_FIFO;
         }
         adf::connect<adf::pktstream>(merge.out[0], out);
     }

@@ -12,8 +12,8 @@
 //   gather_beats         record beat -> its 16 pin positions (pos_URAM + pin offset)
 //   issue_loop           gathered beat -> a PLIO's packet FIFO (blocks of up to 8 beats of one degree, or one
 //                        large net, per packet; PLIOs and tiles in a fixed rotation) and the ring, in record order
-//   plio_serializer x4   packet FIFO -> 128-bit PLIO beats (head, 4 data beats, large-net counts)
-//   answer_receiver x4   one PLIO's answer beats -> per-tile queues -> rows in the issue rotation; HPWL quantized
+//   plio_serializer xP   packet FIFO -> 128-bit PLIO beats (head, 4 data beats, large-net counts)
+//   answer_receiver xP   one PLIO's answer beats -> per-tile queues -> rows in the issue rotation; HPWL quantized
 //   scatter_loop         the oldest ring entry, once its row is back -> merge -> grad_URAM
 // The scatter follows the record stream's order, whatever order the tiles finish in, so the
 // packer's bank rule (B4) and hazard spacing (B5, L6) hold for it as they do in hpwl_gradient_CU,
@@ -33,7 +33,19 @@ namespace plalgo {
 #ifndef PL_AIE_TILES_PER_PLIO
 #define PL_AIE_TILES_PER_PLIO 6   // must match the graph (aie/wa_group/src/graph_hw.cpp WA_TILES_PER_PLIO; the route passes 28)
 #endif
-constexpr int AIE_PLIOS          = 4;                       // 16 floats a cycle = 4 x 128-bit PLIO
+#ifndef PL_AIE_PLIOS
+#define PL_AIE_PLIOS 4   // must match the graph (graph_hw.cpp WA_PLIOS) and the link's stream_connect lines
+#endif
+// 4 PLIO pairs carry 16 floats a cycle; more pairs shorten the answer path, where each pair's pktmerge passes one
+// tile's answer at a time (REPORT_45_aie_vs_pl_gradient_20261209). Meow.
+constexpr int AIE_PLIOS          = PL_AIE_PLIOS;
+static_assert((AIE_PLIOS & (AIE_PLIOS - 1)) == 0, "the flush rotation takes PLIO = count mod AIE_PLIOS");
+#ifndef PL_AIE_ROWS_DEPTH
+#define PL_AIE_ROWS_DEPTH 4
+#endif
+// Released rows waiting for the scatter, per PLIO. A release that finds this FIFO full also stops its receiver
+// taking answer beats off the PLIO; the cycle model wants 64 (aie_pump_sim rows_depth). Meow.
+constexpr int ROWS_FIFO_DEPTH    = PL_AIE_ROWS_DEPTH;
 // Behind each pktsplit the tiles take packet ids 0..K-1, in an order the compiler picks (split.out[0] got id 4,
 // 2026-12-01): any order works, the pump only needs every id to reach one tile. A packet's tag is the id it was
 // sent to, and the tile echoes it, so the receiver knows which tile an answer came from. Meow.
@@ -55,6 +67,30 @@ static_assert(wagroup::MAX_SPAN <= wagroup::MAX_BLOCK_BEATS, "a large net's pack
 constexpr int READ_LAG           = 4;
 constexpr int SEND_FIFO_DEPTH    = 2 * wagroup::MAX_BLOCK_BEATS;   // two whole packets per PLIO
 constexpr int LENGTHS_DEPTH      = 2 * RING_BEATS / AIE_PLIOS;      // packet lengths issue -> receiver, per PLIO
+
+// One stream parameter per PLIO, not an array (XRT arg ids, see hpwl_gradient_aie_CU), written out by these lists:
+// AIE_STREAM_PARAMS declares to_aie_0.., from_aie_0.. after a parameter, AIE_STREAM_ARGS passes them on, and
+// AIE_ARRAY_ARGS passes a test's to_aie[] / from_aie[] arrays in their place. Meow.
+#if PL_AIE_PLIOS == 4
+#define AIE_FOR_EACH_PLIO(X) X(0) X(1) X(2) X(3)
+#elif PL_AIE_PLIOS == 8
+#define AIE_FOR_EACH_PLIO(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
+#elif PL_AIE_PLIOS == 16
+#define AIE_FOR_EACH_PLIO(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
+#else
+#error "PL_AIE_PLIOS must be 4, 8 or 16"
+#endif
+#define AIE_TO_PARAM(p)   , hls::stream<PlioBeat>& to_aie_##p
+#define AIE_FROM_PARAM(p) , hls::stream<PlioBeat>& from_aie_##p
+#define AIE_TO_ARG(p)     , to_aie_##p
+#define AIE_FROM_ARG(p)   , from_aie_##p
+#define AIE_TO_ELEM(p)    , to_aie[p]
+#define AIE_FROM_ELEM(p)  , from_aie[p]
+#define AIE_TO_ONLY_PARAMS AIE_FOR_EACH_PLIO(AIE_TO_PARAM)
+#define AIE_TO_ONLY_ARGS   AIE_FOR_EACH_PLIO(AIE_TO_ARG)
+#define AIE_STREAM_PARAMS  AIE_FOR_EACH_PLIO(AIE_TO_PARAM) AIE_FOR_EACH_PLIO(AIE_FROM_PARAM)
+#define AIE_STREAM_ARGS    AIE_FOR_EACH_PLIO(AIE_TO_ARG) AIE_FOR_EACH_PLIO(AIE_FROM_ARG)
+#define AIE_ARRAY_ARGS     AIE_FOR_EACH_PLIO(AIE_TO_ELEM) AIE_FOR_EACH_PLIO(AIE_FROM_ELEM)
 
 // ---- 128-bit PLIO beats ----
 #ifdef PL_TIER1_STUB
@@ -396,7 +432,7 @@ static void issue_loop(hls::stream<GatheredBeat>& gathered, int num_beats, hls::
     int large_done = 0;
     uint64_t large_counts = 0;
     // Every chunk starts the rotation at PLIO 0, tile 0, as the receivers do. Meow.
-    int tile_next[AIE_PLIOS] = {0, 0, 0, 0};
+    int tile_next[AIE_PLIOS] = {};
 #pragma HLS ARRAY_PARTITION variable=tile_next complete dim=0
     int plio_next = 0;
     int issue_plio = 0;
@@ -463,7 +499,7 @@ issue:
             }
         } else if (issue_pos == num_beats && flushes_sent < ALL_FLUSHES) {
             // one CMD_FLUSH per tile, PLIO by PLIO in turn: each receiver ends when all its tiles have answered
-            const int p = flushes_sent & (AIE_PLIOS - 1), tile = flushes_sent >> 2;
+            const int p = flushes_sent & (AIE_PLIOS - 1), tile = flushes_sent / AIE_PLIOS;
             if (!send[p].full()) {
                 SendEntry entry = {};
                 entry.header = aie_packet_header((uint32_t)tile);
@@ -515,10 +551,8 @@ scatter:
         if (scatter_now) {
             const int p = head.plio;
             RowBeat row;
-            if (p == 0) row = rows[0].read();
-            else if (p == 1) row = rows[1].read();
-            else if (p == 2) row = rows[2].read();
-            else row = rows[3].read();
+            for (int q = 0; q < AIE_PLIOS; q++)
+                if (q == p) row = rows[q].read();
             float g[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=g complete dim=0
             for (int i = 0; i < pinrec::LANES; i++) g[i] = row.g[i];
@@ -561,13 +595,8 @@ scatter:
 
 static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, const int group_end_REG[pinrec::NUM_GROUP_ENDS],
                           const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK], const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
-                          int offset_bits,
-                          hls::stream<PlioBeat>& to_aie_0, hls::stream<PlioBeat>& to_aie_1,
-                          hls::stream<PlioBeat>& to_aie_2, hls::stream<PlioBeat>& to_aie_3,
-                          hls::stream<PlioBeat>& from_aie_0, hls::stream<PlioBeat>& from_aie_1,
-                          hls::stream<PlioBeat>& from_aie_2, hls::stream<PlioBeat>& from_aie_3,
-                          float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot, int64_t& chunk_hpwl_fixed) {
-    static_assert(AIE_PLIOS == 4, "one stream parameter per PLIO");
+                          int offset_bits, float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot,
+                          int64_t& chunk_hpwl_fixed AIE_STREAM_PARAMS) {
 #pragma HLS DATAFLOW
     hls::stream<pinrec::RecordBeat> records;
 #pragma HLS STREAM variable=records depth=4
@@ -576,7 +605,7 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     hls::stream<SendEntry> send[AIE_PLIOS];
 #pragma HLS STREAM variable=send depth=SEND_FIFO_DEPTH
     hls::stream<RowBeat> rows[AIE_PLIOS];
-#pragma HLS STREAM variable=rows depth=4
+#pragma HLS STREAM variable=rows depth=ROWS_FIFO_DEPTH
     hls::stream<int64_t> hpwl[AIE_PLIOS];
 #pragma HLS STREAM variable=hpwl depth=2
     hls::stream<RingEntry> ring;
@@ -585,13 +614,15 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
 #pragma HLS STREAM variable=lengths depth=LENGTHS_DEPTH
 #ifdef PL_TIER1_THREADS
     ring.set_capacity(RING_BEATS);
-    for (int p = 0; p < AIE_PLIOS; p++) lengths[p].set_capacity(LENGTHS_DEPTH);
+    for (int p = 0; p < AIE_PLIOS; p++) { lengths[p].set_capacity(LENGTHS_DEPTH); rows[p].set_capacity(ROWS_FIFO_DEPTH); }
 #endif
 #ifdef PL_TIER1_THREADS   // tier 1 (test/aie_tier1_stub.hpp): the AIE answers live, so the processes must run at once
     std::thread reader([&] { read_records(records_DDR, num_beats, records); });
     std::thread gatherer([&] { gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered); });
-    hls::stream<PlioBeat>* to_aie[AIE_PLIOS] = {&to_aie_0, &to_aie_1, &to_aie_2, &to_aie_3};
-    hls::stream<PlioBeat>* from_aie[AIE_PLIOS] = {&from_aie_0, &from_aie_1, &from_aie_2, &from_aie_3};
+#define AIE_TO_PTR(p)   &to_aie_##p,
+#define AIE_FROM_PTR(p) &from_aie_##p,
+    hls::stream<PlioBeat>* to_aie[AIE_PLIOS] = {AIE_FOR_EACH_PLIO(AIE_TO_PTR)};
+    hls::stream<PlioBeat>* from_aie[AIE_PLIOS] = {AIE_FOR_EACH_PLIO(AIE_FROM_PTR)};
     std::thread serializers[AIE_PLIOS], receivers[AIE_PLIOS];
     for (int p = 0; p < AIE_PLIOS; p++) {
         serializers[p] = std::thread([&, p] { plio_serializer(send[p], *to_aie[p]); });
@@ -607,44 +638,35 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     read_records(records_DDR, num_beats, records);
     gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered);
     // written out: a loop is not a canonical DATAFLOW statement (HLS 214-114)
-    answer_receiver(from_aie_0, lengths[0], rows[0], hpwl[0]);
-    answer_receiver(from_aie_1, lengths[1], rows[1], hpwl[1]);
-    answer_receiver(from_aie_2, lengths[2], rows[2], hpwl[2]);
-    answer_receiver(from_aie_3, lengths[3], rows[3], hpwl[3]);
+#define AIE_RECEIVER(p) answer_receiver(from_aie_##p, lengths[p], rows[p], hpwl[p]);
+    AIE_FOR_EACH_PLIO(AIE_RECEIVER)
     issue_loop(gathered, num_beats, send, lengths, ring);
     scatter_loop(ring, num_beats, offset_bits, rows, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
-    plio_serializer(send[0], to_aie_0);
-    plio_serializer(send[1], to_aie_1);
-    plio_serializer(send[2], to_aie_2);
-    plio_serializer(send[3], to_aie_3);
+#define AIE_SERIALIZER(p) plio_serializer(send[p], to_aie_##p);
+    AIE_FOR_EACH_PLIO(AIE_SERIALIZER)
 #endif
 }
 
-static void write_every_plio(const PlioBeat& beat, hls::stream<PlioBeat>& to_aie_0, hls::stream<PlioBeat>& to_aie_1,
-                             hls::stream<PlioBeat>& to_aie_2, hls::stream<PlioBeat>& to_aie_3) {
+static void write_every_plio(const PlioBeat& beat AIE_TO_ONLY_PARAMS) {
 #pragma HLS INLINE
-    to_aie_0.write(beat);
-    to_aie_1.write(beat);
-    to_aie_2.write(beat);
-    to_aie_3.write(beat);
+#define AIE_WRITE_BEAT(p) to_aie_##p.write(beat);
+    AIE_FOR_EACH_PLIO(AIE_WRITE_BEAT)
 }
 
 // Every tile gets the call's gamma and LUT (CMD_CONFIG) before any group. Meow.
-static void configure_tiles(const float* exp_lut_DDR, int lut_size, float inv_gamma, float inv_lut_step,
-                            hls::stream<PlioBeat>& to_aie_0, hls::stream<PlioBeat>& to_aie_1,
-                            hls::stream<PlioBeat>& to_aie_2, hls::stream<PlioBeat>& to_aie_3) {
+static void configure_tiles(const float* exp_lut_DDR, int lut_size, float inv_gamma, float inv_lut_step AIE_TO_ONLY_PARAMS) {
 configure_tiles:
     for (int tile = 0; tile < AIE_TILES_PER_PLIO; tile++) {
-        write_every_plio(make_beat(aie_packet_header((uint32_t)tile), (uint32_t)wagroup::CMD_CONFIG, 0, (uint32_t)lut_size, false),
-                         to_aie_0, to_aie_1, to_aie_2, to_aie_3);
-        write_every_plio(make_beat(float_word(inv_gamma), float_word(inv_lut_step), 0, 0, false), to_aie_0, to_aie_1, to_aie_2, to_aie_3);
+        write_every_plio(make_beat(aie_packet_header((uint32_t)tile), (uint32_t)wagroup::CMD_CONFIG, 0, (uint32_t)lut_size, false)
+                         AIE_TO_ONLY_ARGS);
+        write_every_plio(make_beat(float_word(inv_gamma), float_word(inv_lut_step), 0, 0, false) AIE_TO_ONLY_ARGS);
         const int lut_beats = wagroup::lut_words(lut_size) / wagroup::BEAT;
     lut_beats:
         for (int b = 0; b < lut_beats; b++) {
 #pragma HLS PIPELINE II=1
             uint32_t w[wagroup::BEAT];
             for (int i = 0; i < wagroup::BEAT; i++) w[i] = 4 * b + i < lut_size ? float_word(exp_lut_DDR[4 * b + i]) : 0u;
-            write_every_plio(make_beat(w[0], w[1], w[2], w[3], b == lut_beats - 1), to_aie_0, to_aie_1, to_aie_2, to_aie_3);
+            write_every_plio(make_beat(w[0], w[1], w[2], w[3], b == lut_beats - 1) AIE_TO_ONLY_ARGS);
         }
     }
 }
@@ -665,13 +687,10 @@ static void hpwl_gradient_aie_CU(
         int                             offset_bits,
         float                           inv_gamma,
         float                           inv_lut_step,
-        int64_t&                        hpwl_total_fixed,
-        // Eight stream parameters, not two arrays: HLS numbers an array's split ports 4 apart in the xclbin
+        int64_t&                        hpwl_total_fixed
+        // One stream parameter per PLIO, not two arrays: HLS numbers an array's split ports 4 apart in the xclbin
         // metadata (16, 20, ... 44) and XRT 2.18 rejects it ("mismatched argument index"). Meow.
-        hls::stream<PlioBeat>& to_aie_0, hls::stream<PlioBeat>& to_aie_1,
-        hls::stream<PlioBeat>& to_aie_2, hls::stream<PlioBeat>& to_aie_3,
-        hls::stream<PlioBeat>& from_aie_0, hls::stream<PlioBeat>& from_aie_1,
-        hls::stream<PlioBeat>& from_aie_2, hls::stream<PlioBeat>& from_aie_3) {
+        AIE_STREAM_PARAMS) {
 
     ONCHIP_ARRAY float pos_URAM[pinrec::BANKS][ROWS_PER_BANK];
 #pragma HLS ARRAY_PARTITION variable=pos_URAM complete dim=1
@@ -688,7 +707,7 @@ static void hpwl_gradient_aie_CU(
 #pragma HLS ARRAY_PARTITION variable=group_end_REG complete dim=0
 
     load_offset_table(offset_table_DDR, offset_table_size, offset_BRAM);   // record_gather.hpp
-    configure_tiles(exp_lut_DDR, lut_size, inv_gamma, inv_lut_step, to_aie_0, to_aie_1, to_aie_2, to_aie_3);
+    configure_tiles(exp_lut_DDR, lut_size, inv_gamma, inv_lut_step AIE_TO_ONLY_ARGS);
 
     int64_t hpwl_sum = 0;
     // For each chunk: load its positions, stream its records through the tiles, fold and drain, as
@@ -709,8 +728,7 @@ compute_pass:
         refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM);
         load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG);   // record_gather.hpp
         aie_beat_loop(records_DDR + desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,
-                      to_aie_0, to_aie_1, to_aie_2, to_aie_3, from_aie_0, from_aie_1, from_aie_2, from_aie_3,
-                      grad_URAM, desc.first_fixed_slot, chunk_hpwl_fixed);
+                      grad_URAM, desc.first_fixed_slot, chunk_hpwl_fixed AIE_STREAM_ARGS);
         hpwl_sum += chunk_hpwl_fixed;
         fold_macro_pins(macro_beats_DDR + desc.macro_beat_offset, desc.num_macro_beats, grad_URAM, pos_URAM);   // slot_arrays.hpp
         drain_slot_array(grad_URAM, movable_slot_beats, grad_DDR + desc.slot_beat_offset);   // slot_arrays.hpp

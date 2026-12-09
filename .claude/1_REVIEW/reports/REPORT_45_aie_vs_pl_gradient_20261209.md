@@ -4,6 +4,13 @@ Branch `claude/aie-vs-pl-grad-1567b6` (pl_algo `58ba7d8` + `claude/aie-hpwl-grad
 one decision for the integrated placer xclbin (`placer_pl`): **PL gradient (`hpwl_gradient_CU`, R24n36) or AIE
 gradient (`hpwl_gradient_aie_CU` + `wa_group`)**. Meow.
 
+**Update, later 2026-12-09 (Mark: "chase the AIE 2.7x, use more PLIO"):** aiesim reproduces most of the gap once a
+PLIO has 28 tiles behind it, which the 2-tile calibration never did. One PLIO pair saturates at about 3.3 packets per
+1000 AIE cycles, however many tiles it feeds; at 7 tiles per PLIO the tiles become the limit again. Scaled to
+bigblue4, aiesim now explains about 53 % of the card's beat loop, against the model's 37 %. The two clock
+hypotheses are ruled out from the xclbin. Pump and graph now take their PLIO count as a parameter, and 16x7 and 8x14
+builds are routing. See "Follow-up: PLIO scaling" below; lines 2-4 of the answer stand as written for the 4x28 build.
+
 ## Answer in five lines
 1. **The AIE path is limited by I/O, not by AIE compute.** In a cycle-stepped model of the pump and tiles on the real
    bigblue4 record stream, 112 tiles are busy 46 % of the time. Doubling every tile's compute moves the beat loop by
@@ -175,7 +182,64 @@ What-if runs (all bigblue4, `./build/aie_pump_sim <toml> 0 key=value ...`):
   pins a cycle. The WA math in between is ~40 AIE cycles per pin, which 56 tiles cover. It is not where the time
   goes.
 
+## Follow-up: PLIO scaling (build02, later 2026-12-09)
+**Clocks ruled out.** `combined_card.xclbin` (the 15.7 ms build): AIE_METADATA `AIEFrequency` 1250 MHz; both kernels
+linked at `--clock.freqHz 250000000`. Hypothesis 1 (AIE at 1.0 GHz) is out, as is a slow PL kernel clock.
+
+**aiesim with many tiles on one PLIO.** bigblue4 axis-0 packets, sampled evenly through the stream, 30 per tile,
+round-robin over the tile ids, as the pump's rotation sends them. One 128-bit PLIO pair, `--pl-freq=250`. All three
+runs are bit-exact against the model. A tile's time is `main` (func+desc). The static constructor before it (about
+127 k cycles, mostly 1649 software divides building the word-index table) runs once at graph load on the card, so it
+is left out.
+
+| tiles behind the PLIO | longest tile's `main` (AIE cycles) | share in small_block / large_net | packets / 1000 AIE cycles |
+|---|---|---|---|
+| 7  | 105,330 | 79 % | 1.99 |
+| 14 | 135,591 | 64 % | 3.10 |
+| 28 | 256,163 | 37 % | 3.28 |
+
+`aie/wa_group/test/plio_scaling.py` asserts both claims and passes. [1] The 7-tile run is tile-bound (at least 70 %
+of its time in the calls). [2] The PLIO saturates: 28 tiles move only 1.06x what 14 do.
+Data: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/{sim,aiesim}{7,14,28}/`.
+
+**Mechanism.** The tile reads a whole packet, computes for 2.5-5 k cycles, then writes its answer, all core-driven
+(`readincr` / `writeincr`). While a tile computes or waits on the pktmerge, the next packet for it stops the
+pktsplit, and every tile behind it waits as well. At 28 tiles, a shape's call time spreads up to 3.1x (S 2x8:
+4,927-15,430 cycles), against at most 2 % at 2 tiles (`call_cycles.py --map`). Over the 28-tile run's `main`, the input
+link is busy 40 % of the time (101,940 AIE cycles of beats), the output link 44 % (111,500) and the tiles 37 %:
+each part waits on another.
+
+**ADF stream FIFOs do not fix it.** `adf::fifo_depth` = 512 words on each tile's in and out nets makes the router
+segfault (`aieir_be`). On the in nets alone, the router rejects 27 of 28 nets ("Router violates FIFO requirement").
+Fixing it this way would need DMA-fed buffer inputs: fixed-size, padded packets instead of core-read streams.
+That is a kernel and pump redesign, not tried here.
+
+**What it predicts for bigblue4** (122,339 packets per axis; PLIO rate from the table times the PLIO count; beat
+loop only; load/drain 1.65 ms + launch 0.08 ms on top):
+
+| build | PLIO-bound beat loop | per launch | note |
+|---|---|---|---|
+| 4x28 (card today) | 7.4 ms | 9.1 ms | card: 15.7 ms. **aiesim explains 53 % of the beat loop; about 1.9x is still unexplained** |
+| 8x14 | 3.9 ms | 5.7 ms | |
+| 16x7 | 3.1 ms (tile-bound) | 4.8 ms | the upstream gather, 629,465 beats at 1 a PL cycle, is 2.5 ms |
+
+If the remaining 1.9x scales with the beat loop on the card, 16x7 lands at roughly 7.6 ms per launch: about 2x
+faster than today, still behind the PL's 4.26. The 16x7 card run is the measurement that settles it.
+
+**Built (build02).** Pump and graph now take the PLIO count as a parameter: `PL_AIE_PLIOS` (4/8/16) and
+`PL_AIE_ROWS_DEPTH` in the pump; `WA_PLIOS`, `WA_IN_FIFO` and `WA_OUT_FIFO` in the graph. `build_route.sh <dir>
+<tiles> <hz> <plios> <rows>` writes the link file and packages an xclbin. A 16-PLIO, 2-tile, 64-row tier-1 harness
+(`hpwl_gradient_aie_CU_p16_test`) passes, with HPWL equal and the gradient within the usual bound. 16x7 and 8x14
+(rows 64) both map in aiecompiler (112 tiles, columns 12-49), and every pump loop holds II=1 in HLS.
+Route results: pending (`/pub/scratch/msears/wa_route_p{16x7,8x14}_20261209`).
+
 ## Card queue (not run; vck is booked by Mark)
+0. **The wider builds (new, needs the routes above):** `make -C host/sw_flat card-aie-gradient
+   XCLBIN=<run_dir>/wa_aie.xclbin` for 16x7 and 8x14 (copy from build02 first). Read `[info] card: ... ms a launch`.
+   Bit-exactness [5] must still pass: the scatter is in record order, so the PLIO count cannot change the sums. If
+   16x7 comes in near 4.8 ms, the 1.9x is per-PLIO. If it comes in near 7.6 ms, the 1.9x is a card factor that
+   aiesim does not model.
+   Item 1 below is half done: the clocks are read (above).
 1. **AIE clock and the PLIO path, no new build.** On the build server: `xclbinutil --info -i
    /pub/scratch/msears/aie_card_1/build/combined_card/combined_card.xclbin | grep -iE -A3 'aie|clock|freq'`. Also
    read `Work/reports/*` from the libadf build for the PLIO width and frequency. On vck, with that xclbin loaded:

@@ -18,7 +18,7 @@ BUILD     = build
 # -MMD -MP: a header edit rebuilds exactly the harnesses that include it. Meow.
 DEPFLAGS  = -MMD -MP
 
-HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test hpwl_gradient_aie_CU_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants
+HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test hpwl_gradient_aie_CU_test hpwl_gradient_aie_CU_p16_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants
 BINS      = $(addprefix $(BUILD)/, $(HARNESSES))
 
 .PHONY: test clean
@@ -68,6 +68,12 @@ $(BUILD)/%: %.cpp
 # The AIE pump harness runs its DATAFLOW processes and the tile model as threads (aie_tier1_stub.hpp);
 # the model must round like the tile, so nothing may be fused. Meow.
 $(BUILD)/hpwl_gradient_aie_CU_test: CXXFLAGS += -pthread -ffp-contract=off
+
+# The same harness with 16 PLIO pairs of 2 tiles and 64-row FIFOs (the wide pump's shape, #45). Meow.
+$(BUILD)/hpwl_gradient_aie_CU_p16_test: hpwl_gradient_aie_CU_test.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) -pthread -ffp-contract=off $(DEPFLAGS) $(INCLUDES) -DPL_AIE_PLIOS=16 -DPL_AIE_TILES_PER_PLIO=2 \
+	    -DPL_AIE_ROWS_DEPTH=64 -o $@ $<
 
 clean:
 	rm -rf $(BUILD)

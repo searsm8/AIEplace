@@ -14,7 +14,9 @@
 #ifndef WA_TILES_PER_PLIO
 #define WA_TILES_PER_PLIO 28
 #endif
-constexpr int WA_PLIOS = 4;
+#ifndef WA_PLIOS
+#define WA_PLIOS 4   // PLIO pairs; the pump is built with the same PL_AIE_PLIOS. Meow.
+#endif
 constexpr int WA_FIRST_COLUMN = 12;
 
 class WaGroupHw : public adf::graph {
