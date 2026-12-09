@@ -30,6 +30,68 @@ void Placer::compute_hpwl_partials()
         for (int i = 0; i < design.net_degree(net); i++)
             if (pin_slot[first + i] >= 0) next.probe_grad[pin_slot[first + i]] += pin_partials[first + i];
     }
+    if (const char* path = getenv("TWO_PIN_STATS")) two_pin_stats(path);
+}
+
+// TEMPORARY experiment (2026-11-06): how far 2-pin WA partials are from +/-1, and the gradient error of
+// replacing them with +/-1 always (opt2) or only when d/gamma >= T (opt1). One CSV row per call. Meow.
+void Placer::two_pin_stats(const char* path)
+{
+    static const float THRESHOLDS[] = {2, 4, 8, 12, 16};
+    constexpr int NUM_T = 5;
+    static FILE* out = nullptr;
+    if (!out) {
+        out = fopen(path, "w");
+        fprintf(out, "call,gamma,evals,exact_pm1,dev_lt_1e-6,dev_lt_1e-3,dev_lt_1e-2,dev_lt_1e-1,dev_ge_1e-1,"
+                     "overshoot,max_g,d_zero,closed_form_err,grad_norm,relerr_opt2");
+        for (float t : THRESHOLDS) fprintf(out, ",frac_t_lt_%g,relerr_T%g", t, t);
+        fprintf(out, "\n");
+    }
+    static int call = 0;
+    std::vector<Gradient> delta_opt2(next.probe_grad.size()), delta_t[NUM_T];
+    for (auto& d : delta_t) d.assign(next.probe_grad.size(), Gradient{});
+    long evals = 0, exact_pm1 = 0, dev_bins[5] = {}, overshoot = 0, d_zero = 0, below_t[NUM_T] = {};
+    double max_g = 0, closed_form_err = 0;
+    for (int net : gradient_nets) {
+        if (design.net_degree(net) != 2) continue;
+        const int first = design.net_first_pin[net];
+        const Position p0 = pin_position(*this, first, true), p1 = pin_position(*this, first + 1, true);
+        for (int axis = 0; axis < 2; axis++) {
+            const float c0 = axis ? p0.y : p0.x, c1 = axis ? p1.y : p1.x;
+            const int max_pin = c0 >= c1 ? 0 : 1;
+            const float g = axis ? pin_partials[first + max_pin].y : pin_partials[first + max_pin].x;
+            const double t = std::fabs((double)c0 - c1) * inv_gamma;
+            const double half = t / 2, sech = 1 / std::cosh(half);
+            closed_form_err = std::max(closed_form_err, std::fabs(g - (std::tanh(half) + half * sech * sech)));
+            evals++;
+            d_zero += t == 0;
+            const double dev = std::fabs(g - 1.0);
+            if (g == 1.0f) exact_pm1++;
+            else dev_bins[dev < 1e-6 ? 0 : dev < 1e-3 ? 1 : dev < 1e-2 ? 2 : dev < 1e-1 ? 3 : 4]++;
+            overshoot += g > 1.0f;
+            max_g = std::max(max_g, (double)g);
+            for (int i = 0; i < 2; i++) {
+                const long slot = pin_slot[first + i];
+                const float err = (i == max_pin ? 1.0f : -1.0f) * (1.0f - g);   // approx - exact
+                if (slot >= 0) (axis ? delta_opt2[slot].y : delta_opt2[slot].x) += err;
+                for (int k = 0; k < NUM_T; k++)
+                    if (t >= THRESHOLDS[k] && slot >= 0) (axis ? delta_t[k][slot].y : delta_t[k][slot].x) += err;
+            }
+            for (int k = 0; k < NUM_T; k++) below_t[k] += t < THRESHOLDS[k];
+        }
+    }
+    auto norm = [&](const std::vector<Gradient>& v) {
+        double s = 0;
+        for (long slot : movable_slots) s += (double)v[slot].x * v[slot].x + (double)v[slot].y * v[slot].y;
+        return std::sqrt(s);
+    };
+    const double grad_norm = norm(next.probe_grad);
+    fprintf(out, "%d,%g,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%.6f,%ld,%.3e,%.6e,%.6e", call++, gamma, evals, exact_pm1,
+            dev_bins[0], dev_bins[1], dev_bins[2], dev_bins[3], dev_bins[4], overshoot, max_g, d_zero,
+            closed_form_err, grad_norm, norm(delta_opt2) / grad_norm);
+    for (int k = 0; k < NUM_T; k++) fprintf(out, ",%.6f,%.6e", (double)below_t[k] / evals, norm(delta_t[k]) / grad_norm);
+    fprintf(out, "\n");
+    fflush(out);
 }
 
 void Placer::compute_net_partials()

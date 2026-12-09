@@ -220,6 +220,7 @@ struct Placer {
     // wirelength.cpp
     void compute_hpwl_partials();
     void compute_net_partials();      // wa_sums = "serial": pin_partials
+    void two_pin_stats(const char* path);   // TEMPORARY 2-pin experiment (wirelength.cpp). Meow.
     float total_wirelength(int max_net_degree, bool at_probe) const;
     // record_stream.cpp
     void build_record_stream();
