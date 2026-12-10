@@ -11,6 +11,14 @@ bigblue4, aiesim now explains about 53 % of the card's beat loop, against the mo
 hypotheses are ruled out from the xclbin. Pump and graph now take their PLIO count as a parameter, and 16x7 and 8x14
 builds are routing. See "Follow-up: PLIO scaling" below; lines 2-4 of the answer stand as written for the 4x28 build.
 
+**Update, 2026-12-10 (vck c1, measured): wider PLIO closes the gap to within 10 % of the PL.** On bigblue4, axis 0,
+one launch takes **4.70 ms on 16x7 and 4.98 ms on 8x14**, against 15.7 ms for the card's 4x28 build and 4.26 ms for
+the PL. Both pass bit-exact. Both land at the low end of the prediction (4.8 and 5.7 ms), so the card's extra 1.9x
+was per-PLIO saturation plus the receiver's `rows` depth; it is not a card factor. 16x7 uses **154 mJ a launch
+(27.2 mJ above idle)**, against 507 mJ for 4x28, inside the PL's 115-175 mJ estimate. Answer line 5 changes as a
+result: time and energy are now near parity, so the choice is area against area. 16x7 costs 120.0 K LUT and 145 DSP
+and barely closes timing; R24n36 costs 102.8 K LUT and 288 DSP. Details in "Card results, wider PLIO" below. Meow.
+
 ## Answer in five lines
 1. **The AIE path is limited by I/O, not by AIE compute.** In a cycle-stepped model of the pump and tiles on the real
    bigblue4 record stream, 112 tiles are busy 46 % of the time. Doubling every tile's compute moves the beat loop by
@@ -246,13 +254,36 @@ its PLIO. 16x7 closes, but only just: 791 paths are within 0.1 ns. Against the c
 +120 BRAM, which is more LUT than R24n36's whole 102.8 K. 8x14 has timing margin and costs +13.5 K LUT and +60 BRAM.
 Run dirs: `/pub/scratch/msears/wa_route_p{16x7,8x14}_20261209/` (`wa_aie.xclbin`, `worst.txt`, `worst.txt.util`).
 
+**Card results, wider PLIO (vck c1:00.1, XRT 2.18, 2026-12-10).** Host: this branch at `29e0ca2`, staged in
+`/pub/scratch/msears/wa_card_20261209` (its sources diffed clean against HEAD). Command: `XRT_DEVICE_BDF=0000:c1:00.1
+CHECK=build/aie_gradient_card AIE_GRADIENT_XCLBIN=<run_dir>/wa_aie.xclbin bash test/aie_gradient_check.sh
+ispd2015/mgc_fft_a ispd2005/bigblue4`. D6 config, PL arithmetic on, 62 launches per design; time is start to done,
+one axis.
+
+| xclbin | mgc_fft_a | bigblue4 | check (gradient, HPWL, 30-iteration trajectory) | predicted bigblue4 |
+|---|---:|---:|---|---:|
+| 4x28 rows 4 (`combined_card`, 12-08) | | 15.7 ms | PASS | |
+| 8x14 rows 64 | 0.290 ms | **4.976 ms** | PASS both | 5.7 ms |
+| 16x7 rows 64 | 0.251 ms | **4.700 ms** | PASS both | 4.8 ms |
+| PL float / R24n36 (build L) | | 4.26 ms | | |
+
+**Power, 16x7** (`aie_gradient_power.sh <16x7 xclbin> power_p16x7_bigblue4`, `IDLE_S=8`, `LOOP_S=20`, then
+`power_report.py`): 4,253 launches, median 4.694 ms. The card drew 32.8 W in the loop (25 samples) and 27.0 W idle
+(9). That is **154.0 mJ a launch, 27.2 mJ of it above idle**. The 4x28 figure was measured on e1, whose idle was
+29.3 W, so compare the totals rather than the above-idle parts. Logs: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/
+{card_p8x14,card_p16x7,power_p16x7_bigblue4}/`.
+
+So the leftover 1.9x was not a card effect that aiesim misses: wider PLIO plus a deeper `rows` FIFO removes it. The
+AIE path is now 1.10x the PL's time on bigblue4 (16x7) and 1.17x (8x14). The 4.3-4.5 ms model floor (answer line 4)
+would need the remaining items, the two-port records fetch and the LUT sent once at load.
+
 **Measured power, AIE side (vck e1, 2026-12-09):** `combined_card.xclbin`, bigblue4 axis 0, 1,272 back-to-back
 launches in 20 s. Median launch 15.73 ms; the card drew 32.2 W during the loop and 29.3 W idle with the xclbin
 loaded. That is **507 mJ a launch, 46 mJ of it above idle**. The earlier 425-645 mJ estimate brackets it. The PL
 side (build L) is not measured yet. Data: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/power_aie_bigblue4/`.
 
 ## Card queue (not run; vck is booked by Mark)
-0. **The wider builds (routed; xclbins ready):** `make -C host/sw_flat card-aie-gradient
+0. **DONE 2026-12-10, see "Card results, wider PLIO".** The wider builds: `make -C host/sw_flat card-aie-gradient
    XCLBIN=<run_dir>/wa_aie.xclbin` for 16x7 and 8x14 (copy from build02 first). Read `[info] card: ... ms a launch`.
    Bit-exactness [5] must still pass: the scatter is in record order, so the PLIO count cannot change the sums. If
    16x7 comes in near 4.8 ms, the 1.9x is per-PLIO. If it comes in near 7.6 ms, the 1.9x is a card factor that

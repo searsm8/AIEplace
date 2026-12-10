@@ -1,6 +1,11 @@
 # inbox: claude/aie-vs-pl-grad-1567b6 (#45, AIE vs PL WA gradient), 2026-12-09
 
 - **State:**
+  - **Measured 2026-12-10 (vck c1): wider PLIO brings the AIE gradient to 1.10x the PL.** bigblue4, axis 0, one launch:
+    **16x7 4.70 ms, 8x14 4.98 ms**, against 15.7 ms (4x28) and the PL's 4.26 ms. fft_a 0.251 / 0.290 ms. Bit-exact
+    checks PASS on both designs for both builds. 16x7 energy: **154 mJ a launch, 27.2 mJ above idle** (4x28: 507). The
+    leftover 1.9x was PLIO saturation plus the `rows` depth, not a card factor. Basis and commands are in the report's
+    "Card results, wider PLIO".
   - **The AIE gradient is I/O-bound, not compute-bound.** Model: `make -C host/sw_flat aie-pump-sim`, the pump plus
     112 tiles, cycle-stepped on the real record stream, tile cost fitted to aiesim. On bigblue4, axis 0: tiles are
     46 % busy, compute x2 moves the beat loop +0.6 %, and 56 tiles do as well as 112. The answers leave one tile at a
@@ -26,10 +31,14 @@
   - PL budget: fully explained by build L's counters (beat loop 1.002 c/beat).
   - Merge of `claude/aie-hpwl-grad-38318e` done on this branch. The semantic fixes are in `05bfa34`. All gates pass:
     `make -C pl test`, `check-aie-gradient`, `check-record-stream`, `test-regress`.
-- **Next:** card queue item 0, the 16x7 / 8x14 xclbins on the card (needs a vck booking from Mark).
+- **Next:** PL-side power (build L) for a measured pair; then the AIE model-floor items (two-port records fetch, LUT
+  sent once at load) only if the AIE gradient is chosen.
 - **Waiting on Mark:**
-  - **Which gradient goes into `placer_pl`.** Recommendation: PL R24n36, with the AIE gradient kept as the swap if
-    the top does not fit.
+  - **Which gradient goes into `placer_pl`.** Time and energy are now near parity, so the choice is area: 8x14 (89.9 K
+    LUT, 137 DSP, 4.98 ms, timing margin) or 16x7 (120.0 K LUT, 145 DSP, 4.70 ms, WNS +0.001 ns) against R24n36
+    (102.8 K LUT, 288 DSP, 4.26 ms). Recommendation stands as PL R24n36, with 8x14 as the swap if DSP gets tight.
+  - Lesson from 12-09: `xbutil program` was denied by the Claude Code auto-mode classifier ("Destructive or Unwanted
+    Actions"), not by XRT or the card. Mark's explicit go-ahead in chat clears it per session.
   - Whether the thesis carries "the WA gradient is boundary-bound on the VC1902" as a characterization result.
   - Merging this branch into `pl_algo` (it carries the AIE branch's merge).
 - **Card queue** (details in the report):
@@ -60,7 +69,7 @@
       reset did not either. **Loading a different xclbin first** (`r24_C_250/.../hpwl_gradient_CU_top.xclbin`)
       does. Both cards were wedged this way during the hour and both were recovered: fft_a PASSES on c1 and e1
       afterwards.
-  0. **16x7 and 8x14 xclbins** (routed, ready): `make -C host/sw_flat card-aie-gradient XCLBIN=<run_dir>/wa_aie.xclbin`,
+  0. **DONE 2026-12-10 (c1): 16x7 4.70 ms, 8x14 4.98 ms on bigblue4, both PASS.** 16x7 and 8x14 xclbins: `make -C host/sw_flat card-aie-gradient XCLBIN=<run_dir>/wa_aie.xclbin`,
      with this branch's host.
   1. Done as far as XRT allows (above).
   2. Pass-through tile build (no math, right answer lengths), then `make -C host/sw_flat card-aie-gradient
