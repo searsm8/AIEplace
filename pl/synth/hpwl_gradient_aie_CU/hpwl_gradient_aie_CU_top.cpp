@@ -10,7 +10,8 @@ extern "C" void hpwl_gradient_aie_CU_top(
         const pinrec::ChunkDesc*        chunks,
         const int32_t*                  group_ends,
         int                             num_chunks,
-        const pinrec::RecordBeat*       records,
+        hls::burst_maxi<pinrec::RecordBeat> records,     // the records buffer on two ports (record_fetch.hpp)
+        hls::burst_maxi<pinrec::RecordBeat> records_b,   // the host passes the records buffer here too
         const pinrec::SlotBeat*         pos,             // borrowed rows already sent by iteration_update_CU
         const pinrec::MacroBeat*        macro_beats,
         const pinrec::SlotBeat*         macro_offsets,
@@ -29,6 +30,7 @@ extern "C" void hpwl_gradient_aie_CU_top(
 #pragma HLS INTERFACE m_axi port=chunks         bundle=gmem0 offset=slave
 #pragma HLS INTERFACE m_axi port=group_ends     bundle=gmem9 offset=slave max_widen_bitwidth=32
 #pragma HLS INTERFACE m_axi port=records        bundle=gmem1 offset=slave
+#pragma HLS INTERFACE m_axi port=records_b      bundle=gmem4 offset=slave
 #pragma HLS INTERFACE m_axi port=pos            bundle=gmem2 offset=slave
 #pragma HLS INTERFACE m_axi port=macro_beats    bundle=gmem3 offset=slave
 #pragma HLS INTERFACE m_axi port=macro_offsets  bundle=gmem2 offset=slave
@@ -40,7 +42,7 @@ extern "C" void hpwl_gradient_aie_CU_top(
 #define AIE_AXIS_PORTS(p) AIE_PRAGMA(HLS INTERFACE axis port=to_aie_##p) AIE_PRAGMA(HLS INTERFACE axis port=from_aie_##p)
     AIE_FOR_EACH_PLIO(AIE_AXIS_PORTS)
 
-    hpwl_gradient_aie_CU(chunks, group_ends, num_chunks, records, pos, macro_beats, macro_offsets, offset_table, offset_table_size,
+    hpwl_gradient_aie_CU(chunks, group_ends, num_chunks, records, records_b, pos, macro_beats, macro_offsets, offset_table, offset_table_size,
                          exp_lut, lut_size, grad, offset_bits, inv_gamma, inv_lut_step, *hpwl_total_fixed
                          AIE_STREAM_ARGS);
 }

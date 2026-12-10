@@ -110,18 +110,18 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis, Unit unit, unsign
         Card& c = *card;
         const int64_t hpwl_init = -1;
         xrt::bo chunks = c.input(dev.desc.data(), dev.desc.size(), 0), group_ends = c.input(dev.group_ends.data(), dev.group_ends.size(), 1),
-                records_bo = c.input(records.data(), records.size(), 3), pos_bo = c.input(pos.data(), pos.size(), 4),
-                macro_beats = c.input(dev.macro_beats.data(), dev.macro_beats.size(), 5),
-                macro_offsets = c.input(dev.macro_offsets.data(), dev.macro_offsets.size(), 6),
-                offset_table = c.input(dev.offset_table.data(), dev.offset_table.size(), 7),
-                exp_lut = c.input(placer.exp_lut.data(), placer.exp_lut.size(), 9), grad_bo = c.input(grad.data(), grad.size(), 11),
-                hpwl_bo = c.input(&hpwl_init, 1, 15);
+                records_bo = c.input(records.data(), records.size(), 3), pos_bo = c.input(pos.data(), pos.size(), 5),
+                macro_beats = c.input(dev.macro_beats.data(), dev.macro_beats.size(), 6),
+                macro_offsets = c.input(dev.macro_offsets.data(), dev.macro_offsets.size(), 7),
+                offset_table = c.input(dev.offset_table.data(), dev.offset_table.size(), 8),
+                exp_lut = c.input(placer.exp_lut.data(), placer.exp_lut.size(), 10), grad_bo = c.input(grad.data(), grad.size(), 12),
+                hpwl_bo = c.input(&hpwl_init, 1, 16);
         xrt::run run(c.kernel);
         run.set_arg(0, chunks); run.set_arg(1, group_ends); run.set_arg(2, (int)dev.desc.size()); run.set_arg(3, records_bo);
-        run.set_arg(4, pos_bo); run.set_arg(5, macro_beats); run.set_arg(6, macro_offsets); run.set_arg(7, offset_table);
-        run.set_arg(8, (int)dev.offset_table.size()); run.set_arg(9, exp_lut); run.set_arg(10, (int)placer.exp_lut.size());
-        run.set_arg(11, grad_bo); run.set_arg(12, dev.offset_bits); run.set_arg(13, placer.inv_gamma); run.set_arg(14, inv_lut_step);
-        run.set_arg(15, hpwl_bo);
+        run.set_arg(4, records_bo); run.set_arg(5, pos_bo); run.set_arg(6, macro_beats); run.set_arg(7, macro_offsets);
+        run.set_arg(8, offset_table); run.set_arg(9, (int)dev.offset_table.size()); run.set_arg(10, exp_lut);
+        run.set_arg(11, (int)placer.exp_lut.size()); run.set_arg(12, grad_bo); run.set_arg(13, dev.offset_bits);
+        run.set_arg(14, placer.inv_gamma); run.set_arg(15, inv_lut_step); run.set_arg(16, hpwl_bo);
         const auto start = std::chrono::steady_clock::now();
         run.start();
         const ert_cmd_state state = run.wait(CARD_TIMEOUT);
@@ -157,7 +157,7 @@ DeviceAxis run_device(const sw_flat::Placer& placer, int axis, Unit unit, unsign
         std::atomic<bool> stop(false);
         waaie::AieStats stats;
         std::thread tiles([&] { waaie::aie_model(to_aie, from_aie, stop, seed, stats); });
-        plalgo::hpwl_gradient_aie_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(),
+        plalgo::hpwl_gradient_aie_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(),
                                      dev.macro_beats.data(), dev.macro_offsets.data(), dev.offset_table.data(), (int)dev.offset_table.size(),
                                      placer.exp_lut.data(), (int)placer.exp_lut.size(), grad.data(), dev.offset_bits,
                                      placer.inv_gamma, inv_lut_step, out.hpwl_fixed AIE_ARRAY_ARGS);

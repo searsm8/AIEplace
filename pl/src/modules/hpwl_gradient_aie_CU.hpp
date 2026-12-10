@@ -7,8 +7,9 @@
 // scatter-adds the gradients that come back, in the same record order, exactly as wa_gradient does.
 // Same arguments and chunk loop as hpwl_gradient_CU, plus the PLIO streams.
 //
-// Per chunk, a DATAFLOW region of twelve processes:
-//   read_records         DDR -> record beats (one burst read)
+// Per chunk, a DATAFLOW region of P x 2 + 6 processes:
+//   read_record_blocks x2, merge_record_blocks   DDR -> record beats in order, two ports on alternate 4 KB blocks
+//                        (record_fetch.hpp, as hpwl_gradient_CU: one port feeds only ~1.18 cycles a beat)
 //   gather_beats         record beat -> its 16 pin positions (pos_URAM + pin offset)
 //   issue_loop           gathered beat -> a PLIO's packet FIFO (blocks of up to 8 beats of one degree, or one
 //                        large net, per packet; PLIOs and tiles in a fixed rotation) and the ring, in record order
@@ -27,6 +28,7 @@
 #include "modules/hpwl_gradient/slot_arrays.hpp"
 #include "modules/hpwl_gradient/slot_passes.hpp"
 #include "modules/hpwl_gradient/record_gather.hpp"
+#include "modules/hpwl_gradient/record_fetch.hpp"
 
 namespace plalgo {
 
@@ -163,15 +165,6 @@ struct RingEntry {
     uint8_t plio;
     bool    sent;
 };
-
-static void read_records(const pinrec::RecordBeat* records_DDR, int num_beats, hls::stream<pinrec::RecordBeat>& records) {
-    // One sequential burst of the chunk's record beats. Meow.
-read_records:
-    for (int b = 0; b < num_beats; b++) {
-#pragma HLS PIPELINE II=1
-        records.write(records_DDR[b]);
-    }
-}
 
 // A record beat with its 16 pin positions gathered and where it sits in the stream: everything the pump loop
 // needs, so the URAM gather and the group lookup stay out of its loop (a send FIFO's full test and write sat
@@ -593,11 +586,17 @@ scatter:
     chunk_hpwl_fixed = hpwl_sum;
 }
 
-static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, const int group_end_REG[pinrec::NUM_GROUP_ENDS],
+static void aie_beat_loop(hls::burst_maxi<pinrec::RecordBeat> records_a_DDR, hls::burst_maxi<pinrec::RecordBeat> records_b_DDR,
+                          int first_beat, int num_beats, const int group_end_REG[pinrec::NUM_GROUP_ENDS],
                           const float pos_URAM[pinrec::BANKS][ROWS_PER_BANK], const float offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX],
                           int offset_bits, float grad_URAM[pinrec::BANKS][ROWS_PER_BANK], int first_fixed_slot,
                           int64_t& chunk_hpwl_fixed AIE_STREAM_PARAMS) {
 #pragma HLS DATAFLOW
+    hls::stream<pinrec::RecordBeat> a_beats, b_beats;   // each port's blocks, to the merge
+#pragma HLS STREAM variable=a_beats depth=RECORD_PORT_FIFO_BEATS
+#pragma HLS STREAM variable=b_beats depth=RECORD_PORT_FIFO_BEATS
+#pragma HLS BIND_STORAGE variable=a_beats type=fifo impl=bram
+#pragma HLS BIND_STORAGE variable=b_beats type=fifo impl=bram
     hls::stream<pinrec::RecordBeat> records;
 #pragma HLS STREAM variable=records depth=4
     hls::stream<GatheredBeat> gathered;
@@ -614,10 +613,14 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
 #pragma HLS STREAM variable=lengths depth=LENGTHS_DEPTH
 #ifdef PL_TIER1_THREADS
     ring.set_capacity(RING_BEATS);
+    a_beats.set_capacity(RECORD_PORT_FIFO_BEATS);
+    b_beats.set_capacity(RECORD_PORT_FIFO_BEATS);
     for (int p = 0; p < AIE_PLIOS; p++) { lengths[p].set_capacity(LENGTHS_DEPTH); rows[p].set_capacity(ROWS_FIFO_DEPTH); }
 #endif
 #ifdef PL_TIER1_THREADS   // tier 1 (test/aie_tier1_stub.hpp): the AIE answers live, so the processes must run at once
-    std::thread reader([&] { read_records(records_DDR, num_beats, records); });
+    std::thread reader_a([&] { read_record_blocks(records_a_DDR, first_beat, num_beats, 0, a_beats); });
+    std::thread reader_b([&] { read_record_blocks(records_b_DDR, first_beat, num_beats, 1, b_beats); });
+    std::thread merger([&] { merge_record_blocks(a_beats, b_beats, first_beat, num_beats, records); });
     std::thread gatherer([&] { gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered); });
 #define AIE_TO_PTR(p)   &to_aie_##p,
 #define AIE_FROM_PTR(p) &from_aie_##p,
@@ -631,11 +634,15 @@ static void aie_beat_loop(const pinrec::RecordBeat* records_DDR, int num_beats, 
     std::thread issuer([&] { issue_loop(gathered, num_beats, send, lengths, ring); });
     scatter_loop(ring, num_beats, offset_bits, rows, hpwl, grad_URAM, first_fixed_slot, chunk_hpwl_fixed);
     issuer.join();
-    reader.join();
+    reader_a.join();
+    reader_b.join();
+    merger.join();
     gatherer.join();
     for (int p = 0; p < AIE_PLIOS; p++) { serializers[p].join(); receivers[p].join(); }
 #else
-    read_records(records_DDR, num_beats, records);
+    read_record_blocks(records_a_DDR, first_beat, num_beats, 0, a_beats);   // record_fetch.hpp
+    read_record_blocks(records_b_DDR, first_beat, num_beats, 1, b_beats);
+    merge_record_blocks(a_beats, b_beats, first_beat, num_beats, records);
     gather_beats(records, num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits, gathered);
     // written out: a loop is not a canonical DATAFLOW statement (HLS 214-114)
 #define AIE_RECEIVER(p) answer_receiver(from_aie_##p, lengths[p], rows[p], hpwl[p]);
@@ -675,7 +682,8 @@ static void hpwl_gradient_aie_CU(
         const pinrec::ChunkDesc*        chunks_DDR,
         const int32_t*                  group_ends_DDR,
         int                             num_chunks,
-        const pinrec::RecordBeat*       records_DDR,
+        hls::burst_maxi<pinrec::RecordBeat> records_a_DDR,   // the same records buffer on two ports (record_fetch.hpp)
+        hls::burst_maxi<pinrec::RecordBeat> records_b_DDR,
         const pinrec::SlotBeat*         pos_DDR,
         const pinrec::MacroBeat*        macro_beats_DDR,
         const pinrec::SlotBeat*         macro_offsets_DDR,
@@ -727,7 +735,7 @@ compute_pass:
 #endif
         refresh_macro_pins(macro_beats_DDR + desc.macro_beat_offset, macro_offsets_DDR + desc.macro_beat_offset, desc.num_macro_beats, pos_URAM);
         load_group_ends(group_ends_DDR + k * pinrec::NUM_GROUP_ENDS, group_end_REG);   // record_gather.hpp
-        aie_beat_loop(records_DDR + desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,
+        aie_beat_loop(records_a_DDR, records_b_DDR, desc.record_beat_offset, desc.num_beats, group_end_REG, pos_URAM, offset_BRAM, offset_bits,
                       grad_URAM, desc.first_fixed_slot, chunk_hpwl_fixed AIE_STREAM_ARGS);
         hpwl_sum += chunk_hpwl_fixed;
         fold_macro_pins(macro_beats_DDR + desc.macro_beat_offset, desc.num_macro_beats, grad_URAM, pos_URAM);   // slot_arrays.hpp

@@ -18,7 +18,9 @@ proc request_noc_bw {bundle read_bw write_bw} {
     set_property CONFIG.CONNECTIONS "$ini {read_bw {$read_bw} write_bw {$write_bw} read_avg_burst {4} write_avg_burst {4}}" $nmu
     puts "QOS_OVERLAY: m_axi_$bundle -> $nmu [get_property CONFIG.CONNECTIONS $nmu]"
 }
-# records (gmem1) stream a beat a cycle; pos (gmem2) loads and grad (gmem8) drains run a beat a cycle too. Meow.
-request_noc_bw gmem1 15000 1
+# records (gmem1) and records_b (gmem4) read alternate 4 KB blocks: half of 16000 MB/s each, as hpwl_gradient_CU;
+# pos (gmem2) loads and grad (gmem8) drains run a beat a cycle too. Meow.
+request_noc_bw gmem1 8000 1
+request_noc_bw gmem4 8000 1
 request_noc_bw gmem2 15000 1
 request_noc_bw gmem8 1 14000

@@ -295,6 +295,23 @@ on, the beat loop is set by the upstream gather: 629,465 record beats at 1.178 P
 (2.97 ms), the largest static bound for every shape here; load/drain adds 1.655 ms. Extra tiles only wait longer
 for input. The next gains are upstream (two-port records: 1.0 c/beat, about 4.3 ms), not in the AIE array. Meow.
 
+**Two-port records fetch, built (2026-12-10, Mark's go).** The pump now reads its records as `hpwl_gradient_CU`
+does: `read_record_blocks` x2 + `merge_record_blocks` from `record_fetch.hpp`, ports A and B on alternate 4 KB blocks
+of the same buffer, merged back in order. The kernel gains `records_b` (bundle `gmem4`, NoC request 8000 MB/s on
+`gmem1` and `gmem4`, as the PL CU's build). Checks:
+- Tier 1: `make -C pl test` 10/10; `hpwl_gradient_aie_CU_test` bit-exact at chunk capacities 4096 and 1M (the
+  4096 run has several chunks, so chunk starts that are not 4 KB aligned are covered).
+- `check-aie-gradient` 3/3 PASS (mutants caught), `check-record-stream` PASS, `test-regress` PASS.
+- C-synthesis, 8x14 rows 64, local Vitis HLS 2022.2 at 4.0 ns: rc 0, every loop II 1 (`read_blocks` x2,
+  `merge_blocks` included), `m_axi_gmem4` present (`~/scratch/wa_pump_cs_2port_20261210_1009/`). Not routed:
+  build02 was unreachable.
+- Model at 1.0 c/beat upstream, bigblue4: **8x14 4.49 ms** (tiles busy 87 %), **16x7 4.37 ms** (91 %), against
+  4.76 / 4.71 ms with one port and the PL's 4.26. Logs: `model_shapes_20261210/pump2_*.log`.
+
+**The kernel's argument ids moved** (`records_b` is arg 4; pos..hpwl_total_fixed are now 5..16). The host at HEAD
+fits only xclbins built from HEAD; the 8x14 / 16x7 xclbins from 12-09 and the vck kit's host
+(`/pub/scratch/msears/wa_card_20261209`) are the old pair and must stay together. Meow.
+
 **Measured power, AIE side (vck e1, 2026-12-09):** `combined_card.xclbin`, bigblue4 axis 0, 1,272 back-to-back
 launches in 20 s. Median launch 15.73 ms; the card drew 32.2 W during the loop and 29.3 W idle with the xclbin
 loaded. That is **507 mJ a launch, 46 mJ of it above idle**. The earlier 425-645 mJ estimate brackets it. The PL

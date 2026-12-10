@@ -31,8 +31,11 @@
   - PL budget: fully explained by build L's counters (beat loop 1.002 c/beat).
   - Merge of `claude/aie-hpwl-grad-38318e` done on this branch. The semantic fixes are in `05bfa34`. All gates pass:
     `make -C pl test`, `check-aie-gradient`, `check-record-stream`, `test-regress`.
-- **Next:** PL-side power (build L) for a measured pair; then the AIE model-floor items (two-port records fetch, LUT
-  sent once at load) only if the AIE gradient is chosen.
+- **Two-port records fetch in the AIE pump: DONE in code 2026-12-10** (Mark's go). All gates and the tier-1 harnesses pass,
+  and 8x14 C-synthesis gives II 1 everywhere. Model for bigblue4: 8x14 4.49 ms, 16x7 4.37 ms (PL 4.26). Not routed, not
+  on the card. The kernel args moved (`records_b` = arg 4), so the host and xclbin must be built from the same commit.
+- **Next:** route 8x14 and 16x7 with the two-port pump on build02, then a card run. Both need build02 and a vck booking.
+  After that: PL-side power (build L), and the LUT sent once at load.
 - **Waiting on Mark:**
   - **DECIDED 2026-12-10 by Mark: the VCK design uses the AIE gradient.** With the PL gradient the whole design would
     use only the FFT's 24 AIE tiles, which defeats the project's choice of the VCK5000. A PL-only version would target

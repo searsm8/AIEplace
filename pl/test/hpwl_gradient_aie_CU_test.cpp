@@ -54,7 +54,7 @@ DeviceAxis run_axis(const packer::Chunked& ch, size_t num_parsed, int axis, cons
     std::atomic<bool> stop(false);
     std::thread tiles([&] { aie_model(to_aie, from_aie, stop, seed, stats); });
     DeviceAxis out;
-    hpwl_gradient_aie_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), pos.data(), dev.macro_beats.data(),
+    hpwl_gradient_aie_CU(dev.desc.data(), dev.group_ends.data(), (int)dev.desc.size(), records.data(), records.data(), pos.data(), dev.macro_beats.data(),
                          dev.macro_offsets.data(), dev.offset_table.data(), (int)dev.offset_table.size(), lut.table.data(), lut.size,
                          grad.data(), dev.offset_bits, 1.0f / golden::GAMMA, lut.inv_step, out.hpwl_total_fixed AIE_ARRAY_ARGS);
     stop = true;
