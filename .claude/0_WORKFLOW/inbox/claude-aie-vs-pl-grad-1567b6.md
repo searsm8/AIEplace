@@ -34,9 +34,11 @@
 - **Next:** PL-side power (build L) for a measured pair; then the AIE model-floor items (two-port records fetch, LUT
   sent once at load) only if the AIE gradient is chosen.
 - **Waiting on Mark:**
-  - **Which gradient goes into `placer_pl`.** Time and energy are now near parity, so the choice is area: 8x14 (89.9 K
-    LUT, 137 DSP, 4.98 ms, timing margin) or 16x7 (120.0 K LUT, 145 DSP, 4.70 ms, WNS +0.001 ns) against R24n36
-    (102.8 K LUT, 288 DSP, 4.26 ms). Recommendation stands as PL R24n36, with 8x14 as the swap if DSP gets tight.
+  - **DECIDED 2026-12-10 by Mark: the VCK design uses the AIE gradient.** With the PL gradient the whole design would
+    use only the FFT's 24 AIE tiles, which defeats the project's choice of the VCK5000. A PL-only version would target
+    a different chip; HACC also has Alveo U55C (12 servers with 1 each, 2 more on hacc-gpu-u55c-01), Alveo V80
+    (hacc-gpu-v80-01..04) and U250 + U280 (hacc-legacy-01/02), per fpgasystems/hacc `docs/topology.md`. Open: 8x14
+    (89.9 K LUT, 137 DSP, 4.98 ms, timing margin) or 16x7 (120.0 K LUT, 145 DSP, 4.70 ms, WNS +0.001 ns).
   - Lesson from 12-09: `xbutil program` was denied by the Claude Code auto-mode classifier ("Destructive or Unwanted
     Actions"), not by XRT or the card. Mark's explicit go-ahead in chat clears it per session.
   - Whether the thesis carries "the WA gradient is boundary-bound on the VC1902" as a characterization result.
