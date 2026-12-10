@@ -277,6 +277,24 @@ So the leftover 1.9x was not a card effect that aiesim misses: wider PLIO plus a
 AIE path is now 1.10x the PL's time on bigblue4 (16x7) and 1.17x (8x14). The 4.3-4.5 ms model floor (answer line 4)
 would need the remaining items, the two-port records fetch and the LUT sent once at load.
 
+**More tiles do not help: the model, re-run on the shapes (2026-12-10).** `./build/aie_pump_sim
+build/aie_pump_runs/ispd2005_bigblue4.toml 0 plios=P tiles=T rows_depth=R` (aiesim I/O rate, upstream 1.178 PL
+cycles a beat). Logs: `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/model_shapes_20261210/`.
+
+| shape | rows | model per launch | card | beat loop (c/beat) | tiles busy / waiting for input / waiting for the merge |
+|---|---:|---:|---:|---:|---|
+| 4x28 | 4 | 6.99 ms | 15.7 ms | 2.09 | 46 / 1 / 54 % |
+| 8x14 | 64 | 4.76 ms | 4.98 ms | 1.20 | 79 / 17 / 4 % |
+| 16x7 | 64 | 4.71 ms | 4.70 ms | 1.18 | 80 / 20 / 0 % |
+| 16x14 | 64 | 4.71 ms | | 1.18 | 40 / 60 / 0 % |
+| 16x16 | 64 | 4.71 ms | | 1.18 | 35 / 65 / 0 % |
+| 32x7 | 64 | 4.71 ms | | 1.18 | 40 / 60 / 0 % |
+
+At rows 64 the model matches the card within 4.4 % (8x14) and 0.3 % (16x7), so it now explains the card. From 16x7
+on, the beat loop is set by the upstream gather: 629,465 record beats at 1.178 PL cycles each is 741,510 cycles
+(2.97 ms), the largest static bound for every shape here; load/drain adds 1.655 ms. Extra tiles only wait longer
+for input. The next gains are upstream (two-port records: 1.0 c/beat, about 4.3 ms), not in the AIE array. Meow.
+
 **Measured power, AIE side (vck e1, 2026-12-09):** `combined_card.xclbin`, bigblue4 axis 0, 1,272 back-to-back
 launches in 20 s. Median launch 15.73 ms; the card drew 32.2 W during the loop and 29.3 W idle with the xclbin
 loaded. That is **507 mJ a launch, 46 mJ of it above idle**. The earlier 425-645 mJ estimate brackets it. The PL
