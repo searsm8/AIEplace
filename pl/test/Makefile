@@ -18,7 +18,7 @@ BUILD     = build
 # -MMD -MP: a header edit rebuilds exactly the harnesses that include it. Meow.
 DEPFLAGS  = -MMD -MP
 
-HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants
+HARNESSES = pin_record_test hpwl_gradient_CU_test hpwl_gradient_CU_counters_test hpwl_gradient_CU_fixed_test bin_density_CU_test iteration_update_CU_test efield_CU_test efield_mutants fft_CU_test
 BINS      = $(addprefix $(BUILD)/, $(HARNESSES))
 
 .PHONY: test clean
@@ -47,6 +47,11 @@ HLS_INC ?= /tools/Xilinx/Vitis_HLS/2022.2/include
 $(BUILD)/hpwl_gradient_CU_fixed_test: hpwl_gradient_CU_test.cpp
 	@mkdir -p $(BUILD)
 	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -isystem $(HLS_INC) -Wno-unknown-pragmas -DPL_WA_FIXED -o $@ $<
+
+# fft_CU_test: hls_stream.h is header-only, from Vitis HLS's include directory. Meow.
+$(BUILD)/fft_CU_test: fft_CU_test.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CXXFLAGS) $(DEPFLAGS) $(INCLUDES) -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label -o $@ $<
 
 # efield_CU_test: the AXIS beat type needs Vitis HLS's headers (header-only), and the reference is sw_only's own
 # DCT.cpp, linked. EFIELD_SRC lets efield_mutants.sh put a patched module first on the include path. Meow.
