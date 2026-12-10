@@ -13,8 +13,12 @@
     - Energy ~0.7-1.4 J against ~1.2-1.7 J for the VCK and ~2.5-3.5 J for the 3090. All three are estimates: the
       U55C and 3090 power figures are unmeasured.
   - **It does not change the VCK plan.** The VCK stays the AIE target (Mark 12-10). The U55C is a second target
-    after the VCK loop runs: it reuses the HLS CUs and sw_flat, and a straight port is ~6-9 weeks (estimate). The V80
-    is the stronger PL-only chip on paper, but needs a tool upgrade past 2022.2.
+    after the VCK loop runs: it reuses the HLS CUs and sw_flat, and a straight port is ~6-9 weeks (estimate).
+  - **V80 (added later 12-10, report §6):** the best PL-only chip on paper, with a three-device table in the report.
+    - XCV80: 2.6 M LUT, 10,848 DSP58, 541 Mb URAM, 32 GB HBM2e at 819 GB/s, 190 W TDP. No AIE is listed.
+    - Estimated bigblue4 ~10-15 ms, about the 3090's 10 ms.
+    - No Vitis/XRT platform was found. The route is Vivado 2024.2+ with Coyote, ~8-12 weeks (estimate).
+    - Choose between the U55C and the V80 by the claim only after the VCK loop runs.
 - **Next:** before any port, one off-card synthesis of a 1024-point float streaming FFT for `xcu55c`, and
   `platforminfo` on the build server, which was unreachable this session.
 - **Waiting on Mark:** whether a U55C (or V80) second target belongs in the thesis at all, and when.
