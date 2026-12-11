@@ -312,6 +312,22 @@ of the same buffer, merged back in order. The kernel gains `records_b` (bundle `
 fits only xclbins built from HEAD; the 8x14 / 16x7 xclbins from 12-09 and the vck kit's host
 (`/pub/scratch/msears/wa_card_20261209`) are the old pair and must stay together. Meow.
 
+**Two-port routes (build02, Vivado 2022.2, 250 MHz, `build_route.sh <dir> <tiles> 250000000 <plios> 64` from
+`dc5bd5f`, finished 2026-12-11; xclbins packaged).** Kernel, routed:
+
+| build | WNS / WHS | paths within 0.1 ns | congestion (global / timing) | LUT | FF | BRAM | URAM |
+|---|---|---:|---|---:|---:|---:|---:|
+| 8x14 two-port | +0.008 / 0.000 ns | 196 | 5 / 5 | 93.1 K | 99.2 K | 278.5 | 256 |
+| 16x7 two-port | +0.003 / 0.000 ns | 495 | 5 / 6 | 123.2 K | 132.8 K | 338.5 | 256 |
+| 8x14 one port (12-09) | +0.035 / 0.000 ns | 88 | below 5 / 5 | 89.9 K | 95.9 K | 256 | 256 |
+| 16x7 one port (12-09) | +0.001 / 0.000 ns | 791 | 5 / 6 | 120.0 K | 127.2 K | 316 | 256 |
+
+The second port costs about +3.2 K LUT and +22.5 BRAM in both. 8x14's worst path is now in the scatter
+(`scatter_now` register -> `grad_URAM_2` address); 16x7's is a `gmem8` write-buffer enable. Run dirs:
+`/pub/scratch/msears/wa_route_2port_p{8x14,16x7}_20261210/` (`wa_aie.xclbin`, `worst.txt`, `worst.txt.util`).
+Card run not done: vck (`hacc-gpu-u55c-01`) was down on 2026-12-11 (no ping, port 22 closed, probed from build02).
+Meow.
+
 **Measured power, AIE side (vck e1, 2026-12-09):** `combined_card.xclbin`, bigblue4 axis 0, 1,272 back-to-back
 launches in 20 s. Median launch 15.73 ms; the card drew 32.2 W during the loop and 29.3 W idle with the xclbin
 loaded. That is **507 mJ a launch, 46 mJ of it above idle**. The earlier 425-645 mJ estimate brackets it. The PL

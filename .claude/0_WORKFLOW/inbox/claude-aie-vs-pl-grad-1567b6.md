@@ -32,10 +32,11 @@
   - Merge of `claude/aie-hpwl-grad-38318e` done on this branch. The semantic fixes are in `05bfa34`. All gates pass:
     `make -C pl test`, `check-aie-gradient`, `check-record-stream`, `test-regress`.
 - **Two-port records fetch in the AIE pump: DONE in code 2026-12-10** (Mark's go). All gates and the tier-1 harnesses pass,
-  and 8x14 C-synthesis gives II 1 everywhere. Model for bigblue4: 8x14 4.49 ms, 16x7 4.37 ms (PL 4.26). Not routed, not
-  on the card. The kernel args moved (`records_b` = arg 4), so the host and xclbin must be built from the same commit.
-- **Next:** route 8x14 and 16x7 with the two-port pump on build02, then a card run. Both need build02 and a vck booking.
-  After that: PL-side power (build L), and the LUT sent once at load.
+  and 8x14 C-synthesis gives II 1 everywhere. Model for bigblue4: 8x14 4.49 ms, 16x7 4.37 ms (PL 4.26). The kernel
+  args moved (`records_b` = arg 4), so the host and xclbin must be built from the same commit.
+  **Routed 2026-12-11** (build02, 250 MHz, from `dc5bd5f`): 8x14 WNS +0.008 ns, 93.1 K LUT, 278.5 BRAM; 16x7 WNS
+  +0.003 ns, 123.2 K LUT, 338.5 BRAM. xclbins: `/pub/scratch/msears/wa_route_2port_p{8x14,16x7}_20261210/wa_aie.xclbin`.
+- **Next:** drain the Card Queue below when vck is back, then PL-side power (build L) and the LUT sent once at load.
 - **Waiting on Mark:**
   - **DECIDED 2026-12-10 by Mark: the VCK design uses the AIE gradient.** With the PL gradient the whole design would
     use only the FFT's 24 AIE tiles, which defeats the project's choice of the VCK5000. A PL-only version would target
@@ -82,4 +83,11 @@
   3. Pump counters build (serializer blocked cycles, answer beats per active cycle, release stalls, per PLIO).
      Needs a build first.
   4. PL side still to do: build L's `hpwl_gradient_CU_top.xclbin` the same way, for a measured mJ-per-call pair.
+  5. **Two-port 8x14 and 16x7, READY (routed 2026-12-11).** Build this branch's host at `dc5bd5f` or later (the new arg
+     layout), then for each of `/pub/scratch/msears/wa_route_2port_p{8x14,16x7}_20261210/wa_aie.xclbin`:
+     `XRT_DEVICE_BDF=0000:c1:00.1 CHECK=$PWD/build/aie_gradient_card AIE_GRADIENT_XCLBIN=<xclbin> bash
+     test/aie_gradient_check.sh ispd2015/mgc_fft_a ispd2005/adaptec1 ispd2005/bigblue4`. Model: bigblue4 4.49 / 4.37 ms.
+  **Card Window 2026-12-11: nothing run.** vck (`hacc-gpu-u55c-01`) was down: Mark's login hung after the jumphost
+  password, and from build02 it drops pings and port 22 is closed. Skipped: 1 (the AIE clock; already shown unreadable
+  through XRT on 12-09), 5 (the two-port builds) and 4 (power).
 - **Evidence:** [[REPORT_45_aie_vs_pl_gradient_20261209.md]]; logs in `.claude/2_ARTIFACTS/aie_vs_pl_grad_20261209/`.
