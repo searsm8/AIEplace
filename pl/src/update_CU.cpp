@@ -1,4 +1,4 @@
-// placer_pl.cpp -- kernel 1 of the placer_pl xclbin (#45): the per-iteration slot passes that are not density and not
+// update_CU.cpp -- kernel 1 of the placer_pl xclbin (#45): the per-iteration slot passes that are not density and not
 // the gradient, on one clock of their own. A launch runs the phases set in `phase_mask`, always in this order:
 //
 //   PHASE_STEP       update_step_CU: k -> k+1 into the next buffers, borrowed copies sent
@@ -26,7 +26,7 @@ enum PlacerPhase { PHASE_STEP = 0, PHASE_COMBINE_X = 1, PHASE_COMBINE_Y = 2, NUM
 constexpr int phase_bit(int phase) { return 1 << phase; }
 constexpr int PHASES_COMBINE = phase_bit(PHASE_COMBINE_X) | phase_bit(PHASE_COMBINE_Y);
 
-extern "C" void placer_pl(
+extern "C" void update_CU(
         int phase_mask, int num_chunks,
         const pinrec::ChunkDesc* chunks,          // [2 * num_chunks]: x, then y
         const pinrec::FusedOwnerDesc* owners, const uint64_t* fused_ops,

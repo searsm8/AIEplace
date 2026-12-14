@@ -2,7 +2,7 @@
 # kernel boxed into the footprint it gets in the full placement design, with its bank-column Pblocks nested inside.
 # The footprint comes from placer_pl try 10 (density took X0..X3 Y1..Y4 + part of X4Y1..Y2) and the run-8 AIE link,
 # with the target design's neighbours where the integration plan puts them: the field mover in the Y4 row X0..X3 plus X0Y3,
-# placer_pl in X4Y3..Y4 + X5..X6, the WA mover on X7..X9 + X5's URAM (squeeze/footprint.tcl, fp_table.py; report
+# update_CU in X4Y3..Y4 + X5..X6, the WA mover on X7..X9 + X5's URAM (squeeze/footprint.tcl, fp_table.py; report
 # REPORT_45_density_squeeze). Ranges are clock regions cut to pblock_dynamic_region's own (HDPR-23). A variant is a
 # small hook that sets `box` and/or `bank_groups`, then sources this file (squeeze/try_*.tcl). Meow.
 set kernel top_i/ulp/density_CU_top_1

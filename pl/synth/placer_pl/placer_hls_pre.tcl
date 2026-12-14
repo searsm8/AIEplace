@@ -1,4 +1,4 @@
-# placer_hls_pre.tcl -- HLS settings for placer_pl and hpwl_gradient_pl (not density or efield), sourced by build.sh
+# placer_hls_pre.tcl -- HLS settings for update_CU and hpwl_gradient_pl (not density or efield), sourced by build.sh
 # (v++ --hls.pre_tcl) and synth_check.tcl. HLS 2022.2 puts every m_axi buffer in block RAM by default, at 16 outstanding x 16-beat bursts:
 # ~8 RAMB36 per direction per 512-bit bundle, ~200 of the kernel's 480 RAMB36 (first link's synthesis, 2026-11-27).
 # The slot passes take a beat every second cycle, so 64 beats in flight cover a DDR round trip of up to 128 cycles

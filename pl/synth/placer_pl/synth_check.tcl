@@ -1,13 +1,13 @@
-# C-synthesis check for the placer_pl xclbin's HLS kernels that changed for it: placer_pl (pl/src/placer_pl.cpp) and
+# C-synthesis check for the placer_pl xclbin's HLS kernels that changed for it: update_CU (pl/src/update_CU.cpp) and
 # hpwl_gradient_pl (pl/src/hpwl_gradient_pl.cpp, R24n36 gradient CU) at the full top's HLS clock, and density_CU_top
 # (gather at the slots, excess in DDR) at the density kernel's. Every loop's II and the m_axi bundles are in each
 # solution's csynth report. Sources are found relative to this script, so it runs from any scratch folder:
 #   vitis_hls -f <repo>/pl/synth/placer_pl/synth_check.tcl   (source Vitis 2022.2 settings64.sh first)
-# KERNEL=placer_pl, hpwl_gradient_pl or density_CU_top runs only that one. Meow.
+# KERNEL=update_CU, hpwl_gradient_pl or density_CU_top runs only that one. Meow.
 set here [file dirname [file normalize [info script]]]
 set src $here/../../src
 set which [expr {[info exists ::env(KERNEL)] ? $::env(KERNEL) : "all"}]
-foreach {kernel file} {placer_pl placer_pl.cpp hpwl_gradient_pl hpwl_gradient_pl.cpp} {
+foreach {kernel file} {update_CU update_CU.cpp hpwl_gradient_pl hpwl_gradient_pl.cpp} {
     if {$which ne "all" && $which ne $kernel} continue
     open_project ${kernel}_prj
     set_top $kernel

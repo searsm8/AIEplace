@@ -5,9 +5,9 @@ partition pins, interconnect) are summed into `other`. Meow."""
 import sys
 from collections import defaultdict
 
-KERNELS = ("density_CU_top_1", "placer_pl_1", "hpwl_gradient_pl_1", "efield_CU_top_1",
+KERNELS = ("density_CU_top_1", "update_CU_1", "placer_pl_1", "hpwl_gradient_pl_1", "efield_CU_top_1",
            "efield_aie_CU_top_1", "hpwl_gradient_aie_CU_top_1")
-SHORT = {"density_CU_top_1": "den", "placer_pl_1": "plc", "hpwl_gradient_pl_1": "grd", "efield_CU_top_1": "efd",
+SHORT = {"density_CU_top_1": "den", "update_CU_1": "upd", "placer_pl_1": "upd", "hpwl_gradient_pl_1": "grd", "efield_CU_top_1": "efd",
          "efield_aie_CU_top_1": "fmv", "hpwl_gradient_aie_CU_top_1": "wam", "other": "oth"}
 
 lines = open(sys.argv[1]).read().splitlines()

@@ -4,7 +4,7 @@
 lassign $argv dcp out
 open_checkpoint $dcp
 report_clocks -file ${out}/clocks.rpt
-foreach name {placer_pl_1 hpwl_gradient_pl_1 density_CU_top_1 efield_CU_top_1} {
+foreach name {update_CU_1 hpwl_gradient_pl_1 density_CU_top_1 efield_CU_top_1} {
     set k [lindex [get_cells -hier -filter "NAME =~ *${name} && IS_PRIMITIVE == 0"] 0]
     set to [get_cells -hier -filter "NAME =~ $k/*"]
     set th [open ${out}/${name}.txt w]

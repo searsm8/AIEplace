@@ -654,7 +654,7 @@ static void density_force_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::S
                       lambda, field_URAM, force_DDR, num_force_beats);
 }
 
-// The gather at the forces' own slots (#45: placer_pl's COMBINE reads force_x / force_y with its other slot arrays,
+// The gather at the forces' own slots (#45: update_CU's COMBINE reads force_x / force_y with its other slot arrays,
 // so density_CU_top writes them there and no copy sits between the kernels). The walk's segments (each chunk's owned
 // beats, then the filler tail: COMBINE's) are read once before the region, because chunks_DDR may have only
 // gather_prepare as its reader inside it. Meow.

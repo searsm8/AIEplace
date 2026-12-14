@@ -4,7 +4,7 @@
 // Scalars on control. Named for both outputs, the density map and the density force: renamed from
 // bin_density_CU_top (and pl/synth/bin_density_CU) by Mark, 2026-11-26.
 // Kernel 2 of placer_pl (#45, 2026-11-26): the gather writes each force at its own slot and the overflow excess goes
-// to DDR, so placer_pl's COMBINE and the host read them where they are. Meow.
+// to DDR, so update_CU's COMBINE and the host read them where they are. Meow.
 
 #include "modules/density_force_CU.hpp"
 

@@ -6,7 +6,7 @@
 // sw_flat's own schedule and stop test (a Placer whose state it feeds from the device's scalars). Derived from
 // device_loop.{hpp,cpp}, which drives the one-kernel pl/src/top.cpp.
 //
-//   placer_pl          pl/src/placer_pl.cpp            STEP, COMBINE x / y
+//   update_CU          pl/src/update_CU.cpp            STEP, COMBINE x / y
 //   hpwl_gradient_pl   pl/src/hpwl_gradient_pl.cpp     HPWL and the WL gradient, x then y
 //   density_CU_top     pl/synth/density_CU/            the deposit (rho, overflow excess); the gather, one axis a launch
 //   efield_CU_top      pl/synth/efield_CU/ + AIE FFT   Ex, Ey from rho

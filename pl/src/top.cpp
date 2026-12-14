@@ -188,7 +188,7 @@ phases:
                         fixed_scale, rho_unit, overflow_cap, rho, excess, rho_URAM);
             *overflow_excess = excess;
         } else if (phase == PHASE_GATHER_X || phase == PHASE_GATHER_Y) {
-            // A selected pointer, which HLS handles badly; this one-kernel top is superseded by placer_pl.cpp and is kept
+            // A selected pointer, which HLS handles badly; this one-kernel top is superseded by update_CU.cpp and is kept
             // compiling for its g++ gate only. Meow.
             const int axis = phase == PHASE_GATHER_Y;
             density_force_slots(next_probe_x, next_probe_y, footprint_idx, slow_slots, num_slow, footprints, num_footprints,

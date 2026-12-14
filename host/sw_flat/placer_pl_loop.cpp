@@ -4,7 +4,7 @@
 #include "placer_pl_loop.hpp"
 
 #include "../../pl/test/tier1_stub.hpp"   // PL_TIER1_STUB + hls::stream stand-in, BEFORE the modules
-#include "placer_pl.cpp"
+#include "update_CU.cpp"
 #include "hpwl_gradient_pl.cpp"
 #include "../../pl/synth/density_CU/density_CU_top.cpp"
 #include "borrowed_fusion.hpp"
@@ -98,7 +98,7 @@ using Args = PlacerPlLoop::Args;
 // reads its memory groups from them, so a port added to or dropped from a kernel is an edit here only. `ref` maps a
 // Buffer to what the backend passes: a pointer (model) or an xrt::bo. Meow.
 template <class Ref>
-auto placer_arguments(const Args& a, const Constants& c, Ref&& ref)   // pl/src/placer_pl.cpp
+auto placer_arguments(const Args& a, const Constants& c, Ref&& ref)   // pl/src/update_CU.cpp
 {
     auto cur  = [&](int field) { return ref(state_buffer(a.current_set, field)); };
     auto next = [&](int field) { return ref(state_buffer(1 - a.current_set, field)); };
@@ -223,7 +223,7 @@ public:
     void bind(Kernel, const Args& a, const Constants& c) override { args = a; constants = c; }
     void start(Kernel kernel) override {
         auto r = [&](Buffer b) { return ref(b); };
-        if (kernel == K_PLACER) std::apply(::placer_pl, placer_arguments(args, constants, r));   // the kernel, not this namespace
+        if (kernel == K_PLACER) std::apply(::update_CU, placer_arguments(args, constants, r));   // the kernel, not this namespace
         else if (kernel == K_HPWL) std::apply(hpwl_gradient_pl, hpwl_arguments(args, constants, r));
         else if (kernel == K_DENSITY) std::apply(density_CU_top, density_arguments(args, constants, r));
         else stream_faults += efield_model(static_cast<SlotBeat*>(ref(FIELD).data), constants.forward_scale);
@@ -235,7 +235,7 @@ public:
 // The four kernels of placer_pl.xclbin. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C); under
 // XCL_EMULATION_MODE it is the emulator. Every scalar is its own port (sw_emu cannot pass a struct). Meow.
 class XrtBackend : public Backend {
-    static constexpr const char* NAMES[NUM_KERNELS] = {"placer_pl", "hpwl_gradient_pl", "density_CU_top", "efield_CU_top"};
+    static constexpr const char* NAMES[NUM_KERNELS] = {"update_CU", "hpwl_gradient_pl", "density_CU_top", "efield_CU_top"};
     xrt::device device;
     xrt::uuid uuid;
     xrt::kernel kernels[NUM_KERNELS];
@@ -633,7 +633,7 @@ void PlacerPlLoop::deposit_and_field()
     field_solves++;
 }
 
-// STEP on placer_pl (unless `with_step` is false: iteration zero), then HPWL started on hpwl_gradient_pl and left
+// STEP on update_CU (unless `with_step` is false: iteration zero), then HPWL started on hpwl_gradient_pl and left
 // running while the deposit and the field run. Meow.
 void PlacerPlLoop::step_hpwl(bool with_step, float step_length, int step_from_norms)
 {
