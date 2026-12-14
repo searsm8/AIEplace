@@ -235,96 +235,150 @@ feed_slow:
     slow_out.write(SlowForce{SLOW_SENTINEL, 0.0f});
 }
 
-// COMBINE's walk (iteration_update_CU segment_of): chunk k's owned beats [slot_beat_offset, + first_borrowed_slot
-// / 16), then the filler tail. Lane l takes slots 4l..4l+3 of each beat, one per quad, so a quad's cells are 4 slots
-// apart. Per lane: a fast cell's window and factors; else its slow force if its slot is the lane's next slow slot,
-// else 0. And the quad's conflict: some bank read by more lanes than it has ports. Meow.
-static void gather_prepare(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
-                           const densrec::FootprintBeat* footprint_idx_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
-                           int filler_beat_offset, int num_filler_beats, const densrec::Footprint* footprints_DDR,
-                           int num_footprints, int grid_bins, float bin_w, float bin_h, float inv_bin_w, float inv_bin_h,
-                           float lambda, hls::stream<SlowForce> slow_lane[GATHER_LANES],
-                           hls::stream<GatherQuad> quads_out[BANK_SIDE], hls::stream<GatherFinishQuad>& finish_out) {
-    // Per lane its own bin edges (as the deposit's producers) and footprint table, weight replaced by lambda * weight:
-    // the same product the golden forms per cell, formed once per entry. Meow.
-    EdgePair col_edges_BRAM[GATHER_LANES][EDGE_BANKS][EDGE_DEPTH], row_edges_BRAM[GATHER_LANES][EDGE_BANKS][EDGE_DEPTH];
-#pragma HLS ARRAY_PARTITION variable=col_edges_BRAM complete dim=1
-#pragma HLS ARRAY_PARTITION variable=col_edges_BRAM complete dim=2
-#pragma HLS ARRAY_PARTITION variable=row_edges_BRAM complete dim=1
-#pragma HLS ARRAY_PARTITION variable=row_edges_BRAM complete dim=2
-#pragma HLS BIND_STORAGE variable=col_edges_BRAM type=ram_1p impl=bram
-#pragma HLS BIND_STORAGE variable=row_edges_BRAM type=ram_1p impl=bram
-    densrec::Footprint table_BRAM[GATHER_LANES][densrec::FOOTPRINT_TABLE_MAX];
-#pragma HLS ARRAY_PARTITION variable=table_BRAM complete dim=1
-gather_edges:
-    for (int i = 0; i < grid_bins; i++) {
-#pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX
-#pragma HLS PIPELINE II=1
-        const float x_lo = i * bin_w, y_lo = i * bin_h;
-        for (int l = 0; l < GATHER_LANES; l++) {
-            col_edges_BRAM[l][i % EDGE_BANKS][i / EDGE_BANKS] = EdgePair{x_lo, x_lo + bin_w};
-            row_edges_BRAM[l][i % EDGE_BANKS][i / EDGE_BANKS] = EdgePair{y_lo, y_lo + bin_h};
-        }
-    }
-gather_table:
-    for (int i = 0; i < num_footprints; i++) {
-#pragma HLS LOOP_TRIPCOUNT max=densrec::FOOTPRINT_TABLE_MAX
-#pragma HLS PIPELINE II=1
-        densrec::Footprint fp = footprints_DDR[i];
-        fp.weight = lambda * fp.weight;
-        for (int l = 0; l < GATHER_LANES; l++) table_BRAM[l][i] = fp;
-    }
-    SlowForce candidate[GATHER_LANES];
-#pragma HLS ARRAY_PARTITION variable=candidate complete
-    for (int l = 0; l < GATHER_LANES; l++) candidate[l] = slow_lane[l].read();
+constexpr int GATHER_CHUNKS_MAX = 32;   // the host refuses more (3 on bigblue4)
 
-gather_segments:
-    for (int seg = 0; seg <= num_chunks; seg++) {
+// What a walk does with its slots: the deposit's producers form cells for the bank-column units, the gather's lanes
+// form windows for the column sums. Not MODE_*: density_CU_top's names for its `mode`. Meow.
+constexpr int WALK_DEPOSIT = 0;
+constexpr int WALK_GATHER  = 1;
+static_assert(PRODUCERS == GATHER_LANES && SLOTS_PER_DEAL == GATHER_STEPS,
+              "producer p and gather lane l take the same slots: 4p..4p+3 of each beat, one per cycle");
+
+// One lane's slot as the gather joiner takes it. Meow.
+struct LaneGather { GatherLane cell; GatherFinish finish; bool end; };
+
+// The walk's reader, for both walks: the edges and the footprint table (weights times fixed_scale for the deposit,
+// lambda for the gather), then the beats, then (deposit) the wide footprints as macro tiles, then `end`. The deposit's
+// beats are [first_beat, last_beat); the gather's are COMBINE's walk (iteration_update_CU segment_of): chunk k's owned
+// beats [slot_beat_offset, + first_borrowed_slot / 16), then the filler tail. Meow.
+static void walk_reader(int walk, const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+                        const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
+                        const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
+                        const densrec::Footprint* footprints_DDR, int num_footprints, float weight_scale, int num_chunks,
+                        const pinrec::ChunkDesc* chunks_DDR, int filler_beat_offset, int num_filler_beats, int grid_bins,
+                        float bin_w, float bin_h, float inv_bin_w, float inv_bin_h,
+                        hls::stream<BinEdges> edges_out[PRODUCERS], hls::stream<densrec::Footprint> table_out[PRODUCERS],
+                        hls::stream<SlotPair> slots_out[PRODUCERS]) {
+    densrec::Footprint shape_BRAM[densrec::FOOTPRINT_TABLE_MAX];
+    deal_edges_table(footprints_DDR, num_footprints, weight_scale, grid_bins, bin_w, bin_h, edges_out, table_out, shape_BRAM);
+    const int num_segments = walk == WALK_GATHER ? num_chunks + 1 : 1;
+walk_segments:
+    for (int seg = 0; seg < num_segments; seg++) {
+#pragma HLS LOOP_TRIPCOUNT max=GATHER_CHUNKS_MAX+1
         int base, num_beats;
-        if (seg == num_chunks) { base = filler_beat_offset; num_beats = num_filler_beats; }
+        if (walk != WALK_GATHER)    { base = first_beat; num_beats = last_beat - first_beat; }
+        else if (seg == num_chunks) { base = filler_beat_offset; num_beats = num_filler_beats; }
         else {
             const pinrec::ChunkDesc desc = chunks_DDR[seg];
             base = desc.slot_beat_offset;
             num_beats = desc.first_borrowed_slot / pinrec::LANES;
         }
-        pinrec::SlotBeat x_beat, y_beat;
-        densrec::FootprintBeat idx_beat;
-    gather_quads:
-        for (int s = 0; s < GATHER_STEPS * num_beats; s++) {
+    walk_beats:
+        for (int b = 0; b < num_beats; b++) {
+#pragma HLS LOOP_TRIPCOUNT max=SLOT_BEATS_MAX
+#pragma HLS PIPELINE II=1
+            deal_beat(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, base + b, slots_out);
+        }
+    }
+    if (walk != WALK_GATHER)
+        deal_wide(pos_x_DDR, pos_y_DDR, slow_slots_DDR, first_slow, last_slow, shape_BRAM, grid_bins, inv_bin_w, inv_bin_h,
+                  slots_out);
+    deal_end(slots_out);
+}
+
+// Lane LANE of either walk: its bin edges and footprint table, then one slot per cycle until the reader's `end`.
+// Deposit: produce's cell, to the lane's chain of bank-column units. Gather: the slot's window, row factors and
+// masks for the columns, and for the finish its ow, lambda * weight, and its slow force if this slot is the lane's
+// next slow slot (else 0). Every call ends the cell chain; a gather also ends its joiner stream. Each lane reads its
+// slow candidate once up front in both walks: its feeder always writes at least the sentinel. Meow.
+template <int LANE>
+static void density_lane(int walk, hls::stream<BinEdges>& edges_in, hls::stream<densrec::Footprint>& table_in,
+                         int num_footprints, hls::stream<SlotPair>& slots_in, hls::stream<SlowForce>& slow_in, int grid_bins,
+                         float inv_bin_w, float inv_bin_h, hls::stream<PreparedCell>& to_units,
+                         hls::stream<LaneGather>& to_join) {
+    EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH], row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH];
+#pragma HLS ARRAY_PARTITION variable=col_edges_BRAM complete dim=1
+#pragma HLS ARRAY_PARTITION variable=row_edges_BRAM complete dim=1
+#pragma HLS BIND_STORAGE variable=col_edges_BRAM type=ram_1p impl=bram
+#pragma HLS BIND_STORAGE variable=row_edges_BRAM type=ram_1p impl=bram
+    densrec::Footprint table_BRAM[densrec::FOOTPRINT_TABLE_MAX];
+    load_lane_tables(edges_in, table_in, num_footprints, grid_bins, col_edges_BRAM, row_edges_BRAM, table_BRAM);
+    SlowForce candidate = slow_in.read();
+    // A gather sends no cells, so it ends the chain FIRST: each bank_column drains (until every unit's `last`) before
+    // its gather passes, and ending after the walk deadlocks the RTL once the quad FIFOs fill (C simulation runs the
+    // processes in turn and cannot see it). Meow.
+    if (walk == WALK_GATHER) to_units.write(cells_end());
+    SlotPair pair;
+lane_slots:
+    for (int s = 0; ; s++) {
+#pragma HLS LOOP_TRIPCOUNT max=SLOTS_PER_DEAL*SLOT_BEATS_MAX
+#pragma HLS PIPELINE II=1
+        // (1) A new pair every SLOTS_PER_DEAL cycles; k picks this cycle's slot of it.
+        // (2) Footprint, window, overlap lengths (shared by both walks).
+        // (3) Deposit: the cell, if any of it is left. Gather: the lane's window and finish, every slot. Meow.
+        const int k = s % SLOTS_PER_DEAL;
+        if (k == 0) pair = slots_in.read();
+        if (pair.end) break;
+        densrec::Footprint fp;
+        bool live;
+        Window w;
+        float ow[WINDOW], oh[WINDOW];
+#pragma HLS ARRAY_PARTITION variable=ow complete
+#pragma HLS ARRAY_PARTITION variable=oh complete
+        slot_overlaps(pair, k, table_BRAM, col_edges_BRAM, row_edges_BRAM, grid_bins, inv_bin_w, inv_bin_h, fp, live, w, ow, oh);
+        if (walk != WALK_GATHER) {
+            const PreparedCell cell = prepared_cell(w, ow, oh, fp.weight, live);
+            if (cell.col_mask != 0 && cell.row_mask != 0) to_units.write(cell);
+        } else {
+            const uint32_t slot = pair.beat * pinrec::LANES + SLOTS_PER_DEAL * LANE + k;
+            LaneGather g;
+            g.end = false;
+            g.cell.col_lo = w.col_lo; g.cell.row_lo = w.row_lo; g.cell.col_mask = 0; g.cell.row_mask = 0;
+            for (int j = 0; j < WINDOW; j++) {
+                g.cell.oh[j] = oh[j];
+                g.finish.ow[j] = ow[j];
+                if (live && float_positive(ow[j])) g.cell.col_mask |= 1 << j;
+                if (live && float_positive(oh[j])) g.cell.row_mask |= 1 << j;
+            }
+            const bool slow = !live && candidate.slot == slot;
+            g.finish.col_lo = w.col_lo; g.finish.weight_lambda = fp.weight; g.finish.fast = live;
+            g.finish.value = slow ? candidate.force : 0.0f;
+            if (slow) candidate = slow_in.read();
+            to_join.write(g);
+        }
+    }
+    if (walk != WALK_GATHER) to_units.write(cells_end());
+    if (walk == WALK_GATHER) {
+        LaneGather done;
+        done.end = true;
+        done.cell.col_lo = 0; done.cell.row_lo = 0; done.cell.col_mask = 0; done.cell.row_mask = 0;
+        done.finish.col_lo = 0; done.finish.weight_lambda = 0.0f; done.finish.fast = false; done.finish.value = 0.0f;
+        for (int j = 0; j < WINDOW; j++) { done.cell.oh[j] = 0.0f; done.finish.ow[j] = 0.0f; }
+        to_join.write(done);
+    }
+    // Every slow slot was walked, so in a gather each lane's next candidate is its sentinel, already read. Meow.
+}
+
+// The gather walk's lanes, one slot each per cycle, as one quad: the columns' windows, and the quad's conflict (some
+// bank read by more lanes than it has ports); the lanes' finish halves to gather_finish. A deposit walk sends only
+// the columns' `end`. A copy per column, not a column-to-column chain: a column hands its quad on early in its
+// pipeline but writes its sum late, so a later column runs ahead, and with gather_finish reading sums in column order
+// the chain deadlocked in RTL co-sim (2026-12-09; C simulation passes). Meow.
+static void gather_join(int walk, hls::stream<LaneGather> lanes_in[GATHER_LANES], hls::stream<GatherQuad> quads_out[BANK_SIDE],
+                        hls::stream<GatherFinishQuad>& finish_out) {
+    if (walk == WALK_GATHER) {
+    join_quads:
+        for (;;) {
 #pragma HLS LOOP_TRIPCOUNT max=GATHER_STEPS*SLOT_BEATS_MAX
 #pragma HLS PIPELINE II=1
-            // (1) A new beat every GATHER_STEPS quads; step picks each lane's slot of it.
-            // (2) Per lane: window, overlaps, masks; or the slow candidate if it is this slot, then the next one.
-            // (3) The conflict: per bank, how many of the 4 lanes read it. Meow.
-            const int step = s % GATHER_STEPS, beat = base + s / GATHER_STEPS;
-            if (step == 0) { x_beat = pos_x_DDR[beat]; y_beat = pos_y_DDR[beat]; idx_beat = footprint_idx_DDR[beat]; }
+            LaneGather g[GATHER_LANES];
+#pragma HLS ARRAY_PARTITION variable=g complete
+            for (int l = 0; l < GATHER_LANES; l++) g[l] = lanes_in[l].read();
+            if (g[0].end) break;
             GatherQuad quad;
             GatherFinishQuad finish;
             quad.end = false;
-        gather_lanes:
-            for (int l = 0; l < GATHER_LANES; l++) {
-                const int lane = GATHER_STEPS * l + step;
-                const uint32_t slot = (uint32_t)(beat * pinrec::LANES + lane);
-                const uint32_t idx = idx_beat.idx[lane];
-                const bool fast = idx != densrec::NO_DEPOSIT;
-                const densrec::Footprint fp = table_BRAM[l][fast ? idx : 0];
-                const Window w = footprint_window(x_beat.v[lane], y_beat.v[lane], fp, grid_bins, inv_bin_w, inv_bin_h);
-                float ow[WINDOW], oh[WINDOW];
-                window_overlaps(w, col_edges_BRAM[l], row_edges_BRAM[l], ow, oh);
-                GatherLane& c = quad.lane[l];
-                GatherFinish& f = finish.lane[l];
-                c.col_lo = w.col_lo; c.row_lo = w.row_lo; c.col_mask = 0; c.row_mask = 0;
-                for (int j = 0; j < WINDOW; j++) {
-                    c.oh[j] = oh[j];
-                    f.ow[j] = ow[j];
-                    if (fast && float_positive(ow[j])) c.col_mask |= 1 << j;
-                    if (fast && float_positive(oh[j])) c.row_mask |= 1 << j;
-                }
-                const bool slow = !fast && candidate[l].slot == slot;
-                f.col_lo = w.col_lo; f.weight_lambda = fp.weight; f.fast = fast;
-                f.value = slow ? candidate[l].force : 0.0f;
-                if (slow) candidate[l] = slow_lane[l].read();
-            }
+            for (int l = 0; l < GATHER_LANES; l++) { quad.lane[l] = g[l].cell; finish.lane[l] = g[l].finish; }
             bool conflict = false;
             for (int bank_col = 0; bank_col < BANK_SIDE; bank_col++)
                 for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
@@ -344,17 +398,26 @@ gather_segments:
         for (int j = 0; j < WINDOW; j++) done.lane[l].oh[j] = 0.0f;
     }
     for (int u = 0; u < BANK_SIDE; u++) quads_out[u].write(done);
-    // Every slow slot was walked, so each lane's next candidate is its sentinel, already read: the feeder is done. Meow.
 }
 
-// One bank column COL of the field banks, its own process. A quad takes one pass, or two on a conflict (lanes 0-1,
+// The cells of a gather walk's lanes: only each lane's `end`. Meow.
+static void drop_cells(hls::stream<PreparedCell>& cells_in) {
+drop:
+    for (;;) {
+#pragma HLS PIPELINE II=1
+        if (cells_in.read().end) break;
+    }
+}
+
+// One bank column COL of the field banks. A quad takes one pass, or two on a conflict (lanes 0-1,
 // then 2-3: two lanes never need more than a bank's two ports); every column reads the same quads, so all 8 split
 // the same quads the same way with no signal between them. Per bank, port 0 serves the first served lane that reads
 // it and port 1 the second. Per lane: s = 0; s += oh[dr] * E over the window rows that count, rows in order -- the
-// golden's inner chain, formed beside the column's own 8 banks. Meow.
+// golden's inner chain, formed beside the column's own 8 banks. Inline, so bank_column can run it after its drain. Meow.
 template <int COL>
-static void gather_column(hls::stream<GatherQuad>& quads_in, const rho_word field_URAM[NUM_BANKS][BANK_WORDS],
-                          hls::stream<ColumnSum>& sum_out) {
+static void gather_column_passes(hls::stream<GatherQuad>& quads_in, const rho_word field_URAM[NUM_BANKS][BANK_WORDS],
+                                 hls::stream<ColumnSum>& sum_out) {
+#pragma HLS INLINE
     GatherQuad quad;
     bool second_half = false;
 gather_column_passes:
@@ -407,6 +470,22 @@ gather_column_passes:
     sum_out.write(done);
 }
 
+template <int COL>
+static void gather_column(hls::stream<GatherQuad>& quads_in, const rho_word field_URAM[NUM_BANKS][BANK_WORDS],
+                          hls::stream<ColumnSum>& sum_out) {
+    gather_column_passes<COL>(quads_in, field_URAM, sum_out);
+}
+
+// The combined kernel's bank column COL: the deposit's drain, then the gather's passes, on the same 8 banks, as one
+// process (a dataflow region may not give two processes the same banks). In a deposit walk the passes see only the
+// joiner's `end`; in a gather walk the drain sees only every unit's `last`. Meow.
+template <int COL>
+static void bank_column(hls::stream<BankUpdate> from[PRODUCERS][BANK_SIDE], hls::stream<GatherQuad>& quads_in,
+                        rho_word rho_URAM[NUM_BANKS][BANK_WORDS], hls::stream<ColumnSum>& sum_out) {
+    drain_column_updates<COL>(from, rho_URAM);
+    gather_column_passes<COL>(quads_in, rho_URAM, sum_out);
+}
+
 // Per lane: F = 0; F += ow[dc] * s[col_lo + dc] over the window columns that count, in column order; the force is
 // (lambda * weight) * F for a fast cell, its slow force or 0 otherwise. A quad's 4 forces land in lanes step, 4 +
 // step, 8 + step, 12 + step of the beat, which leaves after its 4th quad. Meow.
@@ -440,9 +519,15 @@ gather_finish_passes:
     }
 }
 
-// The gather of one axis from a field already in field_URAM, the slow forces already in the lane lists. Meow.
+// The gather of one axis from a field already in field_URAM, the slow forces already in the lane lists: the shared
+// walk's reader and lanes (gather walk), then the joiner, the 8 columns and the finish. Meow.
+#define GATHER_LANE(l)                                                                                         \
+    density_lane<l>(WALK_GATHER, edges_FIFO[l], table_FIFO[l], num_footprints, slot_FIFO[l], slow_lane_FIFO[l],  \
+                    grid_bins, inv_bin_w, inv_bin_h, cell_FIFO[l], lane_FIFO[l]);                              \
+    drop_cells(cell_FIFO[l]);
 static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
-                          const densrec::FootprintBeat* footprint_idx_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
+                          const densrec::FootprintBeat* footprint_idx_DDR, const densrec::SlowSlot* slow_slots_DDR,
+                          int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
                           int filler_beat_offset, int num_filler_beats, const densrec::Footprint* footprints_DDR,
                           int num_footprints, const SlowForce slow0_URAM[SLOW_MAX], const SlowForce slow1_URAM[SLOW_MAX],
                           const SlowForce slow2_URAM[SLOW_MAX], const SlowForce slow3_URAM[SLOW_MAX], int num_slow0,
@@ -451,10 +536,20 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
                           const rho_word field_URAM[NUM_BANKS][BANK_WORDS], hls::stream<pinrec::SlotBeat>& force_out) {
 #pragma HLS DATAFLOW
     hls::stream<SlowForce> slow_lane_FIFO[GATHER_LANES];
+    hls::stream<BinEdges> edges_FIFO[PRODUCERS];
+    hls::stream<densrec::Footprint> table_FIFO[PRODUCERS];
+    hls::stream<SlotPair> slot_FIFO[PRODUCERS];
+    hls::stream<PreparedCell> cell_FIFO[PRODUCERS];
+    hls::stream<LaneGather> lane_FIFO[GATHER_LANES];
     hls::stream<GatherQuad> quad_FIFO[BANK_SIDE];
     hls::stream<GatherFinishQuad> finish_FIFO;
     hls::stream<ColumnSum> sum_FIFO[BANK_SIDE];
 #pragma HLS STREAM variable=slow_lane_FIFO depth=4
+#pragma HLS STREAM variable=edges_FIFO depth=2
+#pragma HLS STREAM variable=table_FIFO depth=2
+#pragma HLS STREAM variable=slot_FIFO depth=4
+#pragma HLS STREAM variable=cell_FIFO depth=2
+#pragma HLS STREAM variable=lane_FIFO depth=2
 #pragma HLS STREAM variable=quad_FIFO depth=2
 #pragma HLS STREAM variable=finish_FIFO depth=GATHER_FINISH_DEPTH
 #pragma HLS STREAM variable=sum_FIFO depth=2
@@ -462,9 +557,14 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
     slow_feeder(slow1_URAM, num_slow1, slow_lane_FIFO[1]);
     slow_feeder(slow2_URAM, num_slow2, slow_lane_FIFO[2]);
     slow_feeder(slow3_URAM, num_slow3, slow_lane_FIFO[3]);
-    gather_prepare(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
-                   footprints_DDR, num_footprints, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda, slow_lane_FIFO,
-                   quad_FIFO, finish_FIFO);
+    walk_reader(WALK_GATHER, pos_x_DDR, pos_y_DDR, footprint_idx_DDR, 0, 0, slow_slots_DDR, 0, 0, footprints_DDR,
+                num_footprints, lambda, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats, grid_bins, bin_w, bin_h,
+                inv_bin_w, inv_bin_h, edges_FIFO, table_FIFO, slot_FIFO);
+    GATHER_LANE(0)
+    GATHER_LANE(1)
+    GATHER_LANE(2)
+    GATHER_LANE(3)
+    gather_join(WALK_GATHER, lane_FIFO, quad_FIFO, finish_FIFO);
     gather_column<0>(quad_FIFO[0], field_URAM, sum_FIFO[0]);
     gather_column<1>(quad_FIFO[1], field_URAM, sum_FIFO[1]);
     gather_column<2>(quad_FIFO[2], field_URAM, sum_FIFO[2]);
@@ -475,6 +575,7 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
     gather_column<7>(quad_FIFO[7], field_URAM, sum_FIFO[7]);
     gather_finish(sum_FIFO, finish_FIFO, force_out);
 }
+#undef GATHER_LANE
 
 // One axis: load the field, the slow forces, then the walk. The URAM is the caller's, so the combined kernel can
 // hand it bin_density_CU's rho_URAM. Meow.
@@ -495,7 +596,7 @@ static void density_force(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
     load_field(field_DDR, grid_bins, field_URAM);
     slow_forces(pos_x_DDR, pos_y_DDR, slow_slots_DDR, num_slow, footprints_DDR, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
                 lambda, field_URAM, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow);
-    gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+    gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, slow_slots_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
                   footprints_DDR, num_footprints, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow[0],
                   num_lane_slow[1], num_lane_slow[2], num_lane_slow[3], grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda,
                   field_URAM, force_out);
@@ -512,7 +613,7 @@ write_force_beats:
 }
 
 static void gather_region_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
-                              const densrec::FootprintBeat* footprint_idx_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
+                              const densrec::FootprintBeat* footprint_idx_DDR, const densrec::SlowSlot* slow_slots_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
                               int filler_beat_offset, int num_filler_beats, const densrec::Footprint* footprints_DDR,
                               int num_footprints, const SlowForce slow0_URAM[SLOW_MAX], const SlowForce slow1_URAM[SLOW_MAX],
                               const SlowForce slow2_URAM[SLOW_MAX], const SlowForce slow3_URAM[SLOW_MAX], int num_slow0,
@@ -523,7 +624,7 @@ static void gather_region_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::S
 #pragma HLS DATAFLOW
     hls::stream<pinrec::SlotBeat> force_FIFO;
 #pragma HLS STREAM variable=force_FIFO depth=2
-    gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+    gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, slow_slots_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
                   footprints_DDR, num_footprints, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_slow0, num_slow1,
                   num_slow2, num_slow3, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda, field_URAM, force_FIFO);
     write_forces(force_FIFO, force_DDR, num_force_beats);
@@ -547,7 +648,7 @@ static void density_force_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::S
     load_field(field_DDR, grid_bins, field_URAM);
     slow_forces(pos_x_DDR, pos_y_DDR, slow_slots_DDR, num_slow, footprints_DDR, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
                 lambda, field_URAM, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow);
-    gather_region_DDR(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+    gather_region_DDR(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, slow_slots_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
                       footprints_DDR, num_footprints, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow[0],
                       num_lane_slow[1], num_lane_slow[2], num_lane_slow[3], grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
                       lambda, field_URAM, force_DDR, num_force_beats);
@@ -557,7 +658,6 @@ static void density_force_DDR(const pinrec::SlotBeat* pos_x_DDR, const pinrec::S
 // so density_CU_top writes them there and no copy sits between the kernels). The walk's segments (each chunk's owned
 // beats, then the filler tail: COMBINE's) are read once before the region, because chunks_DDR may have only
 // gather_prepare as its reader inside it. Meow.
-constexpr int GATHER_CHUNKS_MAX = 32;   // the host refuses more (3 on bigblue4)
 
 static void write_forces_at_slots(hls::stream<pinrec::SlotBeat>& forces_in, pinrec::SlotBeat* force_DDR, int num_segments,
                                   const int seg_base[GATHER_CHUNKS_MAX + 1], const int seg_beats[GATHER_CHUNKS_MAX + 1]) {
@@ -575,7 +675,7 @@ write_force_segments:
 }
 
 static void gather_region_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
-                                const densrec::FootprintBeat* footprint_idx_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
+                                const densrec::FootprintBeat* footprint_idx_DDR, const densrec::SlowSlot* slow_slots_DDR, int num_chunks, const pinrec::ChunkDesc* chunks_DDR,
                                 int filler_beat_offset, int num_filler_beats, const densrec::Footprint* footprints_DDR,
                                 int num_footprints, const SlowForce slow0_URAM[SLOW_MAX], const SlowForce slow1_URAM[SLOW_MAX],
                                 const SlowForce slow2_URAM[SLOW_MAX], const SlowForce slow3_URAM[SLOW_MAX], int num_slow0,
@@ -586,7 +686,7 @@ static void gather_region_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec:
 #pragma HLS DATAFLOW
     hls::stream<pinrec::SlotBeat> force_FIFO;
 #pragma HLS STREAM variable=force_FIFO depth=2
-    gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+    gather_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, slow_slots_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
                   footprints_DDR, num_footprints, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_slow0, num_slow1,
                   num_slow2, num_slow3, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, lambda, field_URAM, force_FIFO);
     write_forces_at_slots(force_FIFO, force_DDR, num_chunks + 1, seg_base, seg_beats);
@@ -622,10 +722,141 @@ read_segments:
     load_field(field_DDR, grid_bins, field_URAM);
     slow_forces(pos_x_DDR, pos_y_DDR, slow_slots_DDR, num_slow, footprints_DDR, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
                 lambda, field_URAM, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow);
-    gather_region_slots(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+    gather_region_slots(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, slow_slots_DDR, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
                         footprints_DDR, num_footprints, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow[0],
                         num_lane_slow[1], num_lane_slow[2], num_lane_slow[3], grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h,
                         lambda, field_URAM, force_DDR, seg_base, seg_beats);
+}
+
+// THE COMBINED KERNEL'S REGION (#45 squeeze, 2026-12-09): the deposit walk and the gather walk on ONE set of
+// processes, since density_CU_top runs one or the other, never both. One reader and 4 lanes serve both walks (the
+// deposit's producers and the gather's lanes take the same slots); behind them sit the deposit's unit chains, the
+// gather's joiner and finish, and 8 bank_columns that drain a deposit and serve a gather on their own banks. Every
+// call ends every stream: the idle side sees only `end` / `last` tokens. density_CU calls it three times (cells,
+// fillers, gather) with ALLOCATION limit=1, which is what makes it one instance (without it, one per call site). Meow.
+#define DENSITY_LANE(l)                                                                                        \
+    density_lane<l>(walk, edges_FIFO[l], table_FIFO[l], num_footprints, slot_FIFO[l], slow_lane_FIFO[l],         \
+                    grid_bins, inv_bin_w, inv_bin_h, cell_FIFO[l][0], lane_FIFO[l]);                           \
+    deposit_unit<0>(cell_FIFO[l][0], cell_FIFO[l][1], bank_FIFO[0][l]);                                       \
+    deposit_unit<1>(cell_FIFO[l][1], cell_FIFO[l][2], bank_FIFO[1][l]);                                       \
+    deposit_unit<2>(cell_FIFO[l][2], cell_FIFO[l][3], bank_FIFO[2][l]);                                       \
+    deposit_unit<3>(cell_FIFO[l][3], cell_FIFO[l][4], bank_FIFO[3][l]);                                       \
+    deposit_unit<4>(cell_FIFO[l][4], cell_FIFO[l][5], bank_FIFO[4][l]);                                       \
+    deposit_unit<5>(cell_FIFO[l][5], cell_FIFO[l][6], bank_FIFO[5][l]);                                       \
+    deposit_unit<6>(cell_FIFO[l][6], cell_FIFO[l][7], bank_FIFO[6][l]);                                       \
+    deposit_unit_tail<7>(cell_FIFO[l][7], bank_FIFO[7][l]);
+static void density_region(int walk, const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+                           const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
+                           const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
+                           const densrec::Footprint* footprints_DDR, int num_footprints, float weight_scale,
+                           int num_chunks, const pinrec::ChunkDesc* chunks_DDR, int filler_beat_offset, int num_filler_beats,
+                           int grid_bins, float bin_w, float bin_h, float inv_bin_w, float inv_bin_h,
+                           const SlowForce slow0_URAM[SLOW_MAX], const SlowForce slow1_URAM[SLOW_MAX],
+                           const SlowForce slow2_URAM[SLOW_MAX], const SlowForce slow3_URAM[SLOW_MAX], int num_slow0,
+                           int num_slow1, int num_slow2, int num_slow3, rho_word rho_URAM[NUM_BANKS][BANK_WORDS],
+                           pinrec::SlotBeat* force_DDR, int num_force_segments, const int seg_base[GATHER_CHUNKS_MAX + 1],
+                           const int seg_beats[GATHER_CHUNKS_MAX + 1]) {
+#pragma HLS DATAFLOW
+    hls::stream<SlowForce> slow_lane_FIFO[GATHER_LANES];
+    hls::stream<BinEdges> edges_FIFO[PRODUCERS];
+    hls::stream<densrec::Footprint> table_FIFO[PRODUCERS];
+    hls::stream<SlotPair> slot_FIFO[PRODUCERS];
+    hls::stream<PreparedCell> cell_FIFO[PRODUCERS][BANK_SIDE];
+    hls::stream<BankUpdate> bank_FIFO[BANK_SIDE][PRODUCERS][BANK_SIDE];
+    hls::stream<LaneGather> lane_FIFO[GATHER_LANES];
+    hls::stream<GatherQuad> quad_FIFO[BANK_SIDE];
+    hls::stream<GatherFinishQuad> finish_FIFO;
+    hls::stream<ColumnSum> sum_FIFO[BANK_SIDE];
+    hls::stream<pinrec::SlotBeat> force_FIFO;
+#pragma HLS STREAM variable=slow_lane_FIFO depth=4
+#pragma HLS STREAM variable=edges_FIFO depth=2
+#pragma HLS STREAM variable=table_FIFO depth=2
+#pragma HLS STREAM variable=slot_FIFO depth=4
+#pragma HLS STREAM variable=cell_FIFO depth=2
+#pragma HLS STREAM variable=bank_FIFO depth=BANK_FIFO_DEPTH
+#pragma HLS STREAM variable=lane_FIFO depth=2
+#pragma HLS STREAM variable=quad_FIFO depth=2
+#pragma HLS STREAM variable=finish_FIFO depth=GATHER_FINISH_DEPTH
+#pragma HLS STREAM variable=sum_FIFO depth=2
+#pragma HLS STREAM variable=force_FIFO depth=2
+    slow_feeder(slow0_URAM, num_slow0, slow_lane_FIFO[0]);
+    slow_feeder(slow1_URAM, num_slow1, slow_lane_FIFO[1]);
+    slow_feeder(slow2_URAM, num_slow2, slow_lane_FIFO[2]);
+    slow_feeder(slow3_URAM, num_slow3, slow_lane_FIFO[3]);
+    walk_reader(walk, pos_x_DDR, pos_y_DDR, footprint_idx_DDR, first_beat, last_beat, slow_slots_DDR, first_slow, last_slow,
+                footprints_DDR, num_footprints, weight_scale, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats,
+                grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, edges_FIFO, table_FIFO, slot_FIFO);
+    DENSITY_LANE(0)
+    DENSITY_LANE(1)
+    DENSITY_LANE(2)
+    DENSITY_LANE(3)
+    gather_join(walk, lane_FIFO, quad_FIFO, finish_FIFO);
+    bank_column<0>(bank_FIFO[0], quad_FIFO[0], rho_URAM, sum_FIFO[0]);
+    bank_column<1>(bank_FIFO[1], quad_FIFO[1], rho_URAM, sum_FIFO[1]);
+    bank_column<2>(bank_FIFO[2], quad_FIFO[2], rho_URAM, sum_FIFO[2]);
+    bank_column<3>(bank_FIFO[3], quad_FIFO[3], rho_URAM, sum_FIFO[3]);
+    bank_column<4>(bank_FIFO[4], quad_FIFO[4], rho_URAM, sum_FIFO[4]);
+    bank_column<5>(bank_FIFO[5], quad_FIFO[5], rho_URAM, sum_FIFO[5]);
+    bank_column<6>(bank_FIFO[6], quad_FIFO[6], rho_URAM, sum_FIFO[6]);
+    bank_column<7>(bank_FIFO[7], quad_FIFO[7], rho_URAM, sum_FIFO[7]);
+    gather_finish(sum_FIFO, finish_FIFO, force_FIFO);
+    write_forces_at_slots(force_FIFO, force_DDR, num_force_segments, seg_base, seg_beats);
+}
+#undef DENSITY_LANE
+
+// density_CU_top's body, both modes on one density_region: bin_density's deposit (mode 0) or density_force_slots'
+// gather (mode 1), same phases, same bits. Meow.
+static void density_CU(
+        int mode, const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+        const densrec::FootprintBeat* footprint_idx_DDR, int num_slot_beats, int num_cell_beats,
+        const densrec::SlowSlot* slow_slots_DDR, int num_slow_cells, int num_slow, const densrec::Footprint* footprints_DDR,
+        int num_footprints, const densrec::FixedBeat* fixed_base_DDR, int grid_bins, float bin_w, float bin_h,
+        float inv_bin_w, float inv_bin_h, float fixed_scale, float rho_unit, uint32_t overflow_cap,
+        pinrec::SlotBeat* rho_DDR, uint64_t& overflow_excess, const pinrec::SlotBeat* field_DDR, float lambda,
+        int num_chunks, const pinrec::ChunkDesc* chunks_DDR, int filler_beat_offset, int num_filler_beats,
+        pinrec::SlotBeat* force_DDR, rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
+#pragma HLS ALLOCATION function instances=density_region limit=1
+    SlowForce slow0_URAM[SLOW_MAX], slow1_URAM[SLOW_MAX], slow2_URAM[SLOW_MAX], slow3_URAM[SLOW_MAX];
+#pragma HLS BIND_STORAGE variable=slow0_URAM type=ram_2p impl=uram
+#pragma HLS BIND_STORAGE variable=slow1_URAM type=ram_2p impl=uram
+#pragma HLS BIND_STORAGE variable=slow2_URAM type=ram_2p impl=uram
+#pragma HLS BIND_STORAGE variable=slow3_URAM type=ram_2p impl=uram
+    int num_lane_slow[GATHER_LANES] = {0, 0, 0, 0};
+#pragma HLS ARRAY_PARTITION variable=num_lane_slow complete
+    int seg_base[GATHER_CHUNKS_MAX + 1], seg_beats[GATHER_CHUNKS_MAX + 1];
+    if (mode == WALK_DEPOSIT) {
+        load_base_map(fixed_base_DDR, grid_bins, rho_URAM);
+        // Cells, the overflow excess, then the fillers: as bin_density. Meow.
+        density_region(WALK_DEPOSIT, pos_x_DDR, pos_y_DDR, footprint_idx_DDR, 0, num_cell_beats, slow_slots_DDR, 0,
+                       num_slow_cells, footprints_DDR, num_footprints, fixed_scale, 0, chunks_DDR, 0, 0, grid_bins, bin_w,
+                       bin_h, inv_bin_w, inv_bin_h, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, 0, 0, 0, 0, rho_URAM,
+                       force_DDR, 0, seg_base, seg_beats);
+        overflow_excess = overflow_excess_sum(rho_URAM, grid_bins, overflow_cap);
+        density_region(WALK_DEPOSIT, pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_cell_beats, num_slot_beats, slow_slots_DDR,
+                       num_slow_cells, num_slow, footprints_DDR, num_footprints, fixed_scale, 0, chunks_DDR, 0, 0, grid_bins,
+                       bin_w, bin_h, inv_bin_w, inv_bin_h, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, 0, 0, 0, 0,
+                       rho_URAM, force_DDR, 0, seg_base, seg_beats);
+        drain_map(grid_bins, rho_unit, rho_URAM, rho_DDR);
+    } else {
+    read_segments:
+        for (int seg = 0; seg <= num_chunks; seg++) {
+#pragma HLS LOOP_TRIPCOUNT max=GATHER_CHUNKS_MAX+1
+            if (seg == num_chunks) { seg_base[seg] = filler_beat_offset; seg_beats[seg] = num_filler_beats; }
+            else {
+                const pinrec::ChunkDesc desc = chunks_DDR[seg];
+                seg_base[seg] = desc.slot_beat_offset;
+                seg_beats[seg] = desc.first_borrowed_slot / pinrec::LANES;
+            }
+        }
+        load_field(field_DDR, grid_bins, rho_URAM);
+        slow_forces(pos_x_DDR, pos_y_DDR, slow_slots_DDR, num_slow, footprints_DDR, grid_bins, bin_w, bin_h, inv_bin_w,
+                    inv_bin_h, lambda, rho_URAM, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow);
+        density_region(WALK_GATHER, pos_x_DDR, pos_y_DDR, footprint_idx_DDR, 0, 0, slow_slots_DDR, 0, 0, footprints_DDR,
+                       num_footprints, lambda, num_chunks, chunks_DDR, filler_beat_offset, num_filler_beats, grid_bins, bin_w,
+                       bin_h, inv_bin_w, inv_bin_h, slow0_URAM, slow1_URAM, slow2_URAM, slow3_URAM, num_lane_slow[0],
+                       num_lane_slow[1], num_lane_slow[2], num_lane_slow[3], rho_URAM, force_DDR, num_chunks + 1, seg_base,
+                       seg_beats);
+    }
 }
 
 static void density_force_CU(

@@ -1,0 +1,100 @@
+# REPORT #45 — density_CU_top routed in its full-design footprint (2026-12-08 .. 12-14)
+
+**Result: S6 meets 250 MHz in the squeezed footprint.** All user timing constraints met after post-route phys_opt
+(WNS 0.000, TNS 0, 0 of 699,335 endpoints failing), congestion level 5. The goal was WNS ≥ 0 **and** congestion ≤ 4:
+timing is met, congestion is one level short. The bit-exact gates pass on the routed code (C and RTL co-sim).
+
+Branch `claude/density-squeeze-2caff9`. Run dirs on build02: `/pub/scratch/msears/squeeze_s{1,4,5,6}`. S6 bitstream:
+`squeeze_s6/pl/build/hw_bin_density/_x/link/vivado/vpl/prj/prj.runs/impl_1/top_wrapper.pdi` (not run on a card).
+
+## 1. The footprint
+Agreed with the AIE field solve session (C8) and placer_pl's try 10. Density gets:
+
+| piece | regions | what is withheld |
+|---|---|---|
+| main | X0Y1:X3Y2 | — |
+| | X1Y3 | — |
+| | X2Y3 | block RAM (field mover's) |
+| | X3Y3 | URAM (WA mover's) |
+| | X4Y1:X4Y2 | — |
+
+Sites: SLICE 40,304, DSP 756, RAMB36 324, URAM 156. Neighbours: field mover on X0..X3 Y4 + X0Y3, placer_pl in
+X4Y3..Y4 + X5..X6, WA mover on X7..X9 + X5's URAM. Hook: `pl/synth/density_CU/squeeze/pblocks_squeeze.tcl` (a
+pre-place_design Tcl, `PLACE_PRE=` in `route/build.sh`); the box is clipped to `pblock_dynamic_region` (HDPR-23).
+
+## 2. Runs
+
+| run | code | bank layout | WNS (ns) | TNS (ns) | failing | congestion |
+|---|---|---|---|---|---|---|
+| S1 | before this work | try 10's (column 5 split, 7 alone) | −0.132 | −494 | 7,109 | 6 |
+| S4 | option 1 + option 2 (chain) | try 10's | −0.085 | −136 | – | 6 |
+| S5 | option 1 + lane deadlock fix | try 10's | −0.151 | −287 | 4,133 | 6 |
+| **S6** | **= S5 (source `1aa4c9b`)** | **whole columns** | **0.000** | **0** | **0** | **5** |
+
+All at 250 MHz with post-route phys_opt. S6 came out of routing at −0.020 / −2.5 and phys_opt closed it, so the
+margin is nil. S4's bitstream would hang on the card (§4). S6 kernel (routed): REG 223,113, LUT 176,593
+(LUTAsMem 19,858), BRAM 94, URAM 136, DSP 429.
+
+## 3. Options 1 and 2 (out-of-context Vivado, 4 ns)
+- **Option 1, shared slot front end:** walk_reader feeds 4 `density_lane`s for both deposit and gather, then
+  `gather_join` broadcasts each quad (706 bits) to the 8 bank columns.
+- **Option 2, chained quad:** each column forwards the quad to the next instead of a broadcast. **Reverted** (§4).
+
+| | LUT | FF | DSP | BRAM |
+|---|---|---|---|---|
+| S1 code | 205.7 K | 224.3 K | 506 | 126 |
+| option 1 | 194.7 K | 210.0 K | 434 | 94 |
+| option 1 + 2 | 193.4 K | 213.7 K | 434 | 94 |
+
+## 4. Two RTL deadlocks that C simulation cannot see
+C simulation runs the dataflow processes one after another, so neither shows there; RTL co-sim hangs.
+- **Lane deadlock (fixed):** in gather mode a lane must write `cells_end()` *before* its slot loop. Each
+  `bank_column` drains until every unit's `last` before it starts its gather pass; a lane that ends after the walk
+  fills the quad FIFOs and stalls.
+- **Chain deadlock (option 2, reverted):** a column forwards the quad early in its pipeline but writes its sum late, so
+  a downstream column runs ahead; `gather_finish` reads the sums in column order and the stall-all pipelines lock.
+
+| co-sim | version | result |
+|---|---|---|
+| cosim | option 1, no fix | hung |
+| cosim2 | chain, no fix | hung |
+| cosim3 | chain + fix | hung 7.5 h (its deposit co-sim passed) |
+| cosim4 | option 1 + fix | **PASS, 0 of 512 forces differ** |
+
+C gates on the S5/S6 source: `make -C pl test` pass; sw_flat check-density-force 44/44, check-density-chain 3/3,
+check-bin-density 44/44.
+
+## 5. Where S1's slices and congestion went
+- **Slices, not LUTs, ran out.** Density took 37,578 of the box's 40,304 slices (93 %) at 64 % of their LUT sites:
+  5.15 of 8 LUT sites and 6.49 of 16 FFs per slice. 132,663 FFs are fed from outside their slice, 104,053 with the
+  LUT in front unused; 1,519 slices use no LUT. Control sets are 1.4 %. This is the placer spreading cells for
+  routing, not a packing or control-set defect.
+- **Congestion covers the whole box** (500–800 PIPs per switch tile, max 879). The hottest band is the Y1/Y2 boundary
+  at INT X≈15–35, where the router's worst North/South/East windows sit (88–90 %).
+- Tools (scratch, not in the repo): `chip_map.tcl` (slices), `chip_pips.tcl` (PIPs per tile; counts nets by
+  `PARENT`, because `get_nets -hier` counts a net once per hierarchy level), `chip_plot.py`. Plots:
+  `.claude/2_ARTIFACTS/s1_chip_20261209_{routing,packing}.png`.
+
+## 6. Why S6 closed: whole bank columns
+A bank is 2 URAM; a bank column (one `bank_column<c>` process, banks 8c..8c+7) is 16. The box has URAM only in X1
+and X3: X1Y3 48, X1Y2 36, X1Y1 24, X3Y2 24, X3Y1 24. S5's layout split column 5 across X3Y2 and X3Y1 (both at
+24/24) and left column 7 alone in X1Y1. S5's failing endpoints were led by columns 4 (514), 7 (365), the cell
+FIFOs (~870), quad FIFOs 5..7 (~540) and column 5 (151). The only layout that keeps every column whole:
+
+| region | bank columns | URAM used / sites |
+|---|---|---|
+| X1Y3 | 0 1 2 | 48 / 48 |
+| X1Y2 | 3 4 | 32 / 36 |
+| X1Y1 | 5 | 16 / 24 |
+| X3Y1 | 6 | 16 / 24 |
+| X3Y2 | 7 | 16 / 24 |
+
+Hook: `squeeze/try_whole_cols.tcl`, checked before the run on S5's checkpoint with `squeeze/check_hook.tcl` (0 HDPR /
+UTLZ violations). Column *order* does not matter with option 1: no wire runs column to column.
+
+## 7. Open
+- Congestion 5, not 4, and no timing margin. S5's single worst path was the map drain (`rho_URAM_11` → the drain's
+  8:1 mux), which funnels all 64 banks into one stream; whole columns do not change that.
+- Not run on a card. Next: a combined link with the AIE card kit (`pl/synth/combined_card/`, field + WA met at
+  250 MHz, run 7), density added with `try_whole_cols.tcl`.
+- `pl/src/top.cpp` still calls the old density path, not `density_CU`.

@@ -255,6 +255,7 @@ static void window_overlaps(const Window& w, const EdgePair col_edges_BRAM[EDGE_
 struct SlotPair {
     float x[SLOTS_PER_DEAL], y[SLOTS_PER_DEAL];
     uint32_t footprint[SLOTS_PER_DEAL];
+    uint32_t beat;                         // the beat dealt; the force gather's lanes form each slot number from it. Meow.
     uint16_t clip_col, clip_row[SLOTS_PER_DEAL];
     bool tile, end;
 };
@@ -275,24 +276,19 @@ struct WideEntry { float x, y; uint32_t footprint; uint16_t tile_col_lo, tile_co
 constexpr int WIDE_CHUNK    = 256;    // wide footprints windowed, then tiled, per round of the reader
 constexpr int TILE_PAIRS_MAX = 1 << 20;   // tripcount hint only
 
-// The region's reader. First the bin edges and the footprint table, scaled (sw_flat's fp.weight *=
-// fixed_scale), to every producer's own copy; then one beat of the three slot streams per cycle, dealt 2
-// slots per producer; then the wide footprints of [first_slow, last_slow) as macro tiles; then `end` to
-// every producer. The dealing is by lane, so a producer's share of real cells depends on the slot order;
-// accepted (#48, 2026-10-29), to be measured, not modelled. Meow.
-static void deal_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
-                       const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
-                       const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
-                       const densrec::Footprint* footprints_DDR, int num_footprints, float fixed_scale,
-                       int grid_bins, float bin_w, float bin_h, float inv_bin_w, float inv_bin_h,
-                       hls::stream<BinEdges> edges_out[PRODUCERS],
-                       hls::stream<densrec::Footprint> table_out[PRODUCERS], hls::stream<SlotPair> slots_out[PRODUCERS]) {
-    densrec::Footprint shape_BRAM[densrec::FOOTPRINT_TABLE_MAX];   // the reader's own copy, to window wide slots
+// The reader's first two phases: bin i's edges on both axes, as overlap_x / overlap_y form them (int -> float,
+// multiply, add), then the footprint table with each weight times `weight_scale` (the deposit's fixed_scale, sw_flat's
+// fp.weight *= fixed_scale; the gather's lambda, its lambda * weight), to every producer's own copy, and the unscaled
+// table into shape_BRAM. Shared by deal_slots and the combined kernel's walk_reader. Meow.
+static void deal_edges_table(const densrec::Footprint* footprints_DDR, int num_footprints, float weight_scale,
+                             int grid_bins, float bin_w, float bin_h, hls::stream<BinEdges> edges_out[PRODUCERS],
+                             hls::stream<densrec::Footprint> table_out[PRODUCERS],
+                             densrec::Footprint shape_BRAM[densrec::FOOTPRINT_TABLE_MAX]) {
+#pragma HLS INLINE
 deal_edges:
     for (int i = 0; i < grid_bins; i++) {
 #pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX
 #pragma HLS PIPELINE II=1
-        // Bin i's edges on both axes, as overlap_x / overlap_y form them (int -> float, multiply, add). Meow.
         BinEdges e;
         e.x_lo = i * bin_w;  e.x_hi = e.x_lo + bin_w;
         e.y_lo = i * bin_h;  e.y_hi = e.y_lo + bin_h;
@@ -304,32 +300,38 @@ deal_table:
 #pragma HLS PIPELINE II=1
         densrec::Footprint fp = footprints_DDR[i];
         shape_BRAM[i] = fp;
-        fp.weight *= fixed_scale;
+        fp.weight = fp.weight * weight_scale;
         for (int p = 0; p < PRODUCERS; p++) table_out[p].write(fp);
     }
-deal_beats:
-    for (int beat = first_beat; beat < last_beat; beat++) {
-#pragma HLS LOOP_TRIPCOUNT max=SLOT_BEATS_MAX
-#pragma HLS PIPELINE II=1
-        // (1) One 512-bit read on each of the three ports: 16 slots' x, y and footprint index.
-        // (2) Producer p takes lanes 2p and 2p+1 as one FIFO word, so it reads its FIFO every other
-        //     cycle and the reader one beat per cycle keeps all 8 busy. Meow.
-        const pinrec::SlotBeat x_beat = pos_x_DDR[beat], y_beat = pos_y_DDR[beat];
-        const densrec::FootprintBeat idx_beat = footprint_idx_DDR[beat];
-        for (int p = 0; p < PRODUCERS; p++) {
-            SlotPair pair;
-            pair.tile = false; pair.end = false; pair.clip_col = 0;
-            for (int k = 0; k < SLOTS_PER_DEAL; k++) {
-                pair.x[k] = x_beat.v[SLOTS_PER_DEAL * p + k];
-                pair.y[k] = y_beat.v[SLOTS_PER_DEAL * p + k];
-                pair.footprint[k] = idx_beat.idx[SLOTS_PER_DEAL * p + k];
-                pair.clip_row[k] = 0;
-            }
-            slots_out[p].write(pair);
-        }
-    }
+}
 
-    // Macro tiles, WIDE_CHUNK wide footprints per round. Order does not matter: the bank adds are integer. Meow.
+// One beat of the three slot streams: producer p takes slots SLOTS_PER_DEAL * p .. + SLOTS_PER_DEAL - 1 as one FIFO
+// word, so it reads its FIFO every SLOTS_PER_DEAL cycles and a beat per cycle keeps all of them busy. Meow.
+static void deal_beat(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+                      const densrec::FootprintBeat* footprint_idx_DDR, int beat, hls::stream<SlotPair> slots_out[PRODUCERS]) {
+#pragma HLS INLINE
+    const pinrec::SlotBeat x_beat = pos_x_DDR[beat], y_beat = pos_y_DDR[beat];
+    const densrec::FootprintBeat idx_beat = footprint_idx_DDR[beat];
+    for (int p = 0; p < PRODUCERS; p++) {
+        SlotPair pair;
+        pair.tile = false; pair.end = false; pair.clip_col = 0; pair.beat = (uint32_t)beat;
+        for (int k = 0; k < SLOTS_PER_DEAL; k++) {
+            pair.x[k] = x_beat.v[SLOTS_PER_DEAL * p + k];
+            pair.y[k] = y_beat.v[SLOTS_PER_DEAL * p + k];
+            pair.footprint[k] = idx_beat.idx[SLOTS_PER_DEAL * p + k];
+            pair.clip_row[k] = 0;
+        }
+        slots_out[p].write(pair);
+    }
+}
+
+// The wide footprints of [first_slow, last_slow) as macro tiles, WIDE_CHUNK per round. Order does not matter: the
+// bank adds are integer. Meow.
+static void deal_wide(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+                      const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
+                      const densrec::Footprint shape_BRAM[densrec::FOOTPRINT_TABLE_MAX], int grid_bins,
+                      float inv_bin_w, float inv_bin_h, hls::stream<SlotPair> slots_out[PRODUCERS]) {
+#pragma HLS INLINE
     int next_producer = 0;
 deal_wide:
     for (int chunk = first_slow; chunk < last_slow; chunk += WIDE_CHUNK) {
@@ -364,7 +366,7 @@ deal_wide:
 #pragma HLS PIPELINE II=1
             const WideEntry next = wide_BRAM[(entry + 1) & (WIDE_CHUNK - 1)];
             SlotPair pair;
-            pair.tile = true; pair.end = false; pair.clip_col = WINDOW * tile_col;
+            pair.tile = true; pair.end = false; pair.clip_col = WINDOW * tile_col; pair.beat = 0;
             for (int k = 0; k < SLOTS_PER_DEAL; k++) {
                 pair.x[k] = current.x; pair.y[k] = current.y;
                 pair.footprint[k] = tile_row + k <= current.tile_row_hi ? current.footprint : densrec::NO_DEPOSIT;
@@ -382,9 +384,13 @@ deal_wide:
             }
         }
     }
+}
+
+static void deal_end(hls::stream<SlotPair> slots_out[PRODUCERS]) {
+#pragma HLS INLINE
     for (int p = 0; p < PRODUCERS; p++) {
         SlotPair done;
-        done.tile = false; done.end = true; done.clip_col = 0;
+        done.tile = false; done.end = true; done.clip_col = 0; done.beat = 0;
         for (int k = 0; k < SLOTS_PER_DEAL; k++) {
             done.x[k] = 0.0f; done.y[k] = 0.0f; done.footprint[k] = densrec::NO_DEPOSIT; done.clip_row[k] = 0;
         }
@@ -392,17 +398,36 @@ deal_wide:
     }
 }
 
-// One producer: its bin edges and footprint table, then one cell or macro tile per cycle until the reader's
-// `end`; each cell goes to its lane's chain of bank-column units as a PreparedCell. Meow.
-static void produce(hls::stream<BinEdges>& edges_in, hls::stream<densrec::Footprint>& table_in, int num_footprints,
-                    hls::stream<SlotPair>& slots_in, int grid_bins, float inv_bin_w, float inv_bin_h,
-                    hls::stream<PreparedCell>& to_units) {
-    // Bin edges per axis, bin i in bank i % 4 at address i / 4: any 4 consecutive bins are one read per bank. Meow.
-    EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH], row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH];
-#pragma HLS ARRAY_PARTITION variable=col_edges_BRAM complete dim=1
-#pragma HLS ARRAY_PARTITION variable=row_edges_BRAM complete dim=1
-#pragma HLS BIND_STORAGE variable=col_edges_BRAM type=ram_1p impl=bram
-#pragma HLS BIND_STORAGE variable=row_edges_BRAM type=ram_1p impl=bram
+// The region's reader: the edges and the table (weights times fixed_scale), then one beat per cycle, then the wide
+// footprints of [first_slow, last_slow) as macro tiles, then `end` to every producer. The dealing is by lane, so a
+// producer's share of real cells depends on the slot order; accepted (#48, 2026-10-29), to be measured, not modelled. Meow.
+static void deal_slots(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotBeat* pos_y_DDR,
+                       const densrec::FootprintBeat* footprint_idx_DDR, int first_beat, int last_beat,
+                       const densrec::SlowSlot* slow_slots_DDR, int first_slow, int last_slow,
+                       const densrec::Footprint* footprints_DDR, int num_footprints, float fixed_scale,
+                       int grid_bins, float bin_w, float bin_h, float inv_bin_w, float inv_bin_h,
+                       hls::stream<BinEdges> edges_out[PRODUCERS],
+                       hls::stream<densrec::Footprint> table_out[PRODUCERS], hls::stream<SlotPair> slots_out[PRODUCERS]) {
+    densrec::Footprint shape_BRAM[densrec::FOOTPRINT_TABLE_MAX];   // the reader's own copy, to window wide slots
+    deal_edges_table(footprints_DDR, num_footprints, fixed_scale, grid_bins, bin_w, bin_h, edges_out, table_out, shape_BRAM);
+deal_beats:
+    for (int beat = first_beat; beat < last_beat; beat++) {
+#pragma HLS LOOP_TRIPCOUNT max=SLOT_BEATS_MAX
+#pragma HLS PIPELINE II=1
+        deal_beat(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, beat, slots_out);
+    }
+    deal_wide(pos_x_DDR, pos_y_DDR, slow_slots_DDR, first_slow, last_slow, shape_BRAM, grid_bins, inv_bin_w, inv_bin_h,
+              slots_out);
+    deal_end(slots_out);
+}
+
+// A producer's first two phases: its bin edges per axis (bin i in bank i % 4 at address i / 4, so any 4 consecutive
+// bins are one read per bank), then its footprint table. Shared by produce and the combined kernel's density_lane. Meow.
+static void load_lane_tables(hls::stream<BinEdges>& edges_in, hls::stream<densrec::Footprint>& table_in,
+                             int num_footprints, int grid_bins, EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH],
+                             EdgePair row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH],
+                             densrec::Footprint table_BRAM[densrec::FOOTPRINT_TABLE_MAX]) {
+#pragma HLS INLINE
 load_edges:
     for (int i = 0; i < grid_bins; i++) {
 #pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX
@@ -411,59 +436,92 @@ load_edges:
         col_edges_BRAM[i % EDGE_BANKS][i / EDGE_BANKS] = EdgePair{e.x_lo, e.x_hi};
         row_edges_BRAM[i % EDGE_BANKS][i / EDGE_BANKS] = EdgePair{e.y_lo, e.y_hi};
     }
-    densrec::Footprint table_BRAM[densrec::FOOTPRINT_TABLE_MAX];
 load_table:
     for (int i = 0; i < num_footprints; i++) {
 #pragma HLS LOOP_TRIPCOUNT max=densrec::FOOTPRINT_TABLE_MAX
 #pragma HLS PIPELINE II=1
         table_BRAM[i] = table_in.read();
     }
+}
+
+// Slot k of a pair: its footprint and window, and the window's overlap lengths per column (ow) and row (oh). A
+// NO_DEPOSIT slot (nothing to deposit, or a slow slot's place in the beats) reads entry 0 so the pipeline never
+// branches; `live` false marks it. A tile's window is the footprint's, clipped to the tile's 4 x 4 bins. Meow.
+static void slot_overlaps(const SlotPair& pair, int k, const densrec::Footprint table_BRAM[densrec::FOOTPRINT_TABLE_MAX],
+                          const EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH],
+                          const EdgePair row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH], int grid_bins, float inv_bin_w,
+                          float inv_bin_h, densrec::Footprint& fp, bool& live, Window& w, float ow[WINDOW], float oh[WINDOW]) {
+#pragma HLS INLINE
+    const uint32_t idx = pair.footprint[k];
+    live = idx != densrec::NO_DEPOSIT;
+    fp = table_BRAM[live ? idx : 0];
+    w = footprint_window(pair.x[k], pair.y[k], fp, grid_bins, inv_bin_w, inv_bin_h);
+    if (pair.tile) {
+        const int clip_col = pair.clip_col, clip_row = pair.clip_row[k];
+        if (w.col_lo < clip_col)              w.col_lo = clip_col;
+        if (w.col_hi > clip_col + WINDOW - 1) w.col_hi = clip_col + WINDOW - 1;
+        if (w.row_lo < clip_row)              w.row_lo = clip_row;
+        if (w.row_hi > clip_row + WINDOW - 1) w.row_hi = clip_row + WINDOW - 1;
+    }
+    window_overlaps(w, col_edges_BRAM, row_edges_BRAM, ow, oh);
+}
+
+// The cell the units take: the weight folds into the 4 row factors once, ow * (oh * weight), 4 + 16 multiplies, not 32
+// (sw_flat for_each_overlap<WEIGHT_ON_ROWS>, Mark 2026-11-13). A cell with no column or no row left is not sent. Meow.
+static PreparedCell prepared_cell(const Window& w, const float ow[WINDOW], const float oh[WINDOW], float weight, bool live) {
+#pragma HLS INLINE
+    PreparedCell cell;
+    cell.col_lo = w.col_lo; cell.row_lo = w.row_lo; cell.col_mask = 0; cell.row_mask = 0; cell.end = false;
+    for (int j = 0; j < WINDOW; j++) {
+        cell.ow[j] = ow[j];
+        cell.ohw[j] = oh[j] * weight;
+        if (live && ow[j] > 0.0f) cell.col_mask |= 1 << j;
+        if (oh[j] > 0.0f)         cell.row_mask |= 1 << j;
+    }
+    return cell;
+}
+
+static PreparedCell cells_end() {
+#pragma HLS INLINE
+    PreparedCell done;
+    done.col_lo = 0; done.row_lo = 0; done.col_mask = 0; done.row_mask = 0; done.end = true;
+    for (int j = 0; j < WINDOW; j++) { done.ow[j] = 0.0f; done.ohw[j] = 0.0f; }
+    return done;
+}
+
+// One producer: its bin edges and footprint table, then one cell or macro tile per cycle until the reader's
+// `end`; each cell goes to its lane's chain of bank-column units as a PreparedCell. Meow.
+static void produce(hls::stream<BinEdges>& edges_in, hls::stream<densrec::Footprint>& table_in, int num_footprints,
+                    hls::stream<SlotPair>& slots_in, int grid_bins, float inv_bin_w, float inv_bin_h,
+                    hls::stream<PreparedCell>& to_units) {
+    EdgePair col_edges_BRAM[EDGE_BANKS][EDGE_DEPTH], row_edges_BRAM[EDGE_BANKS][EDGE_DEPTH];
+#pragma HLS ARRAY_PARTITION variable=col_edges_BRAM complete dim=1
+#pragma HLS ARRAY_PARTITION variable=row_edges_BRAM complete dim=1
+#pragma HLS BIND_STORAGE variable=col_edges_BRAM type=ram_1p impl=bram
+#pragma HLS BIND_STORAGE variable=row_edges_BRAM type=ram_1p impl=bram
+    densrec::Footprint table_BRAM[densrec::FOOTPRINT_TABLE_MAX];
+    load_lane_tables(edges_in, table_in, num_footprints, grid_bins, col_edges_BRAM, row_edges_BRAM, table_BRAM);
     SlotPair pair;
 produce_cells:
     for (int s = 0; ; s++) {
 #pragma HLS LOOP_TRIPCOUNT max=SLOTS_PER_DEAL*SLOT_BEATS_MAX
 #pragma HLS PIPELINE II=1
-        // (1) A new pair every other cycle; k picks this cycle's slot of it.
+        // (1) A new pair every SLOTS_PER_DEAL cycles; k picks this cycle's slot of it.
+        // (2) Footprint, window, overlap lengths; (3) the cell, if any of it is left. Meow.
         const int k = s % SLOTS_PER_DEAL;
         if (k == 0) pair = slots_in.read();
         if (pair.end) break;
-
-        // (2) Footprint and window. A NO_DEPOSIT slot (nothing to deposit, or a slow slot's place in the
-        //     beats) reads entry 0 so the pipeline never branches; live = false masks it below. A tile's
-        //     window is the footprint's, clipped to the tile's 4 x 4 bins. Meow.
-        const uint32_t idx = pair.footprint[k];
-        const bool live = idx != densrec::NO_DEPOSIT;
-        const densrec::Footprint fp = table_BRAM[live ? idx : 0];
-        Window w = footprint_window(pair.x[k], pair.y[k], fp, grid_bins, inv_bin_w, inv_bin_h);
-        if (pair.tile) {
-            const int clip_col = pair.clip_col, clip_row = pair.clip_row[k];
-            if (w.col_lo < clip_col)              w.col_lo = clip_col;
-            if (w.col_hi > clip_col + WINDOW - 1) w.col_hi = clip_col + WINDOW - 1;
-            if (w.row_lo < clip_row)              w.row_lo = clip_row;
-            if (w.row_hi > clip_row + WINDOW - 1) w.row_hi = clip_row + WINDOW - 1;
-        }
-
-        // (3) Overlap lengths per axis, and the row factors oh * weight: the units form ow * (oh * weight). Meow.
+        densrec::Footprint fp;
+        bool live;
+        Window w;
         float ow[WINDOW], oh[WINDOW];
 #pragma HLS ARRAY_PARTITION variable=ow complete
 #pragma HLS ARRAY_PARTITION variable=oh complete
-        window_overlaps(w, col_edges_BRAM, row_edges_BRAM, ow, oh);
-        //     The weight folds into the 4 row factors once: ow * (oh * weight), 4 + 16 multiplies, not 32
-        //     (sw_flat for_each_overlap<WEIGHT_ON_ROWS>, Mark 2026-11-13). Meow.
-        PreparedCell cell;
-        cell.col_lo = w.col_lo; cell.row_lo = w.row_lo; cell.col_mask = 0; cell.row_mask = 0; cell.end = false;
-        for (int j = 0; j < WINDOW; j++) {
-            cell.ow[j] = ow[j];
-            cell.ohw[j] = oh[j] * fp.weight;
-            if (live && ow[j] > 0.0f) cell.col_mask |= 1 << j;
-            if (oh[j] > 0.0f)         cell.row_mask |= 1 << j;
-        }
+        slot_overlaps(pair, k, table_BRAM, col_edges_BRAM, row_edges_BRAM, grid_bins, inv_bin_w, inv_bin_h, fp, live, w, ow, oh);
+        const PreparedCell cell = prepared_cell(w, ow, oh, fp.weight, live);
         if (cell.col_mask != 0 && cell.row_mask != 0) to_units.write(cell);
     }
-    PreparedCell done;
-    done.col_lo = 0; done.row_lo = 0; done.col_mask = 0; done.row_mask = 0; done.end = true;
-    for (int j = 0; j < WINDOW; j++) { done.ow[j] = 0.0f; done.ohw[j] = 0.0f; }
-    to_units.write(done);
+    to_units.write(cells_end());
 }
 
 // Bank-column unit UNIT of one lane: banks 8 * UNIT .. 8 * UNIT + 7, every bin whose col % 8 is UNIT. A 4-wide
@@ -528,8 +586,10 @@ unit_cells:
 // placer_pl link, 2026-11-28): a single pipeline's enable and exit reached every bank column, five clock regions
 // apart, and density's corner did not route. Each column now has its own pipeline, counts and exit, beside its banks;
 // the region still ends only when all 8 have seen every lane's `last`. From banked_top.cpp (#48). Meow.
+// The body, inline, so the combined kernel's bank_column can run it before its gather pass. Meow.
 template <int COL>
-static void drain_bank_column(hls::stream<BankUpdate> from[PRODUCERS][BANK_SIDE], rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
+static void drain_column_updates(hls::stream<BankUpdate> from[PRODUCERS][BANK_SIDE], rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
+#pragma HLS INLINE
     uint8_t  finished[BANK_SIDE];
     uint16_t fwd_addr[BANK_SIDE][FORWARD_DEPTH + 1];   // +1: FORWARD_DEPTH = 0 must still compile
     rho_word fwd_value[BANK_SIDE][FORWARD_DEPTH + 1];
@@ -591,6 +651,10 @@ drain:
             fwd_addr[r][0] = u.addr; fwd_value[r][0] = updated; fwd_valid[r][0] = add;
         }
     }
+}
+template <int COL>
+static void drain_bank_column(hls::stream<BankUpdate> from[PRODUCERS][BANK_SIDE], rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
+    drain_column_updates<COL>(from, rho_URAM);
 }
 
 // The deposit of beats [first_beat, last_beat) and of the wide footprints [first_slow, last_slow) as macro
@@ -679,6 +743,60 @@ reduce:
     return excess_sum;
 }
 
+// rho_URAM <- fixed_base_DDR, one beat per cycle. Shared by bin_density and the combined kernel's density_CU. Meow.
+static void load_base_map(const densrec::FixedBeat* fixed_base_DDR, int grid_bins, rho_word rho_URAM[NUM_BANKS][BANK_WORDS]) {
+#pragma HLS INLINE
+    const int grid_beats = grid_bins * grid_bins / pinrec::LANES;
+    const int beats_per_col = grid_bins / pinrec::LANES;
+load_base:
+    for (int beat = 0, col = 0, k = 0; beat < grid_beats; beat++) {
+#pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX*densrec::GRID_MAX/16
+#pragma HLS PIPELINE II=1
+        // (1) Beat `beat` is rows 16k..16k+15 of column col. (2) Its lanes 0..7 go to address 2k and
+        //     lanes 8..15 to 2k+1 of the 8 banks of bank column col % 8. Constant bank indices, each
+        //     write enabled only in the selected bank column, so every bank has exactly two ports' worth. Meow.
+        const densrec::FixedBeat in = fixed_base_DDR[beat];
+        const int addr = (col / BANK_SIDE) * BANK_PITCH + 2 * k;
+        for (int bank_col = 0; bank_col < BANK_SIDE; bank_col++)
+            for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++)
+                if (bank_col == col % BANK_SIDE) {
+                    rho_URAM[BANK_SIDE * bank_col + bank_row][addr]     = in.q[bank_row];
+                    rho_URAM[BANK_SIDE * bank_col + bank_row][addr + 1] = in.q[BANK_SIDE + bank_row];
+                }
+        if (++k == beats_per_col) { k = 0; col++; }
+    }
+}
+
+// rho_DDR <- (float)rho_URAM * rho_unit, one beat per cycle. Shared as load_base_map. Meow.
+static void drain_map(int grid_bins, float rho_unit, const rho_word rho_URAM[NUM_BANKS][BANK_WORDS], pinrec::SlotBeat* rho_DDR) {
+#pragma HLS INLINE
+    const int grid_beats = grid_bins * grid_bins / pinrec::LANES;
+    const int beats_per_col = grid_bins / pinrec::LANES;
+drain:
+    for (int beat = 0, col = 0, k = 0; beat < grid_beats; beat++) {
+#pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX*densrec::GRID_MAX/16
+#pragma HLS PIPELINE II=1
+        // The load_base walk in reverse: read address 2k and 2k+1 in all 64 banks (constant indices, two
+        // reads per bank), keep the bank column col % 8, convert each to float bin areas (count x 2^-F). Meow.
+        const int addr = (col / BANK_SIDE) * BANK_PITCH + 2 * k;
+        rho_word low[BANK_SIDE][BANK_SIDE], high[BANK_SIDE][BANK_SIDE];
+#pragma HLS ARRAY_PARTITION variable=low complete dim=0
+#pragma HLS ARRAY_PARTITION variable=high complete dim=0
+        for (int bank_col = 0; bank_col < BANK_SIDE; bank_col++)
+            for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
+                low[bank_col][bank_row]  = rho_URAM[BANK_SIDE * bank_col + bank_row][addr];
+                high[bank_col][bank_row] = rho_URAM[BANK_SIDE * bank_col + bank_row][addr + 1];
+            }
+        pinrec::SlotBeat out;
+        for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
+            out.v[bank_row]             = (float)(uint64_t)low[col % BANK_SIDE][bank_row] * rho_unit;
+            out.v[BANK_SIDE + bank_row] = (float)(uint64_t)high[col % BANK_SIDE][bank_row] * rho_unit;
+        }
+        rho_DDR[beat] = out;
+        if (++k == beats_per_col) { k = 0; col++; }
+    }
+}
+
 // The deposit on the caller's banks, so the combined kernel can share them with the force gather. Meow.
 static void bin_density(
         const pinrec::SlotBeat*        pos_x_DDR,        // [num_slot_beats] slot-major, lower-left x, die frame
@@ -704,28 +822,7 @@ static void bin_density(
         pinrec::SlotBeat*              rho_DDR,          // [bins*bins/16] out: bin density, in bin areas
         uint64_t&                      overflow_excess,  // out: fixed base + cells excess, before the fillers
         rho_word                       rho_URAM[NUM_BANKS][BANK_WORDS]) {
-
-    const int grid_beats = grid_bins * grid_bins / pinrec::LANES;
-    const int beats_per_col = grid_bins / pinrec::LANES;
-
-load_base:
-    for (int beat = 0, col = 0, k = 0; beat < grid_beats; beat++) {
-#pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX*densrec::GRID_MAX/16
-#pragma HLS PIPELINE II=1
-        // (1) Beat `beat` is rows 16k..16k+15 of column col. (2) Its lanes 0..7 go to address 2k and
-        //     lanes 8..15 to 2k+1 of the 8 banks of bank column col % 8. Constant bank indices, each
-        //     write enabled only in the selected bank column, so every bank has exactly two ports' worth. Meow.
-        const densrec::FixedBeat in = fixed_base_DDR[beat];
-        const int addr = (col / BANK_SIDE) * BANK_PITCH + 2 * k;
-        for (int bank_col = 0; bank_col < BANK_SIDE; bank_col++)
-            for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++)
-                if (bank_col == col % BANK_SIDE) {
-                    rho_URAM[BANK_SIDE * bank_col + bank_row][addr]     = in.q[bank_row];
-                    rho_URAM[BANK_SIDE * bank_col + bank_row][addr + 1] = in.q[BANK_SIDE + bank_row];
-                }
-        if (++k == beats_per_col) { k = 0; col++; }
-    }
-
+    load_base_map(fixed_base_DDR, grid_bins, rho_URAM);
     // Cells first (fast region, then slow list), then the overflow excess, then the fillers: XPlace's
     // overflow counts cells and fixed nodes but not fillers, so it must be summed between the two. The
     // region's return is the barrier: every bank has taken every producer's `last`. Meow.
@@ -734,30 +831,7 @@ load_base:
     overflow_excess = overflow_excess_sum(rho_URAM, grid_bins, overflow_cap);
     deposit_region(pos_x_DDR, pos_y_DDR, footprint_idx_DDR, num_cell_beats, num_slot_beats, slow_slots_DDR, num_slow_cells,
                    num_slow, footprints_DDR, num_footprints, fixed_scale, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, rho_URAM);
-
-drain:
-    for (int beat = 0, col = 0, k = 0; beat < grid_beats; beat++) {
-#pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX*densrec::GRID_MAX/16
-#pragma HLS PIPELINE II=1
-        // The load_base walk in reverse: read address 2k and 2k+1 in all 64 banks (constant indices, two
-        // reads per bank), keep the bank column col % 8, convert each to float bin areas (count x 2^-F). Meow.
-        const int addr = (col / BANK_SIDE) * BANK_PITCH + 2 * k;
-        rho_word low[BANK_SIDE][BANK_SIDE], high[BANK_SIDE][BANK_SIDE];
-#pragma HLS ARRAY_PARTITION variable=low complete dim=0
-#pragma HLS ARRAY_PARTITION variable=high complete dim=0
-        for (int bank_col = 0; bank_col < BANK_SIDE; bank_col++)
-            for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
-                low[bank_col][bank_row]  = rho_URAM[BANK_SIDE * bank_col + bank_row][addr];
-                high[bank_col][bank_row] = rho_URAM[BANK_SIDE * bank_col + bank_row][addr + 1];
-            }
-        pinrec::SlotBeat out;
-        for (int bank_row = 0; bank_row < BANK_SIDE; bank_row++) {
-            out.v[bank_row]             = (float)(uint64_t)low[col % BANK_SIDE][bank_row] * rho_unit;
-            out.v[BANK_SIDE + bank_row] = (float)(uint64_t)high[col % BANK_SIDE][bank_row] * rho_unit;
-        }
-        rho_DDR[beat] = out;
-        if (++k == beats_per_col) { k = 0; col++; }
-    }
+    drain_map(grid_bins, rho_unit, rho_URAM, rho_DDR);
 }
 
 static void bin_density_CU(

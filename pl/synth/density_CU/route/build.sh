@@ -23,6 +23,9 @@ link_opts="--vivado.prop run.impl_1.STEPS.OPT_DESIGN.TCL.PRE=$syn/no_bufg.tcl"
 link_opts="$link_opts --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1"
 # PBLOCKS=1: bank columns held to clock regions before placement (pblocks.tcl). Meow.
 [ "${PBLOCKS:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$syn/pblocks.tcl"
+# PLACE_PRE=<path under pl/synth/density_CU>: another pre-place hook instead, e.g. squeeze/pblocks_squeeze.tcl (its
+# SQUEEZE_BOX / SQUEEZE_BANKS come through the environment). Meow.
+[ -n "${PLACE_PRE:-}" ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$syn/$PLACE_PRE"
 # POST_PHYS_OPT=1: phys_opt_design after route_design too (the flow runs it only before). bd_gather_pb3's last 71
 # failing endpoints (-0.011 ns) all fan out from one SRL-delayed register, 86 % route delay: its kind of path. Meow.
 [ "${POST_PHYS_OPT:-0}" = 1 ] && link_opts="$link_opts --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore"
