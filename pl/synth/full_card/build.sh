@@ -47,8 +47,11 @@ if step xo_density; then
         "$REPO/pl/synth/density_CU/density_CU_top.cpp" -o "$OUT/density_CU_top.xo"
     finish xo_density
 fi
+PLACE_ONLY_PROP=()
+# PLACE_ONLY=1 stops after place_design with a checkpoint and congestion reports in impl_1 (place_only.tcl). Meow.
+[[ -n ${PLACE_ONLY:-} ]] && PLACE_ONLY_PROP=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.POST=$HERE/place_only.tcl")
 if step xsa; then
-    "${VPP[@]}" -l --save-temps --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --config "$HERE/link.ini" \
+    "${VPP[@]}" -l "${PLACE_ONLY_PROP[@]}" --save-temps --vivado.impl.jobs "$JOBS" --vivado.synth.jobs "$JOBS" --config "$HERE/link.ini" \
         --clock.freqHz "$UPDATE_FREQ_HZ:update_CU_1" --clock.freqHz "$KERNEL_FREQ_HZ:density_CU_top_1" \
         --clock.freqHz "$KERNEL_FREQ_HZ:efield_aie_CU_top_1" --clock.freqHz "$KERNEL_FREQ_HZ:hpwl_gradient_aie_CU_top_1" \
         --advanced.param compiler.skipTimingCheckAndFrequencyScaling=1 \
