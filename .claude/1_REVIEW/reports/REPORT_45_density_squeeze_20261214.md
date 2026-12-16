@@ -98,3 +98,24 @@ UTLZ violations). Column *order* does not matter with option 1: no wire runs col
 - Not run on a card. Next: a combined link with the AIE card kit (`pl/synth/combined_card/`, field + WA met at
   250 MHz, run 7), density added with `try_whole_cols.tcl`.
 - `pl/src/top.cpp` still calls the old density path, not `density_CU`.
+
+## 8. The full design in one link (2026-12-15 .. 12-16)
+`pl/synth/full_card/` links update_CU, density_CU_top (S6 box), the field mover and the WA mover with the combined AIE
+graph. Every Pblock holds its kernel's URAM, DSP and block RAM. `PLACE_ONLY=1` stops after placement with a checkpoint and
+`congestion_placed.rpt` (runs in `/pub/scratch/msears/full_card_<n>/` on build02).
+
+| run | change | post-place WNS | worst placer level | level-6 windows |
+|---|---|---|---|---|
+| 1 | full route, default placer | −0.503 | — | router gave up: global congestion 6 after 4 h 20 m |
+| 2 | place only, default placer | −0.648 | 6 | density gather X0..X2 Y1..Y2; field mover send_bands X1..X4 Y3..Y4; blp + bank_column_2 X0..X2 Y3 |
+| 3 | AltSpreadLogic_high | −0.848 | 6 | same three windows, same cells |
+| 4 | density also gets X0Y3's slices (default placer; field mover keeps its RAMB/URAM) | −1.089 | 6 | density window grows into X0Y3 (to Y199); field mover window unchanged |
+
+- The cells in the level-6 windows are always `density_region` itself, the `bank_column_*` gather passes and
+  `gather_finish`, and on the field side `send_pass/dataflow_in_loop_send_bands` with NoC ports S05..S07. Not WA's URAM
+  crossing update_CU, which was the first guess from run 1's router hotspots.
+- X0Y3 adds only 1,168 slices (+2.9 %) and no DSP to density; X0Y1 has no slices and X0Y2 sits around the hard IP. No
+  spare area is left next to density, and neither spreading nor the extra region lowered the level.
+- So the demand is wiring inside the gather (`gather_join`'s 706-bit copy to each bank column, the columns' sums back to
+  `gather_finish`) and inside send_bands, not cell density. The remaining levers are design changes: narrow the gather
+  (2 lanes needs Mark), or rework send_bands. Meow.
