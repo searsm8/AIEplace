@@ -1,12 +1,19 @@
 # pblocks.tcl -- pre-place_design hook for the full link: every kernel in the footprint each routed alone in.
-#   density_CU_top   density_CU/squeeze/try_whole_cols.tcl (S6: met 250 MHz alone in this box, whole bank columns)
-#   efield_aie       X0..X3 Y4 + X0Y3 + X2Y3's block RAM, next to its shim columns (combined_card took X0Y3:X3Y4,
+#   density_CU_top   density_CU/squeeze/try_whole_cols.tcl (S6: met 250 MHz alone in this box, whole bank columns),
+#                    plus X0Y3's slices and DSPs
+#   efield_aie       X0..X3 Y4 + X0Y3's block RAM and URAM + X2Y3's block RAM, next to its shim columns (combined_card took X0Y3:X3Y4,
 #                    which overlaps density's X1..X3 Y3)
 #   update_CU        placer_pl/pblocks.tcl's: X5..X6 without their URAM, and X4Y3..Y4's slices
 #   hpwl_gradient_aie X7..X9, plus X5's and X3Y3's URAM
 # A Pblock does not keep other cells out; each kernel instance goes in whole, its m_axi adapters included. Before
 # placement every Pblock is checked to hold its kernel's URAM, DSP and block RAM, so a misfit stops the build here
-# rather than hours later. Meow.
+# rather than hours later.
+# X0Y3 is split by site type (Mark, 2026-12-16): density takes its slices and DSPs, the field mover keeps its block RAM and
+# URAM. full_card_2 and _3 placed density's gather at level 6 in X0..X2 Y1..Y2 with either placer directive, and the
+# field mover filled 3 % of X0Y3's slices. Meow.
+set NOMEM {^(SLICE|DSP)}
+set MEM   {^(RAMB|URAM)}
+set box {X0Y1:X3Y2 ALL X1Y3:X1Y3 ALL X2Y3:X2Y3 NORAMB X3Y3:X3Y3 NOURAM X4Y1:X4Y2 ALL X0Y3:X0Y3 NOMEM}
 source [file join [file dirname [file dirname [info script]]] density_CU squeeze try_whole_cols.tcl]
 
 set LOGIC {^(SLICE|DSP|RAMB)}
@@ -14,7 +21,7 @@ set SLICE {^SLICE}
 set URAM  {^URAM}
 set RAMB  {^RAMB}
 set kernel_pieces {
-    efield_aie_CU_top_1        {X0Y4:X3Y4 ALL X0Y3:X0Y3 ALL X2Y3:X2Y3 RAMB}
+    efield_aie_CU_top_1        {X0Y4:X3Y4 ALL X0Y3:X0Y3 MEM X2Y3:X2Y3 RAMB}
     update_CU_1                {X5Y1:X6Y4 LOGIC X4Y3:X4Y4 SLICE}
     hpwl_gradient_aie_CU_top_1 {X7Y1:X9Y4 ALL X5Y1:X5Y4 URAM X3Y3:X3Y3 URAM}
 }
