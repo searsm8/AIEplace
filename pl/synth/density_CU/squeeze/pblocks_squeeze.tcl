@@ -100,15 +100,18 @@ foreach {region bank_cols} $bank_groups {
     if {$urams != $want} { error "pblocks_squeeze.tcl: $pb found $urams banks, want $want: the HLS names moved" }
 }
 
-# `relays` {region outs ...}: the gather's quad_relay<outs> (density_force_CU.hpp) joins the Pblock of the region whose
-# columns it feeds, so the one long copy ends there and the short ones stay local. Meow.
+# `relays` {region {fifo ...} ...}: the gather's quad_relay FIFOs (density_force_CU.hpp: the route into a relay and its
+# copies out) join the Pblock of the region whose columns they feed, so the one long copy ends there and the short ones
+# stay local. The relay itself is only wires after synthesis; the FIFOs hold the 706-bit quads. Meow.
 if {[info exists relays]} {
-    set relay_cells [get_cells -quiet -hierarchical -filter "NAME =~ $kernel/inst/* && NAME =~ *quad_relay*_U0"]
-    foreach {region outs} $relays {
-        set cell [filter -quiet $relay_cells "NAME =~ *quad_relay*${outs}*_U0"]
-        if {[llength $cell] != 1} { error "pblocks_squeeze.tcl: [llength $cell] quad_relay<$outs> instances in {$relay_cells}" }
-        add_cells_to_pblock [get_pblocks pblock_bank_cols_$region] $cell
-        puts "pblocks_squeeze.tcl: $cell -> pblock_bank_cols_$region"
+    foreach {region fifos} $relays {
+        set cells {}
+        foreach fifo $fifos {
+            set cells [concat $cells [get_cells -quiet -hierarchical -filter "NAME =~ $kernel/inst/*/${fifo}_U && !IS_PRIMITIVE"]]
+        }
+        if {[llength $cells] != [llength $fifos]} { error "pblocks_squeeze.tcl: found {$cells} for FIFOs {$fifos}" }
+        add_cells_to_pblock [get_pblocks pblock_bank_cols_$region] $cells
+        puts "pblocks_squeeze.tcl: $fifos -> pblock_bank_cols_$region"
     }
 }
 
