@@ -119,3 +119,20 @@ graph. Every Pblock holds its kernel's URAM, DSP and block RAM. `PLACE_ONLY=1` s
 - So the demand is wiring inside the gather (`gather_join`'s 706-bit copy to each bank column, the columns' sums back to
   `gather_finish`) and inside send_bands, not cell density. The remaining levers are design changes: narrow the gather
   (2 lanes needs Mark), or rework send_bands. Meow.
+
+### 8a. Quad relays per region (2026-12-17, ec00dc9)
+`gather_join` now sends its 706-bit quad on 5 routes instead of 8: one to a `quad_relay<3>` that copies to columns 0..2,
+one to a `quad_relay<2>` for columns 3..4, and columns 5..7 directly. The relay synthesizes to wires; the Pblock hook
+(`squeeze/try_relays.tcl`) holds the FIFOs around each relay (`route_FIFO_0`, `x1y3_FIFO_0..2` in X1Y3; `route_FIFO_1`,
+`x1y2_FIFO_0..1` in X1Y2). Bit-exact: C gates 44/44 (force, bin density) and 3/3 (chain); RTL co-sim gather 0 of 512
+forces differ, deposit PASS, no stall.
+
+| run | WNS | congestion | level-6 windows (density / field mover) |
+|---|---|---|---|
+| S7 density alone, routed (`squeeze_s7_relays2`) | 0.000, 0 failing, 3,643 under 0.1 ns | router level 5 | as S6 |
+| full_card_6, place only | −1.088 (run 4: −1.089) | placer level 6 | 3 / 4 (run 4: 4 / 4) |
+
+- The relays narrow density's hotspot (its north window no longer reaches X0Y3; global North drops to level 5) but add a
+  level-6 short window at the bottom around bank column 7 and `gather_finish`.
+- The field mover's send_bands now holds half of the level-6 windows by itself, so density alone cannot bring the full
+  design to level 5. Meow.
