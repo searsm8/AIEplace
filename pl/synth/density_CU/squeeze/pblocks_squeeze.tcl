@@ -100,6 +100,18 @@ foreach {region bank_cols} $bank_groups {
     if {$urams != $want} { error "pblocks_squeeze.tcl: $pb found $urams banks, want $want: the HLS names moved" }
 }
 
+# `relays` {region outs ...}: the gather's quad_relay<outs> (density_force_CU.hpp) joins the Pblock of the region whose
+# columns it feeds, so the one long copy ends there and the short ones stay local. Meow.
+if {[info exists relays]} {
+    set relay_cells [get_cells -quiet -hierarchical -filter "NAME =~ $kernel/inst/* && NAME =~ *quad_relay*_U0"]
+    foreach {region outs} $relays {
+        set cell [filter -quiet $relay_cells "NAME =~ *quad_relay*${outs}*_U0"]
+        if {[llength $cell] != 1} { error "pblocks_squeeze.tcl: [llength $cell] quad_relay<$outs> instances in {$relay_cells}" }
+        add_cells_to_pblock [get_pblocks pblock_bank_cols_$region] $cell
+        puts "pblocks_squeeze.tcl: $cell -> pblock_bank_cols_$region"
+    }
+}
+
 # Sites the box offers per type, against the kernel's need: printed for the report, and an error if a type is short. Meow.
 array set have {SLICE 0 DSP 0 RAMB36 0 URAM 0}
 foreach site [get_sites -quiet -of_objects $squeeze] {

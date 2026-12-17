@@ -359,12 +359,34 @@ lane_slots:
     // Every slow slot was walked, so in a gather each lane's next candidate is its sentinel, already read. Meow.
 }
 
+// The joiner's quad routes follow the S6 floorplan (density_CU/squeeze/try_whole_cols.tcl): bank columns 0-2 share
+// X1Y3 and 3-4 share X1Y2, so each of those regions gets one 706-bit copy and a quad_relay there copies it to its
+// columns; columns 5, 6, 7 are each alone in a region and read their route directly. 5 long copies instead of 8 (the
+// full design's placer put density's gather at congestion level 6, REPORT_45_density_squeeze §8). Meow.
+constexpr int RELAY_X1Y3_COLS = 3;                             // bank columns 0, 1, 2
+constexpr int RELAY_X1Y2_COLS = 2;                             // bank columns 3, 4
+constexpr int QUAD_ROUTES = 2 + BANK_SIDE - RELAY_X1Y3_COLS - RELAY_X1Y2_COLS;   // the two relays, then columns 5, 6, 7
+
+// One region's relay: every quad (and the `end`) to each of its OUTS columns. Pure copies, so the bits are unchanged,
+// and it blocks only when one of its columns' FIFOs is full, as the joiner itself does. Meow.
+template <int OUTS>
+static void quad_relay(hls::stream<GatherQuad>& quads_in, hls::stream<GatherQuad> quads_out[OUTS]) {
+relay_quads:
+    for (;;) {
+#pragma HLS LOOP_TRIPCOUNT max=GATHER_STEPS*SLOT_BEATS_MAX
+#pragma HLS PIPELINE II=1
+        const GatherQuad quad = quads_in.read();
+        for (int o = 0; o < OUTS; o++) quads_out[o].write(quad);
+        if (quad.end) break;
+    }
+}
+
 // The gather walk's lanes, one slot each per cycle, as one quad: the columns' windows, and the quad's conflict (some
 // bank read by more lanes than it has ports); the lanes' finish halves to gather_finish. A deposit walk sends only
-// the columns' `end`. A copy per column, not a column-to-column chain: a column hands its quad on early in its
+// the columns' `end`. A copy per route (above), not a column-to-column chain: a column hands its quad on early in its
 // pipeline but writes its sum late, so a later column runs ahead, and with gather_finish reading sums in column order
 // the chain deadlocked in RTL co-sim (2026-12-09; C simulation passes). Meow.
-static void gather_join(int walk, hls::stream<LaneGather> lanes_in[GATHER_LANES], hls::stream<GatherQuad> quads_out[BANK_SIDE],
+static void gather_join(int walk, hls::stream<LaneGather> lanes_in[GATHER_LANES], hls::stream<GatherQuad> quads_out[QUAD_ROUTES],
                         hls::stream<GatherFinishQuad>& finish_out) {
     if (walk == WALK_GATHER) {
     join_quads:
@@ -387,7 +409,7 @@ static void gather_join(int walk, hls::stream<LaneGather> lanes_in[GATHER_LANES]
                     conflict |= readers > FIELD_PORTS;
                 }
             quad.conflict = conflict;
-            for (int u = 0; u < BANK_SIDE; u++) quads_out[u].write(quad);
+            for (int u = 0; u < QUAD_ROUTES; u++) quads_out[u].write(quad);
             finish_out.write(finish);
         }
     }
@@ -397,7 +419,7 @@ static void gather_join(int walk, hls::stream<LaneGather> lanes_in[GATHER_LANES]
         done.lane[l].col_lo = 0; done.lane[l].row_lo = 0; done.lane[l].col_mask = 0; done.lane[l].row_mask = 0;
         for (int j = 0; j < WINDOW; j++) done.lane[l].oh[j] = 0.0f;
     }
-    for (int u = 0; u < BANK_SIDE; u++) quads_out[u].write(done);
+    for (int u = 0; u < QUAD_ROUTES; u++) quads_out[u].write(done);
 }
 
 // The cells of a gather walk's lanes: only each lane's `end`. Meow.
@@ -541,7 +563,9 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
     hls::stream<SlotPair> slot_FIFO[PRODUCERS];
     hls::stream<PreparedCell> cell_FIFO[PRODUCERS];
     hls::stream<LaneGather> lane_FIFO[GATHER_LANES];
-    hls::stream<GatherQuad> quad_FIFO[BANK_SIDE];
+    hls::stream<GatherQuad> route_FIFO[QUAD_ROUTES];
+    hls::stream<GatherQuad> x1y3_FIFO[RELAY_X1Y3_COLS];
+    hls::stream<GatherQuad> x1y2_FIFO[RELAY_X1Y2_COLS];
     hls::stream<GatherFinishQuad> finish_FIFO;
     hls::stream<ColumnSum> sum_FIFO[BANK_SIDE];
 #pragma HLS STREAM variable=slow_lane_FIFO depth=4
@@ -550,7 +574,9 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
 #pragma HLS STREAM variable=slot_FIFO depth=4
 #pragma HLS STREAM variable=cell_FIFO depth=2
 #pragma HLS STREAM variable=lane_FIFO depth=2
-#pragma HLS STREAM variable=quad_FIFO depth=2
+#pragma HLS STREAM variable=route_FIFO depth=2
+#pragma HLS STREAM variable=x1y3_FIFO depth=2
+#pragma HLS STREAM variable=x1y2_FIFO depth=2
 #pragma HLS STREAM variable=finish_FIFO depth=GATHER_FINISH_DEPTH
 #pragma HLS STREAM variable=sum_FIFO depth=2
     slow_feeder(slow0_URAM, num_slow0, slow_lane_FIFO[0]);
@@ -564,15 +590,17 @@ static void gather_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::SlotB
     GATHER_LANE(1)
     GATHER_LANE(2)
     GATHER_LANE(3)
-    gather_join(WALK_GATHER, lane_FIFO, quad_FIFO, finish_FIFO);
-    gather_column<0>(quad_FIFO[0], field_URAM, sum_FIFO[0]);
-    gather_column<1>(quad_FIFO[1], field_URAM, sum_FIFO[1]);
-    gather_column<2>(quad_FIFO[2], field_URAM, sum_FIFO[2]);
-    gather_column<3>(quad_FIFO[3], field_URAM, sum_FIFO[3]);
-    gather_column<4>(quad_FIFO[4], field_URAM, sum_FIFO[4]);
-    gather_column<5>(quad_FIFO[5], field_URAM, sum_FIFO[5]);
-    gather_column<6>(quad_FIFO[6], field_URAM, sum_FIFO[6]);
-    gather_column<7>(quad_FIFO[7], field_URAM, sum_FIFO[7]);
+    gather_join(WALK_GATHER, lane_FIFO, route_FIFO, finish_FIFO);
+    quad_relay<RELAY_X1Y3_COLS>(route_FIFO[0], x1y3_FIFO);
+    quad_relay<RELAY_X1Y2_COLS>(route_FIFO[1], x1y2_FIFO);
+    gather_column<0>(x1y3_FIFO[0], field_URAM, sum_FIFO[0]);
+    gather_column<1>(x1y3_FIFO[1], field_URAM, sum_FIFO[1]);
+    gather_column<2>(x1y3_FIFO[2], field_URAM, sum_FIFO[2]);
+    gather_column<3>(x1y2_FIFO[0], field_URAM, sum_FIFO[3]);
+    gather_column<4>(x1y2_FIFO[1], field_URAM, sum_FIFO[4]);
+    gather_column<5>(route_FIFO[2], field_URAM, sum_FIFO[5]);
+    gather_column<6>(route_FIFO[3], field_URAM, sum_FIFO[6]);
+    gather_column<7>(route_FIFO[4], field_URAM, sum_FIFO[7]);
     gather_finish(sum_FIFO, finish_FIFO, force_out);
 }
 #undef GATHER_LANE
@@ -764,7 +792,9 @@ static void density_region(int walk, const pinrec::SlotBeat* pos_x_DDR, const pi
     hls::stream<PreparedCell> cell_FIFO[PRODUCERS][BANK_SIDE];
     hls::stream<BankUpdate> bank_FIFO[BANK_SIDE][PRODUCERS][BANK_SIDE];
     hls::stream<LaneGather> lane_FIFO[GATHER_LANES];
-    hls::stream<GatherQuad> quad_FIFO[BANK_SIDE];
+    hls::stream<GatherQuad> route_FIFO[QUAD_ROUTES];
+    hls::stream<GatherQuad> x1y3_FIFO[RELAY_X1Y3_COLS];
+    hls::stream<GatherQuad> x1y2_FIFO[RELAY_X1Y2_COLS];
     hls::stream<GatherFinishQuad> finish_FIFO;
     hls::stream<ColumnSum> sum_FIFO[BANK_SIDE];
     hls::stream<pinrec::SlotBeat> force_FIFO;
@@ -775,7 +805,9 @@ static void density_region(int walk, const pinrec::SlotBeat* pos_x_DDR, const pi
 #pragma HLS STREAM variable=cell_FIFO depth=2
 #pragma HLS STREAM variable=bank_FIFO depth=BANK_FIFO_DEPTH
 #pragma HLS STREAM variable=lane_FIFO depth=2
-#pragma HLS STREAM variable=quad_FIFO depth=2
+#pragma HLS STREAM variable=route_FIFO depth=2
+#pragma HLS STREAM variable=x1y3_FIFO depth=2
+#pragma HLS STREAM variable=x1y2_FIFO depth=2
 #pragma HLS STREAM variable=finish_FIFO depth=GATHER_FINISH_DEPTH
 #pragma HLS STREAM variable=sum_FIFO depth=2
 #pragma HLS STREAM variable=force_FIFO depth=2
@@ -790,15 +822,17 @@ static void density_region(int walk, const pinrec::SlotBeat* pos_x_DDR, const pi
     DENSITY_LANE(1)
     DENSITY_LANE(2)
     DENSITY_LANE(3)
-    gather_join(walk, lane_FIFO, quad_FIFO, finish_FIFO);
-    bank_column<0>(bank_FIFO[0], quad_FIFO[0], rho_URAM, sum_FIFO[0]);
-    bank_column<1>(bank_FIFO[1], quad_FIFO[1], rho_URAM, sum_FIFO[1]);
-    bank_column<2>(bank_FIFO[2], quad_FIFO[2], rho_URAM, sum_FIFO[2]);
-    bank_column<3>(bank_FIFO[3], quad_FIFO[3], rho_URAM, sum_FIFO[3]);
-    bank_column<4>(bank_FIFO[4], quad_FIFO[4], rho_URAM, sum_FIFO[4]);
-    bank_column<5>(bank_FIFO[5], quad_FIFO[5], rho_URAM, sum_FIFO[5]);
-    bank_column<6>(bank_FIFO[6], quad_FIFO[6], rho_URAM, sum_FIFO[6]);
-    bank_column<7>(bank_FIFO[7], quad_FIFO[7], rho_URAM, sum_FIFO[7]);
+    gather_join(walk, lane_FIFO, route_FIFO, finish_FIFO);
+    quad_relay<RELAY_X1Y3_COLS>(route_FIFO[0], x1y3_FIFO);
+    quad_relay<RELAY_X1Y2_COLS>(route_FIFO[1], x1y2_FIFO);
+    bank_column<0>(bank_FIFO[0], x1y3_FIFO[0], rho_URAM, sum_FIFO[0]);
+    bank_column<1>(bank_FIFO[1], x1y3_FIFO[1], rho_URAM, sum_FIFO[1]);
+    bank_column<2>(bank_FIFO[2], x1y3_FIFO[2], rho_URAM, sum_FIFO[2]);
+    bank_column<3>(bank_FIFO[3], x1y2_FIFO[0], rho_URAM, sum_FIFO[3]);
+    bank_column<4>(bank_FIFO[4], x1y2_FIFO[1], rho_URAM, sum_FIFO[4]);
+    bank_column<5>(bank_FIFO[5], route_FIFO[2], rho_URAM, sum_FIFO[5]);
+    bank_column<6>(bank_FIFO[6], route_FIFO[3], rho_URAM, sum_FIFO[6]);
+    bank_column<7>(bank_FIFO[7], route_FIFO[4], rho_URAM, sum_FIFO[7]);
     gather_finish(sum_FIFO, finish_FIFO, force_FIFO);
     write_forces_at_slots(force_FIFO, force_DDR, num_force_segments, seg_base, seg_beats);
 }

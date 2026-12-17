@@ -1,5 +1,5 @@
 # pblocks.tcl -- pre-place_design hook for the full link: every kernel in the footprint each routed alone in.
-#   density_CU_top   density_CU/squeeze/try_whole_cols.tcl (S6: met 250 MHz alone in this box, whole bank columns),
+#   density_CU_top   density_CU/squeeze/try_relays.tcl (S6 whole bank columns, met 250 MHz alone, + gather relays),
 #                    plus X0Y3's slices and DSPs
 #   efield_aie       X0..X3 Y4 + X0Y3's block RAM and URAM + X2Y3's block RAM, next to its shim columns (combined_card took X0Y3:X3Y4,
 #                    which overlaps density's X1..X3 Y3)
@@ -14,7 +14,7 @@
 set NOMEM {^(SLICE|DSP)}
 set MEM   {^(RAMB|URAM)}
 set box {X0Y1:X3Y2 ALL X1Y3:X1Y3 ALL X2Y3:X2Y3 NORAMB X3Y3:X3Y3 NOURAM X4Y1:X4Y2 ALL X0Y3:X0Y3 NOMEM}
-source [file join [file dirname [file dirname [info script]]] density_CU squeeze try_whole_cols.tcl]
+source [file join [file dirname [file dirname [info script]]] density_CU squeeze try_relays.tcl]
 
 set LOGIC {^(SLICE|DSP|RAMB)}
 set SLICE {^SLICE}
