@@ -1,5 +1,8 @@
-# RTL co-simulation of efield_aie_CU with an in-kernel loopback (loop_top.cpp), deadlock detection on, checked word for
-# word against the same code in C (loop_tb.cpp). Run from pl/synth/efield_aie_CU/:
+# RTL co-simulation of efield_aie_CU with an in-kernel loopback (loop_top.cpp), checked word for word against the same
+# code in C (loop_tb.cpp). Deadlock detection is OFF: it sees only the two top processes, and during the first band step
+# (load only, nothing sent) the loopback waits on to_* while the mover's recv waits on from_*, so it stops both the
+# lane-link mover and the one that passed on the card (ce250cd) at 4,404 ns. A real hang shows as a run that never
+# ends: run it under a time limit. Run from pl/synth/efield_aie_CU/:
 #   vitis_hls -f cosim_loop.tcl   (Vitis settings64.sh first)
 # Meow.
 open_project -reset cosim_loop_prj
@@ -12,5 +15,5 @@ create_clock -period 4.0 -name default
 csim_design
 if {[info exists ::env(COSIM_ONLY_CSIM)]} { exit }
 csynth_design
-cosim_design -rtl verilog -trace_level none
+cosim_design -rtl verilog -trace_level none -disable_deadlock_detection
 exit
