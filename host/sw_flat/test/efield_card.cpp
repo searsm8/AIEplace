@@ -65,7 +65,9 @@ Memory fresh_memory(const std::vector<std::vector<float>>& rho) {
     Memory memory((size_t)NUM_REGIONS * MATRIX_BEATS);
     float* all = &memory[0].v[0];
     std::fill(all, all + memory.size() * pinrec::LANES, std::numeric_limits<float>::quiet_NaN());
-    for (int c = 0; c < GRID; c++) std::memcpy(all + (size_t)c * GRID, rho[c].data(), GRID * sizeof(float));
+    std::vector<float> column_order((size_t)GRID * GRID);
+    for (int c = 0; c < GRID; c++) std::memcpy(&column_order[(size_t)c * GRID], rho[c].data(), GRID * sizeof(float));
+    fieldtile::to_tiles(column_order.data(), all, GRID);   // RHO in tiles, as bin_density_CU drains it. Meow.
     return memory;
 }
 

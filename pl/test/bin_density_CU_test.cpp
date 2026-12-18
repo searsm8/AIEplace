@@ -31,6 +31,7 @@
 // Real designs vs sw_flat are host/sw_flat's `make check-bin-density` (bit-exact). Meow.
 
 #include "modules/bin_density_CU.hpp"
+#include "format/field_tiles.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -204,6 +205,9 @@ static DeviceRun run_device(const SyntheticDesign& d, int bins, const std::vecto
                    table.data(), (int)table.size(), fixed_base.data(), bins, bin_w, bin_h, 1.0f / bin_w, 1.0f / bin_h, fixed_scale,
                    std::ldexp(1.0f, -out.frac_bits), densrec::to_fixed(bin_w * bin_h * d.target_density * fixed_scale),
                    out.rho.data(), out.excess);
+    // The CU writes rho in 32 x 32 tiles; the checks below read it in column order. Meow.
+    const std::vector<pinrec::SlotBeat> tiled = out.rho;
+    fieldtile::from_tiles(&tiled[0].v[0], &out.rho[0].v[0], bins);
     return out;
 }
 

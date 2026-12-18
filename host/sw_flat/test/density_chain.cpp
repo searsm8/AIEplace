@@ -100,6 +100,12 @@ ChainInputs make_chain_inputs(const Placer& p) {
 
 using Memory = std::vector<pinrec::SlotBeat>;
 float* region(Memory& m, int index) { return &m[(size_t)index * efield::MATRIX_BEATS].v[0]; }
+std::vector<float> untiled(Memory& memory, int index) {
+    std::vector<float> column_order(MATRIX_FLOATS);
+    fieldtile::from_tiles(region(memory, index), column_order.data(), efield::GRID);
+    return column_order;
+}
+
 
 struct StageTimes { double deposit = 0, field = 0, gather[2] = {0, 0}; };
 
@@ -221,10 +227,11 @@ struct Model {
                            &memory[(size_t)efield::RHO * efield::MATRIX_BEATS], &excess, nullptr, 0, 0, nullptr, 0, 0,
                            nullptr);
         if (mutant_rho_transposed) {
-            float* rho = region(memory, efield::RHO);
-            std::vector<float> copy(rho, rho + MATRIX_FLOATS);
+            const std::vector<float> copy = untiled(memory, efield::RHO);
+            std::vector<float> transposed(MATRIX_FLOATS);
             for (int col = 0; col < efield::GRID; col++)
-                for (int row = 0; row < efield::GRID; row++) rho[(size_t)row * efield::GRID + col] = copy[(size_t)col * efield::GRID + row];
+                for (int row = 0; row < efield::GRID; row++) transposed[(size_t)row * efield::GRID + col] = copy[(size_t)col * efield::GRID + row];
+            fieldtile::to_tiles(transposed.data(), region(memory, efield::RHO), efield::GRID);
         }
     }
     void field(Memory& memory) {
@@ -277,12 +284,6 @@ double rel_rms(const std::vector<float>& got, const std::vector<float>& want, co
     return std::sqrt(err / norm);
 }
 
-std::vector<float> untiled(Memory& memory, int index) {
-    std::vector<float> column_order(MATRIX_FLOATS);
-    fieldtile::from_tiles(region(memory, index), column_order.data(), efield::GRID);
-    return column_order;
-}
-
 // The per-slot force image of one axis: the gather writes each beat at its own slot beat (COMBINE's walk), and the
 // buffer was NaN before it, so a beat it never writes stays NaN. Meow.
 std::vector<float> slot_image(const ChainInputs&, long num_slots, const std::vector<pinrec::SlotBeat>& beats) {
@@ -324,7 +325,7 @@ struct Verdicts {
 // [1]-[4] on one run of the chain. Returns the x-axis force rel_rms (the mutants' measure). Meow.
 double check_chain(Verdicts& v, Placer& p, const ChainInputs& c, const Golden& g, const std::vector<long>& movable,
                    Memory& memory, std::vector<pinrec::SlotBeat> beats[2], const std::string& label, double field_bound) {
-    const float* rho = region(memory, efield::RHO);
+    const std::vector<float> rho = untiled(memory, efield::RHO);
     long rho_differ = 0;
     for (size_t bin = 0; bin < MATRIX_FLOATS; bin++) rho_differ += !same_bits(rho[bin], g.rho[bin]);
     v.check(rho_differ == 0, "[1] %s rho: %ld of %zu bins differ from sw_flat", label.c_str(), rho_differ, MATRIX_FLOATS);

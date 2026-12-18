@@ -46,8 +46,8 @@
 // Each phase is the only one touching rho_URAM while it runs; inside the region only the drain_bank_columns do.
 //
 // The device returns the integer excess; the host forms the ratio (sw_flat Placer::overflow_from_excess),
-// as hpwl_CU returns its int64 HPWL. Grid layout to and from DDR: col-major, bin = col * bins + row,
-// 16 per beat (to be revisited with the FFT's input format). Meow.
+// as hpwl_CU returns its int64 HPWL. Grid layout from DDR (fixed_base_DDR): col-major, bin = col * bins + row,
+// 16 per beat. To DDR (rho_DDR): 32 x 32 tiles of those beats, the field mover's layout (drain_map). Meow.
 
 #include "format/density_footprint.hpp"
 
@@ -767,15 +767,21 @@ load_base:
     }
 }
 
-// rho_DDR <- (float)rho_URAM * rho_unit, one beat per cycle. Shared as load_base_map. Meow.
+// rho_DDR <- (float)rho_URAM * rho_unit, one beat per cycle, in 32 x 32 tiles (format/field_tiles.hpp, the layout the
+// field mover reads): beat n is bin column col, rows 16k .. 16k + 15, with n = fieldtile::beat_of(col, k, grid_bins).
+// Tiles let the field mover's pass 0 hand each AIE lane 4 beats in turn, as its other passes do; in column order one
+// lane got 128 beats in a row. grid_bins must be a multiple of 32. Meow.
 static void drain_map(int grid_bins, float rho_unit, const rho_word rho_URAM[NUM_BANKS][BANK_WORDS], pinrec::SlotBeat* rho_DDR) {
 #pragma HLS INLINE
+    constexpr int TILE = 32, TILE_BEATS = TILE * TILE / pinrec::LANES;
     const int grid_beats = grid_bins * grid_bins / pinrec::LANES;
-    const int beats_per_col = grid_bins / pinrec::LANES;
+    const int tiles_per_band = grid_bins / TILE;
 drain:
-    for (int beat = 0, col = 0, k = 0; beat < grid_beats; beat++) {
+    for (int beat = 0, tile_beat = 0, row_tile = 0, band = 0; beat < grid_beats; beat++) {
 #pragma HLS LOOP_TRIPCOUNT max=densrec::GRID_MAX*densrec::GRID_MAX/16
 #pragma HLS PIPELINE II=1
+        // Tile (band, row_tile), its beat tile_beat: column 32 band + tile_beat / 2, rows 16k .. +15. Meow.
+        const int col = TILE * band + tile_beat / 2, k = 2 * row_tile + tile_beat % 2;
         // The load_base walk in reverse: read address 2k and 2k+1 in all 64 banks (constant indices, two
         // reads per bank), keep the bank column col % 8, convert each to float bin areas (count x 2^-F). Meow.
         const int addr = (col / BANK_SIDE) * BANK_PITCH + 2 * k;
@@ -793,7 +799,10 @@ drain:
             out.v[BANK_SIDE + bank_row] = (float)(uint64_t)high[col % BANK_SIDE][bank_row] * rho_unit;
         }
         rho_DDR[beat] = out;
-        if (++k == beats_per_col) { k = 0; col++; }
+        if (++tile_beat == TILE_BEATS) {
+            tile_beat = 0;
+            if (++row_tile == tiles_per_band) { row_tile = 0; band++; }
+        }
     }
 }
 

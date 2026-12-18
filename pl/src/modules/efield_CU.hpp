@@ -19,9 +19,9 @@
 // ulp of the golden divide, not bit-exact (Mark, 2026-11-25).
 // Meow.
 //
-// The four matrices share one DDR buffer, field_DDR (16 MB), at fixed regions: RHO (in, bin_density_CU's rho_DDR
-// layout: [col][row], 16 rows a beat), SCRATCH, EX and EY (out). Every matrix this kernel writes is in 32 x 32 tiles
-// (format/field_tiles.hpp), the layout density_force_CU reads: the transposed write is then whole-tile bursts. A sits
+// The four matrices share one DDR buffer, field_DDR (16 MB), at fixed regions: RHO (in, bin_density_CU's rho_DDR),
+// SCRATCH, EX and EY (out). All four are in 32 x 32 tiles (format/field_tiles.hpp): bin_density_CU drains rho that way
+// (2026-12-18), density_force_CU reads EX and EY that way, and the transposed write is whole-tile bursts. A sits
 // in EY from pass 2 to pass 5; pass 6 overwrites it. The kernel reads through field_rd0/1 and writes through
 // field_wr0/1: four m_axi ports on the same buffer, so one pass datapath serves all six passes with only offsets
 // changing. Two each way because one port sustains ~12 GB/s and the datapath moves 19.2 GB/s each way at 300 MHz.
@@ -42,11 +42,11 @@
 // Meow.
 //
 // A band's trip through DDR, AIE and back. "Line" = the 1024 floats one FFT transforms; a band = 32 lines = 128 KB.
-//   step 1  layout    every matrix this kernel writes is 32 x 32 tiles (fieldtile::beat_of); a band is its 32 tiles,
-//                     2,048 consecutive beats. RHO, written by bin_density_CU, is column order: also 2,048 a band.
+//   step 1  layout    every matrix is 32 x 32 tiles (fieldtile::beat_of), RHO included; a band is its 32 tiles,
+//                     2,048 consecutive beats.
 //   step 2  read      read_band_from_DDR: each half of the band in ONE 1,024-beat burst, one half per read port.
 //   step 3  unpack    load_and_send: beats -> rows_BRAM, taking the two halves in turn, line r to AIE lane r % 8 as its
-//                     frame r / 8. Only the index arithmetic knows whether the beats came in column order or tiles.
+//                     frame r / 8.
 //   step 4  to AIE    load_and_send, one band later: PL pre-processing, 4 frames to each of 8 lanes, one beat per lane a cycle.
 //   step 5  FFT       the AIE graph, outside this file; send_pass and recv_pass meet only through it.
 //   step 6  from AIE  recv_band_from_AIE: PL post-processing, the band's 32 transformed lines into band_URAM.
@@ -147,8 +147,7 @@ static inline void frame_slot(int k, int word, int transform, int& j, int& point
 }
 
 // ---- read_band_from_DDR ----
-// Half `half` of band rows tr*32 .. +31 of the source matrix: 1,024 consecutive DDR beats, in column order (RHO) or
-// tiles (the rest) alike. Two of these run per band, one per read port: one port sustains ~12.3 GB/s, short of the
+// Half `half` of band rows tr*32 .. +31 of the source matrix: 1,024 consecutive DDR beats (16 tiles). Two of these run per band, one per read port: one port sustains ~12.3 GB/s, short of the
 // 19.2 GB/s a beat a cycle needs at 300 MHz (REPORT_45_field_compare, "DDR traffic alone"). Each half is contiguous,
 // so HLS still infers one burst per port with its requests issued ahead. Its own process so the read is
 // unconditional; a DDR read inside unpack_band's branches would lose the burst (HLS 214-232). Meow.
@@ -190,22 +189,21 @@ static_assert(FRAMES_PER_LANE * BEATS_PER_FRAME == BAND_BEATS, "load and send mu
 // Load: the band's beats into rows_BRAM: row r goes to lane r % 8 as that lane's frame r / 8, each element to its
 // frame point (frame_slot). Passes 3 and 5 scale each element on the way in (row u, column v of A), all 16 a cycle
 // with reciprocal_dsp, so every pass is one beat a cycle (8 LUT dividers at two cycles a beat made those bands 4,096
-// cycles). A tiled source (every pass but the first) gives the band's rows two beats at a time, tile by tile. Beats
+// cycles). The tiled source gives the band's rows two beats at a time, tile by tile. Beats
 // alternate between the two halves' streams, beat k being band beat i: each half then needs only half a beat a cycle
 // from its port, and every beat still lands by its own index, so the order changes nothing in rows_BRAM. Meow.
 static inline void load_beat(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<pinrec::SlotBeat>& beats_hi, int k,
-                             int tr, bool src_tiled, int transform, int scale, float forward_scale, int base,
+                             int tr, int transform, int scale, float forward_scale, int base,
                              float rows_BRAM[LANES][2][POINT_BANKS][ROWS_BANK_WORDS]) {
 #pragma HLS INLINE
     float value[pinrec::LANES];
 #pragma HLS ARRAY_PARTITION variable=value complete
     const bool from_hi = k & 1;
     const int i = (from_hi ? BAND_BEATS / 2 : 0) + (k >> 1);
-    // Step 3: which line (r) and which 16 of its points (word) beat i holds. In tiles, beat i is line
-    // (i % 64) / 2 of tile i / 64. Meow.
+    // Step 3: which line (r) and which 16 of its points (word) beat i holds: line (i % 64) / 2 of tile i / 64. Meow.
     const int tile_beat = i % fieldtile::TILE_BEATS;
-    const int r    = src_tiled ? tile_beat / 2 : i / WORDS_PER_ROW;
-    const int word = src_tiled ? 2 * (i / fieldtile::TILE_BEATS) + tile_beat % 2 : i % WORDS_PER_ROW;
+    const int r    = tile_beat / 2;
+    const int word = 2 * (i / fieldtile::TILE_BEATS) + tile_beat % 2;
     const int u = tr * BAND + r;
     const pinrec::SlotBeat in = from_hi ? beats_hi.read() : beats_lo.read();
     if (scale == SCALE_NONE)
@@ -261,7 +259,7 @@ static inline FftBeat send_beat(const float lane_rows[2][POINT_BANKS][ROWS_BANK_
 // beat-interleaved across the 8 lanes, one beat to every lane per cycle. The twiddles of the beat's two points are
 // looked up once and shared by the lanes. rows_BRAM is this process's own state across calls, not a channel. Meow.
 static void load_and_send(hls::stream<pinrec::SlotBeat>& beats_lo, hls::stream<pinrec::SlotBeat>& beats_hi, int tr,
-                          bool src_tiled, int transform, int scale, float forward_scale,
+                          int transform, int scale, float forward_scale,
                           hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
                           hls::stream<FftBeat>& to3, hls::stream<FftBeat>& to4, hls::stream<FftBeat>& to5,
                           hls::stream<FftBeat>& to6, hls::stream<FftBeat>& to7) {
@@ -294,7 +292,7 @@ band_steps:
 #pragma HLS DEPENDENCE variable=rows_BRAM inter false
 #pragma HLS DEPENDENCE variable=rows_BRAM intra false
         // II=1: a beat in (16 bank writes), and 8 lanes x 2 frame-point reads and 8 x 4 multiplies out. Meow.
-        if (load) load_beat(beats_lo, beats_hi, k, tr, src_tiled, transform, scale, forward_scale, load_base, rows_BRAM);
+        if (load) load_beat(beats_lo, beats_hi, k, tr, transform, scale, forward_scale, load_base, rows_BRAM);
         if (send) {
             // Step 4: one beat to every lane. Meow.
             const int frame = k / BEATS_PER_FRAME, b = k % BEATS_PER_FRAME;
@@ -416,7 +414,7 @@ drain_responses:
 
 // The AIE-facing half of a pass: per band step, read -> load_and_send, a DATAFLOW so band tr + 1's reads start while
 // step tr runs. NUM_BANDS + 1 steps: load_and_send sends each band one step after loading it. Meow.
-static void send_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1, int src_beat, bool src_tiled,
+static void send_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1, int src_beat,
                       int transform, int scale,
                       float forward_scale,
                       hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
@@ -430,7 +428,7 @@ send_bands:
 #pragma HLS STREAM variable=beats_hi_FIFO depth=4
         read_band_from_DDR(field_rd0, src_beat, tr, 0, beats_lo_FIFO);
         read_band_from_DDR(field_rd1, src_beat, tr, 1, beats_hi_FIFO);
-        load_and_send(beats_lo_FIFO, beats_hi_FIFO, tr, src_tiled, transform, scale, forward_scale,
+        load_and_send(beats_lo_FIFO, beats_hi_FIFO, tr, transform, scale, forward_scale,
                       to0, to1, to2, to3, to4, to5, to6, to7);
     }
 }
@@ -461,7 +459,7 @@ recv_bands:
 // of band 0 never started while recv waited on the AIE. Meow.
 static void efield_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat* field_rd1,
                         hls::burst_maxi<pinrec::SlotBeat> field_wr0,
-                        hls::burst_maxi<pinrec::SlotBeat> field_wr1, int src_beat, bool src_tiled,
+                        hls::burst_maxi<pinrec::SlotBeat> field_wr1, int src_beat,
                         int dst_beat, int transform, int scale, float forward_scale,
                         hls::stream<FftBeat>& to0, hls::stream<FftBeat>& to1, hls::stream<FftBeat>& to2,
                         hls::stream<FftBeat>& to3, hls::stream<FftBeat>& to4, hls::stream<FftBeat>& to5,
@@ -472,7 +470,7 @@ static void efield_pass(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBea
 #pragma HLS INLINE off
 #pragma HLS DATAFLOW
     // Step 5: the AIE FFT sits between these two, on to_i -> from_i. Meow.
-    send_pass(field_rd0, field_rd1, src_beat, src_tiled, transform, scale, forward_scale,
+    send_pass(field_rd0, field_rd1, src_beat, transform, scale, forward_scale,
               to0, to1, to2, to3, to4, to5, to6, to7);
     recv_pass(field_wr0, field_wr1, dst_beat, transform, from0, from1, from2, from3, from4, from5, from6, from7);
 }
@@ -496,7 +494,7 @@ static void efield_CU(const pinrec::SlotBeat* field_rd0, const pinrec::SlotBeat*
 passes:
     for (int pass = 0; pass < efield::NUM_PASSES; pass++) {
         const efield::PassSpec spec = efield::pass_spec(pass);
-        efield::efield_pass(field_rd0, field_rd1, field_wr0, field_wr1, spec.src * efield::MATRIX_BEATS, spec.src != efield::RHO,
+        efield::efield_pass(field_rd0, field_rd1, field_wr0, field_wr1, spec.src * efield::MATRIX_BEATS,
                             spec.dst * efield::MATRIX_BEATS,
                             spec.transform, spec.scale, forward_scale,
                             to0, to1, to2, to3, to4, to5, to6, to7, from0, from1, from2, from3, from4, from5, from6, from7);

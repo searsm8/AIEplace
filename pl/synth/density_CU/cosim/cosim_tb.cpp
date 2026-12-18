@@ -23,6 +23,7 @@
 // distance. Exit 0 = match. Meow.
 
 #include "modules/bin_density_CU.hpp"
+#include "format/field_tiles.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -148,10 +149,12 @@ static int check_grid(int grid, std::mt19937& rng) {
                        table.data(), num_footprints, fixed_base.data(), grid, BIN_W, BIN_H, 1.0f / BIN_W, 1.0f / BIN_H,
                        fixed_scale, rho_unit, cap, rho.data(), &excess);
 
+    std::vector<float> rho_column((size_t)grid * grid);
+    fieldtile::from_tiles(&rho[0].v[0], rho_column.data(), grid);   // the CU drains rho in 32 x 32 tiles. Meow.
     int differ = 0, first = -1;
     for (int b = 0; b < grid * grid; b++) {
         const float expect = (float)golden[b] * rho_unit;
-        const float got = rho[b / pinrec::LANES].v[b % pinrec::LANES];
+        const float got = rho_column[b];
         if (std::memcmp(&expect, &got, sizeof got)) { differ++; if (first < 0) first = b; }
     }
     const bool ok = differ == 0 && excess == golden_excess && num_slow == 1;
@@ -159,7 +162,7 @@ static int check_grid(int grid, std::mt19937& rng) {
            FORWARD_DEPTH, grid, frac_bits, cell_beats, num_beats - cell_beats, differ, grid * grid);
     if (first >= 0)
         printf(" (first: bin %d, col %d row %d: got %.9g, expect %.9g)", first, first / grid, first % grid,
-               rho[first / pinrec::LANES].v[first % pinrec::LANES], (float)golden[first] * rho_unit);
+               rho_column[first], (float)golden[first] * rho_unit);
     printf("; excess %llu vs %llu -> %s\n", excess, (unsigned long long)golden_excess, ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }

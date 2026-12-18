@@ -64,8 +64,9 @@ int main(int argc, char** argv)
     bool ok = true;
     for (int precision = 0; precision < 2; precision++) {
         std::memset(field_DDR.data(), 0, field_DDR.size() * sizeof(pinrec::SlotBeat));
-        float* rho = &field_DDR[0].v[0];
-        for (int col = 0; col < p.bins; col++) std::memcpy(rho + (size_t)col * p.bins, density[col].data(), p.bins * sizeof(float));
+        std::vector<float> column_order((size_t)p.bins * p.bins);
+        for (int col = 0; col < p.bins; col++) std::memcpy(&column_order[(size_t)col * p.bins], density[col].data(), p.bins * sizeof(float));
+        fieldtile::to_tiles(column_order.data(), &field_DDR[0].v[0], p.bins);   // RHO in tiles, as bin_density_CU drains it. Meow.
         efield_test::AieStandin standin;
         standin.in_double = (precision == 0);
         efield_test::run_efield(field_DDR, forward_scale, standin);

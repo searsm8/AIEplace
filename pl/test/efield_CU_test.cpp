@@ -44,9 +44,11 @@ void verdict(bool ok, const char* what) {
 
 bool same_bits(float a, float b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
+// RHO in 32 x 32 tiles, as bin_density_CU drains it. Meow.
 void load_rho(std::vector<pinrec::SlotBeat>& field_DDR, const std::vector<std::vector<float>>& rho) {
-    float* dst = &field_DDR[0].v[0];
-    for (int c = 0; c < efield::GRID; c++) std::memcpy(dst + (size_t)c * efield::GRID, rho[c].data(), efield::GRID * sizeof(float));
+    std::vector<float> column_order((size_t)efield::GRID * efield::GRID);
+    for (int c = 0; c < efield::GRID; c++) std::memcpy(&column_order[(size_t)c * efield::GRID], rho[c].data(), efield::GRID * sizeof(float));
+    fieldtile::to_tiles(column_order.data(), &field_DDR[0].v[0], efield::GRID);
 }
 
 void check_tables() {
