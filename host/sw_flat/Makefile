@@ -24,6 +24,7 @@
 #                         designs at grid <= 1024, 30 iterations in, with mutants (test/density_force_check.sh). JOBS=n.
 #   make check-efield     #45: efield_CU (field solve on the PL, AIE FFT stood in by software) vs Placer::field_solve
 #                         at grid 1024 on mgc_fft_a, adaptec1, bigblue4, rel_rms bounds (test/efield_check.sh).
+#   make check-efield-aie #45: efield_aie_CU (PL moves data, AIE lane math) vs Placer::field_solve, + x86sim (EFIELD_MATH_X86SIM)
 #   make check-geert-field  #45: Geert's 96-lane field solve (origin/geert v4, his PL code unchanged, AIE FFT stood
 #                         in by software) vs Placer::field_solve, same designs (test/geert_field_check.sh). Meow.
 #   make geert-card       #45: Geert's field solve on synthetic rho (test/geert_card.sh): offline, his PL code with a
@@ -89,7 +90,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-density-chain density-chain-xrt check-efield check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean check-top-full check-top-full-float
+.PHONY: check-density-chain density-chain-xrt check-efield check-efield-aie check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean check-top-full check-top-full-float
 check-wa-fixed: $(BUILD)/sw_flat_place
 	bash test/wa_fixed_check.sh
 
@@ -120,6 +121,15 @@ check-efield: $(BUILD)/efield_check
 
 $(BUILD)/efield_check.o: CPPFLAGS += -I$(REPO)/pl/test -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label
 $(BUILD)/efield_check: $(BUILD)/flat_database.o $(BUILD)/efield_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+# #45: efield_aie_CU (the PL only moves data; aie/efield_math does the math) vs Placer::field_solve, the AIE lane in
+# C++ and, with EFIELD_MATH_X86SIM set, the AIE graph in x86sim (test/efield_aie_check.sh). Meow.
+check-efield-aie: $(BUILD)/efield_aie_check
+	bash test/efield_aie_check.sh
+
+$(BUILD)/efield_aie_check.o: CPPFLAGS += -I$(REPO)/pl/test -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label
+$(BUILD)/efield_aie_check: $(BUILD)/flat_database.o $(BUILD)/efield_aie_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 # #45: deposit -> field -> gather as one chain (test/density_chain.cpp), the kernel tops in g++ vs sw_flat at grid

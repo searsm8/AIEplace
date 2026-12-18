@@ -3,6 +3,7 @@
 #   bash test/efield_card.sh                     offline: the "device" is efield_CU in g++ with a float FFT
 #   bash test/efield_card.sh <xclbin> [runs=3]   on the card: XRT host (XILINX_XRT, default /opt/xilinx/xrt);
 #                                                XRT_DEVICE_BDF picks the card (default 0000:c1:00.1)
+#   EFIELD_AIE=1                                 efield_aie_CU (AIE field math, aie/efield_math) instead of efield_CU
 # Needs Vitis HLS's headers (HLS_INC, header-only). Exits with the host's verdict. Meow.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -16,6 +17,7 @@ mkdir -p "$OUT"
 
 FLAGS=(-std=c++17 -O2 -I"$REPO/pl/src" -I"$REPO/pl/test" -isystem "$HLS_INC" -I"$REPO/host/src/common/include"
        -I"$REPO/host/src/sw_only/include" -Wno-unknown-pragmas -Wno-unused-label)
+[[ ${EFIELD_AIE:-0} == 1 ]] && FLAGS+=(-DEFIELD_AIE)
 XRT_FLAGS=()
 if [[ $# -gt 0 ]]; then
     FLAGS+=(-DEFIELD_XRT -I"$XILINX_XRT/include")
