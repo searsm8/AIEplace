@@ -42,6 +42,16 @@ if step xo_update; then
         --hls.pre_tcl "$REPO/pl/synth/placer_pl/placer_hls_pre.tcl" "$REPO/pl/src/update_CU.cpp" -o "$OUT/update_CU.xo"
     finish xo_update
 fi
+# FIELD_FROM_SOURCE=1 compiles the field mover from this tree (the 12-18 lane links) instead of taking MOVERS'. Meow.
+FIELD_XO=$MOVERS/efield_aie_CU_top.xo
+if [[ -n ${FIELD_FROM_SOURCE:-} ]]; then
+    FIELD_XO=$OUT/efield_aie_CU_top.xo
+    if step xo_field; then
+        "${VPP[@]}" -c --hls.jobs "$JOBS" -I "$REPO/pl/src" -k efield_aie_CU_top --hls.clock 300000000:efield_aie_CU_top \
+            "$REPO/pl/synth/efield_aie_CU/efield_aie_CU_top.cpp" -o "$FIELD_XO"
+        finish xo_field
+    fi
+fi
 if step xo_density; then
     "${VPP[@]}" -c --hls.jobs "$JOBS" -I "$REPO/pl/src" -k density_CU_top --hls.clock "$DENSITY_HLS_FREQ_HZ:density_CU_top" \
         "$REPO/pl/synth/density_CU/density_CU_top.cpp" -o "$OUT/density_CU_top.xo"
@@ -64,7 +74,7 @@ if step xsa; then
         --vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.PRE=$HERE/pblocks.tcl" \
         --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED=true \
         --vivado.prop run.impl_1.STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE=AggressiveExplore \
-        "$OUT/update_CU.xo" "$OUT/density_CU_top.xo" "$MOVERS/efield_aie_CU_top.xo" "$MOVERS/hpwl_gradient_aie_CU_top.xo" \
+        "$OUT/update_CU.xo" "$OUT/density_CU_top.xo" "$FIELD_XO" "$MOVERS/hpwl_gradient_aie_CU_top.xo" \
         "$AIE_LIBADF" -o "$SCRATCH/full_card.xsa"
     cp "$SCRATCH/full_card.xsa" "$OUT/full_card.xsa"
     finish xsa
