@@ -164,9 +164,26 @@ stays column order.
 | check-density-chain | 3/3, mutants caught (incl. rho transposed) |
 | check-efield / check-efield-aie | 3/3 / 3/3 |
 | check-top-float (field off) / check-top-full-float (field on, 30 launches) | 5/5 bit-exact / 5/5 bit-exact, 3 mutants caught |
-| mover RTL co-sim (`pl/synth/efield_aie_CU/cosim_loop.tcl`, new: loopback, word-for-word vs its C run) | not yet run (build02 unreachable) |
-| density deposit RTL co-sim with the tiled drain | not yet run |
-| full_card place-only with the new mover | not yet run |
+| mover RTL co-sim (`pl/synth/efield_aie_CU/cosim_loop.tcl`, new: loopback, word-for-word vs its C run) | PASS, 0 of 524,288 write beats differ; 446,161 cycles = 6 passes x 33 band steps x ~2,253 (floor 2,052): no pass-0 slowdown |
+| density deposit RTL co-sim with the tiled drain (`VIEW=deposit`) | PASS, grid 64 and 32 bit-exact (bench grid 48 -> 32: tiles need multiples of 32) |
+
+The mover bench needed three fixes before it said anything: cosim gives every pointer argument its own memory (the
+C reference now does too); every source region holds distinct values (with -1 outside rho, later passes overwrote
+pass 0 with -1, the write sentinel); and deadlock detection is off. The detector sees only the two top processes,
+and in the load-only first band step both wait on each other while the mover's send side is busy inside: it stopped
+the card-proven mover (ce250cd) at the same 4,404 ns. A real hang now shows as the 6 h timeout.
+
+**full_card_7** (place only, Default placer, as full_card_6; field mover compiled from this tree, `FIELD_FROM_SOURCE=1`):
+
+| | full_card_6 | full_card_7 |
+|---|---|---|
+| post-place WNS | -1.088 ns | -1.209 ns |
+| placer level-6 windows | 7: field mover 4, density 3 | 8: field mover 1, density 6 (2 led by `slow_forces`), NoC AXI 1 |
+
+The lane links did what they were for: the field mover leads 1 level-6 window, not 4. The design is still at
+placer level 6, now density's: the gather columns (`density_region`, `bank_column_*`) and, new in the top list,
+`slow_forces` in X0..X2 Y3 next to the mover. The one field window left (Global East, X16..X49 Y264..Y327) still names
+`send_bands` at 29 %, i.e. its lanes and rows_BRAM along the shim. WNS is 0.12 ns worse; not yet looked at which path.
 
 The field-math branch (`claude/aie-field-math-38c272`) was merged into this branch (ce250cd, Mark 2026-12-18) so
 the mover and density change together. Meow.
