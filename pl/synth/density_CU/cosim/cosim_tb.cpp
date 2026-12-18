@@ -14,7 +14,8 @@
 // per producer (300 .. 0 cells, NO_DEPOSIT mixed in, some clipped at the die edge), so the `last`s reach
 // the banks at very different times; one macro on the slow path. The filler region repeats the
 // distance-1 pile-up on every producer, then random fillers. A fixed base under all of it.
-// Run at grid 64 (= GRID_MAX) and 48 (< GRID_MAX: the fixed bank pitch leaves words unused).
+// Run at grid 64 (= GRID_MAX) and 32 (< GRID_MAX: the fixed bank pitch leaves words unused; rho drains in 32 x 32
+// tiles, so a grid must be a multiple of 32. Meow).
 //
 // Golden: the plain deposit, one bin at a time in slot order, uint64, no banks; the excess at the barrier.
 // rho and the excess must match BIT FOR BIT. C simulation runs the processes one after another, so it
@@ -170,7 +171,7 @@ static int check_grid(int grid, std::mt19937& rng) {
 int main() {
     std::mt19937 rng(48);
     int failed = 0;
-    for (int grid : {densrec::GRID_MAX, densrec::GRID_MAX - 16}) failed += check_grid(grid, rng);
+    for (int grid : {densrec::GRID_MAX, densrec::GRID_MAX - 32}) failed += check_grid(grid, rng);
     printf("bin_density_CU cosim: %s\n", failed ? "FAIL" : "PASS");
     return failed ? 1 : 0;
 }
