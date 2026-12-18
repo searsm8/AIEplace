@@ -32,8 +32,9 @@ void verdict(bool ok, const char* what) {
 
 void load_rho(std::vector<pinrec::SlotBeat>& field_DDR, const std::vector<std::vector<float>>& rho) {
     std::memset(field_DDR.data(), 0, field_DDR.size() * sizeof(pinrec::SlotBeat));
-    float* dst = &field_DDR[0].v[0];
-    for (int c = 0; c < efield::GRID; c++) std::memcpy(dst + (size_t)c * efield::GRID, rho[c].data(), efield::GRID * sizeof(float));
+    std::vector<float> column_order((size_t)efield::GRID * efield::GRID);
+    for (int c = 0; c < efield::GRID; c++) std::memcpy(&column_order[(size_t)c * efield::GRID], rho[c].data(), efield::GRID * sizeof(float));
+    fieldtile::to_tiles(column_order.data(), &field_DDR[0].v[0], efield::GRID);   // RHO in tiles, as bin_density_CU drains it. Meow.
 }
 
 long differing_words(const std::vector<pinrec::SlotBeat>& a, const std::vector<pinrec::SlotBeat>& b, int region) {

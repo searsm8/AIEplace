@@ -84,8 +84,9 @@ void run_active_x86sim() { active_x86sim->transform_waiting(); }
 
 void fill_rho(std::vector<pinrec::SlotBeat>& field_DDR, const std::vector<std::vector<float>>& density) {
     std::memset(field_DDR.data(), 0, field_DDR.size() * sizeof(pinrec::SlotBeat));
-    float* rho = &field_DDR[0].v[0];
-    for (int col = 0; col < efield::GRID; col++) std::memcpy(rho + (size_t)col * efield::GRID, density[col].data(), efield::GRID * sizeof(float));
+    std::vector<float> column_order((size_t)efield::GRID * efield::GRID);
+    for (int col = 0; col < efield::GRID; col++) std::memcpy(&column_order[(size_t)col * efield::GRID], density[col].data(), efield::GRID * sizeof(float));
+    fieldtile::to_tiles(column_order.data(), &field_DDR[0].v[0], efield::GRID);   // RHO in tiles, as bin_density_CU drains it. Meow.
 }
 
 } // namespace
