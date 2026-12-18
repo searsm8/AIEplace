@@ -1,5 +1,5 @@
 // loop_tb.cpp -- drives loop_top.cpp under co-simulation. Verdicts: the RTL finishes (cosim's deadlock detector), and
-// both write memories equal the same loop_top run in C here (efield_aie_loop_model), on a tiled rho of distinct values,
+// both write memories equal the same loop_top run in C here (efield_aie_loop_model), on regions of distinct values,
 // so a lane-link piece in the wrong bank or word shows up. Cosim gives every pointer argument its own memory, so passes
 // 2..6 read regions their predecessors never wrote back; the model gets four separate memories too, so it sees the
 // same stale data and the comparison holds for every pass. Meow.
@@ -28,7 +28,7 @@ int main() {
     Memory read_memory((size_t)NUM_REGIONS * MATRIX_BEATS), write_memory(read_memory.size());
     for (size_t beat = 0; beat < read_memory.size(); beat++)
         for (int j = 0; j < pinrec::LANES; j++) {
-            read_memory[beat].v[j] = beat < (size_t)MATRIX_BEATS ? (float)(beat * pinrec::LANES + j) : -1.0f;
+            read_memory[beat].v[j] = (float)(beat * pinrec::LANES + j);   // every region distinct: each pass moves its own source. Meow.
             write_memory[beat].v[j] = -1.0f;
         }
     const float forward_scale = 1.0f / (GRID * GRID);
