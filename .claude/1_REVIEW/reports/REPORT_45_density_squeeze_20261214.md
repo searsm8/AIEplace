@@ -136,3 +136,37 @@ forces differ, deposit PASS, no stall.
   level-6 short window at the bottom around bank column 7 and `gather_finish`.
 - The field mover's send_bands now holds half of the level-6 windows by itself, so density alone cannot bring the full
   design to level 5. Meow.
+
+### 8b. Field mover lane links and rho in tiles (2026-12-18, 9a536ae, ce250cd, 61f83ed)
+Mark chose the 128-bit link (2026-12-18); 256 bits stays in reserve if the link later limits a pass.
+
+**Before.** `route_beats` copied every 538-bit beat (512 data bits + word address + lane) to all 8 lanes' FIFOs, which
+sit along the AIE shim from X0Y4 to X3Y4, and each lane kept 1 beat in 8: 547 output pins and 13,293 leaf loads on
+one process. That is the field mover's 4 level-6 windows in full_card_6.
+
+**Now.** `route_beats` writes a beat only to its owner lane's beat buffer (4 deep, placed beside it). One
+`split_beats` per lane sends that beat across the lane link as 4 pieces, one a cycle: 4 floats + 9-bit word address
++ 2-bit piece index, about 139 bits. Piece c holds floats 4c..4c+3, written to sub-banks 2c and 2c+1 of both
+parities. The lane takes a piece with `read_nb` whenever one is waiting during its 2,052-cycle band step, then a
+`load_tail` loop takes any left; each piece carries its own address, so arrival time cannot change rows_BRAM.
+
+**Why it keeps up.** A lane needs 256 beats = 1,024 link cycles a band step, under 2,052. In a tiled source the lanes
+take turns 4 beats at a time (beats 4m..4m+3 belong to lane m % 8), so a lane gets 4 beats per 32 cycles and needs
+16 link cycles for them. Column-order rho would send 128 beats in a row to one lane (pass 0 about 3.9x slower, about
++48 % per field solve), so `bin_density_CU`'s `drain_map` now writes rho in the same 32 x 32 tiles as the field's
+other matrices, and both field kernels lost their column-order read path (`src_tiled`). `fixed_base_DDR` (input)
+stays column order.
+
+| check | result |
+|---|---|
+| pl tier-1 (`make -C pl test`) | 9/9; `efield_aie_CU` bit-identical to `efield_CU`; 2 planted lane-link bugs (piece float order, word address) each fail 8 checks |
+| check-bin-density / check-density-force | 44/44 / 44/44 |
+| check-density-chain | 3/3, mutants caught (incl. rho transposed) |
+| check-efield / check-efield-aie | 3/3 / 3/3 |
+| check-top-float (field off) / check-top-full-float (field on, 30 launches) | 5/5 bit-exact / 5/5 bit-exact, 3 mutants caught |
+| mover RTL co-sim (`pl/synth/efield_aie_CU/cosim_loop.tcl`, new: loopback, word-for-word vs its C run) | not yet run (build02 unreachable) |
+| density deposit RTL co-sim with the tiled drain | not yet run |
+| full_card place-only with the new mover | not yet run |
+
+The field-math branch (`claude/aie-field-math-38c272`) was merged into this branch (ce250cd, Mark 2026-12-18) so
+the mover and density change together. Meow.
