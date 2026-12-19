@@ -100,10 +100,16 @@ tile_read:
 #pragma HLS UNROLL
         const int col = col0 + dc;
         const pinrec::SlotBeat beat = field_DDR[fieldtile::beat_of(col, row0 / pinrec::LANES, grid_bins)];
+        // The tile's lanes are 4q..4q+3, q = tile_row % 4: a 4:1 pick on constant lanes keeps the beat in registers (a
+        // variable lane made HLS store it in a RAM, II 12). Meow.
+        const int quarter = tile_row % (pinrec::LANES / WINDOW);
         for (int dr = 0; dr < WINDOW; dr++) {
             const int row = row0 + dr;
+            float value = 0.0f;
+            for (int q = 0; q < pinrec::LANES / WINDOW; q++)
+                if (q == quarter) value = beat.v[WINDOW * q + dr];
             const bool inside = col >= w.col_lo && col <= w.col_hi && row >= w.row_lo && row <= w.row_hi;
-            field[dc][dr] = inside ? beat.v[row % pinrec::LANES] : 0.0f;
+            field[dc][dr] = inside ? value : 0.0f;
         }
     }
     float total = 0.0f;
