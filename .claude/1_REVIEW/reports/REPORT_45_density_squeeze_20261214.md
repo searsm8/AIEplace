@@ -219,3 +219,42 @@ gather, small elsewhere. An estimate, not measured on the card.
 window (PSS X0Y17 .. X34Y158, URAM 100 %) led by `density_region` (27-29 %) and the bank_column 3/4 gather. The area
 slow_forces left (X14..X49 Y236..Y327) filled with the field mover's `send_bands` again (4 windows), so the total is
 unchanged at 8. Still to do: the lower-left gather window and the mover along the shim. Meow.
+
+### 8d. The gather in pairs (2026-12-19, f1fde35; Mark-authorized)
+**Why.** The bank columns' gather and its relays were ~11 % each of the lower-left window in full_card_8. Mark had held
+the cut to protect throughput; on 12-19 he chose a routed design first. The deposit keeps its 4 producers.
+
+**Change.** `gather_join` now sends one pair of cells per cycle, lanes 0-1 and then lanes 2-3, so a 16-slot beat is 8
+pairs, not 4 quads. A cell's 4 x 4 window reads each bank of the 8 x 8 at most once, so two cells never need more than
+the URAM's 2 ports: lane k uses port k, with no conflict test and no second half-cycle. The copy sent to each bank
+column is 354 bits, down from 706, and each column's running sum shrinks from 4 to 2 lanes. `gather_finish` places the
+pair's two forces back in their slots and writes the beat after the 8th pair. Relay FIFO names are unchanged, so the
+`try_relays.tcl` pblocks still apply.
+
+**Cost.** The gather now takes at most 2x as long, one pair per cycle where it used to take one quad: bigblue4's 6.36 ms
+per axis becomes at most 12.7 ms, so the chain goes from 22.4 ms to at most about 35 ms. This is an estimate. Quads that
+used to conflict already took 2 cycles, so the real slowdown is less. Not yet measured on the card.
+
+| check | result |
+|---|---|
+| pl tier-1 | 9/9 |
+| check-density-force / check-density-chain / check-top-full-float | 44/44 / 3/3 / 5/5 bit-exact (bigblue3, bigblue4 included), mutants caught |
+| planted lane swap in `gather_finish` | check-density-force fails it (200 FAIL lines) |
+| RTL co-sim, `VIEW=gather` (grid 64, 13 slow slots) | PASS, 0 of 512 forces differ; 7169 cycles, the same as 4 lanes (45ce39b), because at grid 64 the 32 walked beats hide behind the rest of the kernel. It does not measure the slowdown on large designs |
+| RTL co-sim, `VIEW=deposit` (grids 64 and 32) | PASS, 0 bins differ, excess exact |
+
+**full_card_9** (place only, as full_card_8, built from f1fde35):
+
+| | full_card_8 | full_card_9 |
+|---|---|---|
+| density_CU_top FF / LUT / BRAM | 224.3 K / 178.4 K / 98 | 187.8 K / 155.0 K / 88 |
+| post-place WNS | -0.925 ns | -0.942 ns |
+| placer level-6 windows | 8: density 3, field mover 4, NoC/`bank_column_1` 1 | 7: density 3, field mover 4 |
+
+The cut freed 36.5 K FF and 23.4 K LUT, more than the ~31 K FF estimated. The NoC/`bank_column_1` window is gone, and
+density's level-5 windows shrank (North Global's top edge moved from Y125 to Y111). Density's 3 level-6 windows did not
+clear, though. They are still the one lower-left window (PSS X0Y17 .. X34Y158), now led by `density_region` itself
+(42-55 %) and `bank_column_3`'s drain, with the gather no longer named. The field mover's 4 windows now sit higher,
+along the top edge (Y277 .. Y332). WNS barely moved. Halving the gather's width did not move the lower-left window,
+which points to the packing (URAM 100 % against the PS corner) and the drain rather than to the gather. That is an
+inference from the placer's report, not a measured cause. Meow.
