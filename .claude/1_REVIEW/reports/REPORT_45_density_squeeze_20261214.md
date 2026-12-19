@@ -187,3 +187,35 @@ placer level 6, now density's: the gather columns (`density_region`, `bank_colum
 
 The field-math branch (`claude/aie-field-math-38c272`) was merged into this branch (ce250cd, Mark 2026-12-18) so
 the mover and density change together. Meow.
+
+### 8c. slow_forces reads its tiles from DDR (2026-12-19, 260ed20, 45ce39b)
+**Why.** A checkpoint walk of full_card_7 (place only) found every one of density's 128 URAMs driving read data to
+two processes outside the dataflow region: `drain_map` and `slow_forces`. `slow_forces` (11.5 K FF) sat in X2..X4 Y3,
+so 128 URAM read buses crossed the die to reach it, and it led 2 of density's 6 level-6 windows.
+
+**Change.** A slow slot's 4 x 4 field tile is now read from `field_DDR` (efield_CU's 32 x 32 tiles, the same floats
+`load_field` copies into the banks), not from the 64 banks. A tile is one beat per column, lanes 4q..4q+3 with
+q = tile_row % 4. A variable lane index made HLS keep the beat in a RAM (slow_tiles II 1 -> 12); picking the quarter
+among 4 constant lanes keeps it in registers (II 4, four gmem0 reads per tile). HLS estimate 25.1 K LUT / 13.8 K FF /
+19 DSP, was 21.5 K / 13.6 K / 37.
+
+**Cost.** Slow tiles are at most 0.34 of the walk's quads (44 designs, worst MMS); estimated +25 % on that design's
+gather, small elsewhere. An estimate, not measured on the card.
+
+| check | result |
+|---|---|
+| pl tier-1 | 9/9 |
+| check-density-force / check-density-chain / check-top-full-float | 44/44 / 3/3 / 5/5 bit-exact, mutants caught; a planted lane bug fails 96 checks |
+| gather RTL co-sim (`VIEW=gather`, grid 64, 13 slow slots) | PASS, 0 of 512 forces differ, at II 12 and again at II 4 |
+
+**full_card_8** (place only, as full_card_7, built from 260ed20; the II 4 change does not alter the wiring):
+
+| | full_card_7 | full_card_8 |
+|---|---|---|
+| post-place WNS | -1.209 ns | -0.925 ns |
+| placer level-6 windows | 8: density 6 (2 `slow_forces`), field 1, NoC 1 | 8: density 3, field mover 4, NoC/`bank_column_1` 1 |
+
+`slow_forces` is gone from every window and density's level-6 windows halved; all three are now the one lower-left
+window (PSS X0Y17 .. X34Y158, URAM 100 %) led by `density_region` (27-29 %) and the bank_column 3/4 gather. The area
+slow_forces left (X14..X49 Y236..Y327) filled with the field mover's `send_bands` again (4 windows), so the total is
+unchanged at 8. Still to do: the lower-left gather window and the mover along the shim. Meow.
