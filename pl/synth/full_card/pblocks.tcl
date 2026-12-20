@@ -3,8 +3,8 @@
 #                    plus X0Y3's slices and DSPs and X4Y3..Y4
 #   efield_aie       X0..X3 Y4 + X0Y3's block RAM and URAM + X2Y3's block RAM, next to its shim columns (combined_card took X0Y3:X3Y4,
 #                    which overlaps density's X1..X3 Y3)
-#   update_CU        X5..X6 without their URAM, and X7's slices and DSPs (placer_pl/pblocks.tcl's had X4Y3..Y4's slices)
-#   hpwl_gradient_aie X8..X9, plus X7's block RAM and URAM, X5's and X3Y3's URAM
+#   update_CU        X5..X6 without their URAM, and X7's slices (placer_pl/pblocks.tcl's had X4Y3..Y4's slices)
+#   hpwl_gradient_aie X8..X9, plus X7's DSPs, block RAM and URAM, X5's and X3Y3's URAM
 # A Pblock does not keep other cells out; each kernel instance goes in whole, its m_axi adapters included. Before
 # placement every Pblock is checked to hold its kernel's URAM, DSP and block RAM, so a misfit stops the build here
 # rather than hours later.
@@ -13,7 +13,8 @@
 # field mover filled 3 % of X0Y3's slices. Meow.
 # S8 (full_card_10): everything shifted right one step. full_card_9 left X8Y1 34 % and X9Y1 0 % of slices used while every
 # region X0..X7 was 92-100 %, and density's level-6 window sat in its corner. Density gains X4Y3..Y4, update_CU takes X7's
-# slices and DSPs in their place, and the WA mover's logic goes to X8..X9, keeping X7's block RAM and URAM. Meow.
+# slices in their place, and the WA mover's logic goes to X8..X9, keeping X7's DSPs, block RAM and URAM (X8..X9 have
+# no DSP; the WA mover needs 133, and update_CU's 281 fit X5..X6's). Meow.
 set NOMEM {^(SLICE|DSP)}
 set MEM   {^(RAMB|URAM)}
 set box {X0Y1:X3Y2 ALL X1Y3:X1Y3 ALL X2Y3:X2Y3 NORAMB X3Y3:X3Y3 NOURAM X4Y1:X4Y4 ALL X0Y3:X0Y3 NOMEM}
@@ -23,10 +24,11 @@ set LOGIC {^(SLICE|DSP|RAMB)}
 set SLICE {^SLICE}
 set URAM  {^URAM}
 set RAMB  {^RAMB}
+set NOSLICE {^(DSP|RAMB|URAM)}
 set kernel_pieces {
     efield_aie_CU_top_1        {X0Y4:X3Y4 ALL X0Y3:X0Y3 MEM X2Y3:X2Y3 RAMB}
-    update_CU_1                {X5Y1:X6Y4 LOGIC X7Y1:X7Y4 NOMEM}
-    hpwl_gradient_aie_CU_top_1 {X8Y1:X9Y4 ALL X7Y1:X7Y4 MEM X5Y1:X5Y4 URAM X3Y3:X3Y3 URAM}
+    update_CU_1                {X5Y1:X6Y4 LOGIC X7Y1:X7Y4 SLICE}
+    hpwl_gradient_aie_CU_top_1 {X8Y1:X9Y4 ALL X7Y1:X7Y4 NOSLICE X5Y1:X5Y4 URAM X3Y3:X3Y3 URAM}
 }
 set misfits {}
 foreach {kernel pieces} $kernel_pieces {
