@@ -258,3 +258,29 @@ clear, though. They are still the one lower-left window (PSS X0Y17 .. X34Y158), 
 along the top edge (Y277 .. Y332). WNS barely moved. Halving the gather's width did not move the lower-left window,
 which points to the packing (URAM 100 % against the PS corner) and the drain rather than to the gather. That is an
 inference from the placer's report, not a measured cause. Meow.
+
+### 8e. Shift right one step (2026-12-20, 1180c23, 6c94ff1)
+
+**Why.** Mark asked to spread density's bank columns away from the PS corner. Whole columns cannot move: a bank column is
+16 URAM, URAM exists only in the X1 and X3 columns of density's box, and no free 16-URAM block lies outside it (density
+136/156, field mover 16/34, WA mover 256/273). The free room in full_card_9 was slices, not URAM: every region X0..X7 had
+92-100 % of its slice sites used, while X8Y1 had 34 % and X9Y1 0 %. So S8 shifts every kernel right one step instead:
+density gains X4Y3..Y4, update_CU gives those up and takes X7's slices, and the WA mover's logic moves to X8..X9. X8..X9
+have no DSP sites, so the first attempt failed the floorplan check (WA mover DSP 133 > 0). 6c94ff1 leaves X7's DSPs,
+block RAM and URAM with the WA mover; update_CU's 281 DSPs fit in X5..X6 (656 there).
+
+**full_card_10** (place only, Default placer, FIELD_FROM_SOURCE=1, built from 6c94ff1):
+
+| | full_card_9 | full_card_10 |
+|---|---|---|
+| post-place WNS | -0.942 ns | -1.292 ns |
+| placer windows, all levels | 18 | 11 |
+| placer level-6 windows | 7: density 3 (lower-left, PSS X0Y17 .. X34Y158), field mover 4 (top edge) | 3: field mover 2 (top edge, X15..X60 Y268..Y332), density 1 (X10Y226 .. X44Y289) |
+
+The lower-left window that 2-lane gather could not move dropped to level 5 (North Global X0Y17 .. X17Y123, West Long
+X0Y17 .. X17Y103). Density has one new level-6 window higher up, across X1..X3 Y3 (its bank columns 0..2), led by
+`density_region` (33 %), the NoC port S07 (14 %) and `density_lane_2` (7 %). The field mover's `send_bands` still leads
+the top-edge windows, which now also take NoC ports S05/S11/S12. update_CU adds two level-5 windows near X7. WNS got 0.35 ns
+worse, and its path was not examined. So spreading the logic into the empty right side helps the corner but does not reach
+level 5 everywhere. The remaining level-6 windows sit on density's top-left bank columns and the field mover next to
+its shim, where the NoC ports also land. Meow.
