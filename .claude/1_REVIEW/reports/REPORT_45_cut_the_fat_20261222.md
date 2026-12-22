@@ -57,14 +57,34 @@ Saving is slices on full_card_10's measure. Cost is ms per placement iteration o
 | 1 | update_CU: 23 m_axi bundles -> 8 | ~23 K est (18.3 K SmartConnect + ~4.6 K adapters) | 15 x 512-bit cross-kernel links | +0.8 % cycles in RTL co-sim (ideal memory); on DDR up to ~20 % on STEP, est | in full_card_11; RTL co-sim PASS |
 | 2 | density: 4 lanes -> 2 | ~5 K est | half the lane-to-unit buses | deposit +5.5 ms at 250 MHz, est; gather unchanged | in full_card_11; RTL co-sim PASS |
 | 3 | kernel clock 250 -> 200 MHz | 0 | 0 (timing: WNS -0.66 -> about +0.34, est) | ~25 % on density and both movers | in full_card_11 |
-| 4 | update_CU scheduled for 250 MHz, not 400 | registers: HLS estimate -9 % FF, -7 % LUT | shorter pipelines, smaller enable nets | 0 (it runs at 200) | in full_card_11; Vivado number pending |
-| 5 | update_CU: a slot beat every 4 cycles, not 2 | HLS estimate -4 % FF, -108 DSP | little | COMBINE +3.4 ms per axis; STEP less, DDR-limited at ~3.8 cycles a beat, est | ready, held back |
+| 4 | update_CU scheduled for 250 MHz, not 400 | -24.9 K FF, -4.9 K LUT (Vivado OOC, at a beat every 4 cycles) | shorter pipelines, smaller enable nets | 0 (it runs at 200) | in full_card_11; full_card_11 itself uses a beat every 2 |
+| 5 | update_CU: a slot beat every 4 cycles, not 2 | -16.8 K FF, -9.0 K LUT, -108 DSP (Vivado OOC) | little | COMBINE +3.4 ms per axis; STEP less, DDR-limited at ~3.8 cycles a beat, est | ready, held back |
+| 7 | density scheduled for 200 MHz, not 300 | -23.5 K FF, -2.1 K LUT (Vivado OOC, 2 lanes) | shorter pipelines | 0 cycles a beat; no schedule margin at 200 MHz, 250 is the safer step | not in full_card_11 |
 | 6 | density bank columns: stall on a conflict in place of forwarding | up to ~4 K est | the 1.8 K-pin forwarding nets | depends on conflicts; not measured | not built |
 
 Not proposed: field lanes (the whole mover is 4.0 K slices), and moving the WA gradient to the PL (Mark, 2026-12-10).
 
 **Recommendation:** 1, 2, 3 and 4 together first. Cut 1 alone is worth more than all the others and costs the least.
-Hold 5 and 6 until a placement shows they are needed: 5 buys little and costs the most time.
+Then 7, which costs no
+throughput. Hold 5 and 6 until a placement shows they are needed.
+
+### Vivado out-of-context synthesis
+
+| kernel, variant | LUT | FF | SRL | RAMB36 / 18 | URAM | DSP |
+|---|---:|---:|---:|---|---:|---:|
+| update, 23 bundles, HLS 2.5 ns, beat every 4 | 153.1 K | 217.6 K | 25.5 K | 72 / 128 | 0 | 181 |
+| update, 23 bundles, HLS 4 ns, beat every 2 | 157.2 K | 209.6 K | 23.9 K | 72 / 128 | 0 | 281 |
+| update, 23 bundles, HLS 4 ns, beat every 4 | 148.1 K | 192.7 K | 22.2 K | 72 / 128 | 0 | 173 |
+| update, 8 bundles, HLS 2.5 ns, beat every 2 | 155.3 K | 229.0 K | 23.4 K | 72 / 128 | 0 | 281 |
+| update, 8 bundles, HLS 4 ns, beat every 4 | 137.5 K | 176.4 K | 16.5 K | 72 / 128 | 0 | 173 |
+| density, 2 lanes, HLS 3.33 ns | 125.3 K | 150.7 K | 17.7 K | 51 / 42 | 132 | 236 |
+| density, 2 lanes, HLS 5 ns | 123.2 K | 127.2 K | 14.8 K | 51 / 42 | 132 | 227 |
+
+Inside update_CU, 8 bundles save 10.6 K LUT and 16.4 K FF (4 ns, a beat every 4). The two baselines (update as in
+full_card_10, density with 4 lanes) were still in synthesis when this table was written.
+
+**The SmartConnects are gone:** full_card_11's linked block design (`dr.bd.tcl`) has none of full_card_10's 15
+`axi_ic_axi_noc_kernel0_*` instances.
 
 ## 3. Now vs proposed
 
