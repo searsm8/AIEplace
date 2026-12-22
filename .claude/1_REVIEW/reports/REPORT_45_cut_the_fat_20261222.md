@@ -143,7 +143,11 @@ the URAM's two ports. Goldens are unchanged.
 | run | change | placer | WNS | routed |
 |---|---|---|---|---|
 | full_card_10 (reference) | S8 | 3 level-6 windows | -0.66 (router estimate) | 1 net partly routed |
-| full_card_11 | cuts 1-4, place-only | pending | | |
+| full_card_11 | cuts 1-4, 200 MHz, place-only | no level-6 window; worst is level 5 (6 windows) | +0.040 setup after placement | routing this placement (`route_placed.tcl`) |
+| full_card_12 | same kernels and settings, full build | - | - | building |
+
+full_card_11 placed: 83,858 slices (74.6 %), 485 K registers, 364 K LUTs, 531 BRAM, 404 URAM (87 %), 650 DSP. Setup has no
+failing endpoint; hold is -0.180 ns on 883 endpoints, which the router normally repairs and is only a verdict after routing.
 
 ## 6. Getting the speed back, in order
 
