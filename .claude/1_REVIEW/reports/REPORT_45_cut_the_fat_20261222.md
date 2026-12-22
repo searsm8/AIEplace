@@ -1,0 +1,132 @@
+# REPORT #45: cut the fat (2026-12-22, in progress)
+
+**Goal (Mark, 2026-12-22):** get the full design (`pl/synth/full_card/`) completely routed on the VCK5000, at any clock it
+can hold, with an xclbin. Speed comes later; every cut lists what it costs.
+
+**State:** cuts 1-4 below are in the first build, `full_card_11` (place-only, build02), launched 16:43. No placement
+result yet. Follows [[REPORT_45_density_squeeze_20261209.md]] §8 (full_card_1..10).
+
+## 1. Where the area is
+
+Measured on full_card_10's placed checkpoint (device slices in use: about 106 K). A slice shared by several blocks is
+split between them by cell count. LUT cells are primitives before two of them share a LUT, so they exceed the
+utilization report's LUT column. SRL/RAM are LUTs used as memory.
+
+| block | slices | FF | LUT cells | SRL/RAM cells | DSP |
+|---|---:|---:|---:|---:|---:|
+| update_CU | 31.8 K | 242.9 K | 185.2 K | 76.0 K | 281 |
+| density_CU_top | 31.1 K | 187.8 K | 237.8 K | 32.6 K | ~429 |
+| **15 SmartConnects v++ added** | **18.3 K** | 135.5 K | 61.7 K | 45.1 K | 0 |
+| WA mover (hpwl_gradient_aie) | 15.6 K | 83.3 K | 98.3 K | 15.2 K | 133 |
+| field mover (efield_aie) | 4.0 K | 24.6 K | 21.3 K | 11.2 K | 0 |
+| platform + clocks + other | 4.8 K | 32.8 K | 25.1 K | 4.4 K | 0 |
+
+Every region from X1Y2 to X9Y4 is 90-100 % used except X9Y1 (57 %) and the bottom row's left end.
+
+Inside the kernels (slices):
+
+| process | slices | FF | LUT cells | note |
+|---|---:|---:|---:|---|
+| update: STEP datapath (`step_stage`) | 11.2 K | 86.9 K | 67.8 K | one enable net drives 15.3 K pins |
+| update: 23 m_axi adapters | 7.0 K | 52.8 K | 38.3 K | plus 31 K SRL/RAM cells |
+| density: 8 bank columns | 7.0 K | 50.7 K | 41.8 K | forwarding valid bits: 1.8 K pins each |
+| WA: scatter loop | 4.4 K | 20.6 K | 21.3 K | one 4.8 K-pin net |
+| update: COMBINE merge (`merge_stage`) | 3.9 K | 26.2 K | 20.3 K | |
+| density: 4 deposit/gather lanes | 3.9 K | 23.9 K | 39.5 K | one 3.2 K-pin stall net each |
+| density: 32 deposit units | ~3.9 K | ~16 K | ~35 K | 4 per lane-pair chain; half go with 2 lanes |
+| WA: gather beats | 2.8 K | 10.2 K | 18.4 K | |
+| update: STEP send | 2.4 K | 10.8 K | 17.9 K | |
+| density: cell FIFOs to the units | 2.3 K | 18.9 K | 11.6 K | the wide lane-to-unit buses |
+| update: COMBINE datapath | 2.0 K | 20.0 K | 9.1 K | |
+
+High-fanout nets (over 300 pins), count and total pins: update 704 / 450 K, density 269 / 159 K, WA 160 / 102 K, field
+88 / 48 K. Each SmartConnect adds another 14-18 K.
+
+**What no earlier report counted: the SmartConnects.** The kernels have 38 m_axi ports and the platform's NoC has 23
+slots for them. v++ filled the gap with 15 two-input SmartConnects, each 512 bits wide with a clock crossing. Together
+they are the third-largest block, and each one ties an update_CU port to a port of some other kernel, which pulls the
+two together across the die. Four of them (S05, S07, S11, S12) are named in the placer's level-6 windows.
+
+## 2. Ranked cuts
+
+Saving is slices on full_card_10's measure. Cost is ms per placement iteration on bigblue4 (344 K slot beats).
+"est" = arithmetic from cycle counts, not a card measurement.
+
+| # | cut | saves | wiring it removes | costs | status |
+|---|---|---:|---|---|---|
+| 1 | update_CU: 23 m_axi bundles -> 8 | ~23 K est (18.3 K SmartConnect + ~4.6 K adapters) | 15 x 512-bit cross-kernel links | STEP up to ~20 % slower, est | in full_card_11; RTL co-sim PASS |
+| 2 | density: 4 lanes -> 2 | ~5 K est | half the lane-to-unit buses | deposit +5.5 ms at 250 MHz, est; gather unchanged | in full_card_11; RTL co-sim running |
+| 3 | kernel clock 250 -> 200 MHz | 0 | 0 (timing: WNS -0.66 -> about +0.34, est) | ~25 % on density and both movers | in full_card_11 |
+| 4 | update_CU scheduled for 250 MHz, not 400 | registers: HLS estimate -9 % FF, -7 % LUT | shorter pipelines, smaller enable nets | 0 (it runs at 200) | in full_card_11; Vivado number pending |
+| 5 | update_CU: a slot beat every 4 cycles, not 2 | HLS estimate -4 % FF, -108 DSP | little | COMBINE +3.4 ms per axis; STEP less, DDR-limited at ~3.8 cycles a beat, est | ready, held back |
+| 6 | density bank columns: stall on a conflict in place of forwarding | up to ~4 K est | the 1.8 K-pin forwarding nets | depends on conflicts; not measured | not built |
+
+Not proposed: field lanes (the whole mover is 4.0 K slices), and moving the WA gradient to the PL (Mark, 2026-12-10).
+
+**Recommendation:** 1, 2, 3 and 4 together first. Cut 1 alone is worth more than all the others and costs the least.
+Hold 5 and 6 until a placement shows they are needed: 5 buys little and costs the most time.
+
+## 3. Now vs proposed
+
+**Cut 1: memory ports**
+
+```
+NOW                                                 PROPOSED
+update_CU   23 ports --+                            update_CU    8 ports --+
+density      4 ports --+--> 15 SmartConnects        density      4 ports --+
+field mover  4 ports --+    (18.3 K slices)         field mover  4 ports --+--> 23 NoC slots
+WA mover     7 ports --+         |                  WA mover     7 ports --+    one port each
+            38 ports        23 NoC slots                        23 ports
+```
+
+Inside update_CU, several arrays now share one 512-bit port, each on its own AXI channel:
+
+```
+gmem1  node x (read), force x, next node x        gmem5  gradient x, gradient y, preconditioner
+gmem2  the same for y                             gmem6  slot words, chunks, tables, norms
+gmem3  probe x, next gradient x, combined x       gmem7  movable (16 bit)
+gmem4  the same for y                             gmem8  fused ops (64 bit)
+```
+
+**Cut 2: density lanes**
+
+```
+NOW: 4 lanes, 4 slots of each beat                  PROPOSED: 2 lanes, 8 slots of each beat
+beat -> lane0 lane1 lane2 lane3                     beat -> lane0       lane1
+          |     |     |     |  a cell each/cycle              |           |    a cell each/cycle
+        units of 64 banks, 4 inputs                         units of 64 banks, 2 inputs
+deposit: 4 cycles a beat                            deposit: 8 cycles a beat
+gather:  8 cycles a beat (URAM has 2 ports)         gather:  8 cycles a beat (same)
+```
+
+## 4. Checks
+
+| check | cut 1 | cut 2 |
+|---|---|---|
+| `make -C pl test` | 9 of 9 PASS | 9 of 9 PASS |
+| check-iteration-update | 5 of 5 | n/a |
+| check-top-full-float (runs both cuts) | 5 of 5, 3 mutants caught | same run |
+| check-density-force, check-bin-density | n/a | 44 of 44 each |
+| check-density-chain | n/a | 3 of 3 |
+| check-efield-aie (field code unchanged) | 3 of 3 | same run |
+| RTL co-sim | PASS at 4 ns, beat every 2 and every 4 cycles | running |
+
+The co-sim vectors are too short to price a cut: II 2 and II 4 take the same 14,216 cycles.
+
+The 2-lane density needed two bench edits. The deposit bench wrote to a fourth producer that no longer exists (a crash),
+and the gather bench demanded bank conflicts that two lanes cannot cause; it now checks that no step needs more than
+the URAM's two ports. Goldens are unchanged.
+
+## 5. Runs
+
+| run | change | placer | WNS | routed |
+|---|---|---|---|---|
+| full_card_10 (reference) | S8 | 3 level-6 windows | -0.66 (router estimate) | 1 net partly routed |
+| full_card_11 | cuts 1-4, place-only | pending | | |
+
+## 6. Getting the speed back, in order
+
+Pending the first routed build.
+
+Tools: `pl/synth/full_card/ooc/` (area of one kernel at a given clock), `/pub/scratch/msears/cut_measure/` on build02
+(the full_card_10 measurement). Meow.
