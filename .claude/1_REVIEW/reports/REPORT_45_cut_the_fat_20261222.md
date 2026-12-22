@@ -143,11 +143,18 @@ the URAM's two ports. Goldens are unchanged.
 | run | change | placer | WNS | routed |
 |---|---|---|---|---|
 | full_card_10 (reference) | S8 | 3 level-6 windows | -0.66 (router estimate) | 1 net partly routed |
-| full_card_11 | cuts 1-4, 200 MHz, place-only | no level-6 window; worst is level 5 (6 windows) | +0.040 setup after placement | routing this placement (`route_placed.tcl`) |
-| full_card_12 | same kernels and settings, full build | - | - | building |
+| full_card_11 | cuts 1-4, 200 MHz, placed; then routed from the reopened checkpoint | no level-6 window; worst is level 5 (6 windows) | 0.000 setup, 0.000 hold, no failing endpoint | 834,437 of 834,438 nets, no overlaps; awaddr[1] unrouted |
+| full_card_12 | same kernels and settings, full build | same congestion report as full_card_11 | - | routing; no unrouted net after initial routing |
 
 full_card_11 placed: 83,858 slices (74.6 %), 485 K registers, 364 K LUTs, 531 BRAM, 404 URAM (87 %), 650 DSP. Setup has no
 failing endpoint; hold is -0.180 ns on 883 endpoints, which the router normally repairs and is only a verdict after routing.
+
+**The last net.** Both full_card_10 (awaddr[2]) and full_card_11 (awaddr[1]) left one net unrouted, on the same platform bus
+(`s_axi_ctrl_user` awaddr, from a locked platform register into our region). Both nets had been given the crossing tile
+INT_X6Y264. Moving the crossing is not a proven fix: full_card_10 with awaddr[2] moved to INT_X7Y258 (density_squeeze
+session, `route_fc10c.tcl`) then reported awaddr[18], and full_card_11 with everything else routed failed through three other tiles.
+full_card_12, routed inside the v++ flow instead of from a reopened checkpoint, passed initial routing without the warning.
+The cause is not known.
 
 ## 6. Getting the speed back, in order
 
