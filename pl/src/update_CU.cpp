@@ -43,32 +43,53 @@ extern "C" void update_CU(
         const pinrec::SlotWordBeat* slot_words, const pinrec::SlotConstants* slot_table, int num_table_rows,
         float step_length, float momentum_coeff, float lambda_area_coef, int precond_enabled, int step_from_norms,
         float* norms) {
-// gmem0, gmem19 and gmem22 carry descriptors, tables and scalars, never a stream: 16 beats in flight, not 256, so
-// their buffers fit in LUTRAM/SRL (top.cpp, ft_cu2). The streamed bundles keep the default. Meow.
-#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem0 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
-#pragma HLS INTERFACE m_axi port=owners        bundle=gmem0 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
-#pragma HLS INTERFACE m_axi port=fused_ops     bundle=gmem1 offset=slave
-#pragma HLS INTERFACE m_axi port=movable       bundle=gmem2 offset=slave
-#pragma HLS INTERFACE m_axi port=force_x       bundle=gmem3 offset=slave
-#pragma HLS INTERFACE m_axi port=force_y       bundle=gmem4 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_node_x    bundle=gmem5 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_node_y    bundle=gmem6 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_probe_x   bundle=gmem7 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_probe_y   bundle=gmem8 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_grad_x    bundle=gmem9 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_grad_y    bundle=gmem10 offset=slave
-#pragma HLS INTERFACE m_axi port=next_node_x   bundle=gmem11 offset=slave
-#pragma HLS INTERFACE m_axi port=next_node_y   bundle=gmem12 offset=slave
-#pragma HLS INTERFACE m_axi port=next_probe_x  bundle=gmem13 offset=slave
-#pragma HLS INTERFACE m_axi port=next_probe_y  bundle=gmem14 offset=slave
-#pragma HLS INTERFACE m_axi port=next_grad_x   bundle=gmem15 offset=slave
-#pragma HLS INTERFACE m_axi port=next_grad_y   bundle=gmem16 offset=slave
-#pragma HLS INTERFACE m_axi port=inv_precond   bundle=gmem17 offset=slave
-#pragma HLS INTERFACE m_axi port=slot_words    bundle=gmem18 offset=slave
-#pragma HLS INTERFACE m_axi port=slot_table    bundle=gmem19 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
-#pragma HLS INTERFACE m_axi port=norms         bundle=gmem22 offset=slave num_read_outstanding=2 max_read_burst_length=8 num_write_outstanding=2 max_write_burst_length=8
-#pragma HLS INTERFACE m_axi port=combined_x    bundle=gmem23 offset=slave
-#pragma HLS INTERFACE m_axi port=combined_y    bundle=gmem24 offset=slave
+// 8 bundles (23 until 2026-12-22; 51ac9d6's map, less its hpwl arrays). The full card has 23 NoC slots for the four
+// kernels' m_axi ports; at 38 ports v++ put a 512-bit SmartConnect with a clock crossing on 15 of them, 133 K FF in
+// full_card_10. The phases never overlap, so a bundle carries one array per role and phase. Arrays that different
+// processes stream at once sit on different channels: on one shared channel a full FIFO stalls the others' data
+// (pl/synth/update_ports). By phase:
+//
+//   bundle.ch   STEP                  COMBINE axis a
+//   gmem1.0     R cur_node_x          R force_x
+//   gmem1.1     W next_node_x
+//   gmem2.*     the same, y
+//   gmem3.0     R cur_probe_x         R next_grad_x (merge)
+//   gmem3.1     W next_probe_x        W combined_x
+//   gmem4.*     the same, y
+//   gmem5.0     R cur_grad_x          R cur_grad_x (x)
+//   gmem5.1     R cur_grad_y          R cur_grad_y (y)
+//   gmem5.2     W inv_precond         R inv_precond
+//   gmem6.0     R slot_words
+//   gmem6.1     R chunks, owners      R chunks, owners
+//   gmem6.2     R slot_table, norms; W norms
+//   gmem7       R movable (16 bits)   R movable
+//   gmem8       R fused_ops (64 bits) R fused_ops
+//
+// movable and fused_ops keep their own bundles: HLS 2022.2 bursts an array only if it is as wide as its bundle. Meow.
+#pragma HLS INTERFACE m_axi port=cur_node_x    bundle=gmem1 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=force_x       bundle=gmem1 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_node_x   bundle=gmem1 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_node_y    bundle=gmem2 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=force_y       bundle=gmem2 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_node_y   bundle=gmem2 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_probe_x   bundle=gmem3 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_grad_x   bundle=gmem3 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_probe_x  bundle=gmem3 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=combined_x    bundle=gmem3 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_probe_y   bundle=gmem4 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_grad_y   bundle=gmem4 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_probe_y  bundle=gmem4 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=combined_y    bundle=gmem4 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_grad_x    bundle=gmem5 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_grad_y    bundle=gmem5 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=inv_precond   bundle=gmem5 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=slot_words    bundle=gmem6 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem6 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=owners        bundle=gmem6 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=slot_table    bundle=gmem6 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=norms         bundle=gmem6 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=movable       bundle=gmem7 offset=slave
+#pragma HLS INTERFACE m_axi port=fused_ops     bundle=gmem8 offset=slave
 
     UpdateScalars step_scalars;
     step_scalars.step_length = step_length;

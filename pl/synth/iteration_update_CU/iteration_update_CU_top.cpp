@@ -1,7 +1,6 @@
 // iteration_update_CU_top.cpp -- standalone kernel top for the module's C-synthesis check (#45 step 6).
-// One m_axi bundle per per-slot array, since a pipelined beat reads up to 12 of them in one cycle; the
-// small descriptor and op tables share gmem0. Scalars on control. The DDR port budget beside
-// hpwl_gradient_CU is not decided (PLAN_47 item 8): this top measures the loops, not the platform. Meow.
+// The m_axi bundles are update_CU's 8 (pl/src/update_CU.cpp explains the map), so cosim/ exercises their sharing. Scalars
+// on control. Meow.
 
 #include "modules/iteration_update_CU.hpp"
 
@@ -22,30 +21,30 @@ extern "C" void iteration_update_CU_top(
         pinrec::SlotBeat* inv_precond,
         const pinrec::SlotWordBeat* slot_words, const pinrec::SlotConstants* slot_table, int num_table_rows,
         UpdateScalars scalars, float* norms) {
-#pragma HLS INTERFACE m_axi port=chunks      bundle=gmem0 offset=slave
-#pragma HLS INTERFACE m_axi port=owners      bundle=gmem0 offset=slave
-#pragma HLS INTERFACE m_axi port=fused_ops   bundle=gmem1 offset=slave
-#pragma HLS INTERFACE m_axi port=movable     bundle=gmem2 offset=slave
-#pragma HLS INTERFACE m_axi port=force_x     bundle=gmem3 offset=slave
-#pragma HLS INTERFACE m_axi port=force_y     bundle=gmem4 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_node_x  bundle=gmem5 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_node_y  bundle=gmem6 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_probe_x bundle=gmem7 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_probe_y bundle=gmem8 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_grad_x  bundle=gmem9 offset=slave
-#pragma HLS INTERFACE m_axi port=cur_grad_y  bundle=gmem10 offset=slave
-#pragma HLS INTERFACE m_axi port=next_node_x bundle=gmem11 offset=slave
-#pragma HLS INTERFACE m_axi port=next_node_y bundle=gmem12 offset=slave
-#pragma HLS INTERFACE m_axi port=next_probe_x bundle=gmem13 offset=slave
-#pragma HLS INTERFACE m_axi port=next_probe_y bundle=gmem14 offset=slave
-#pragma HLS INTERFACE m_axi port=next_grad_x bundle=gmem15 offset=slave
-#pragma HLS INTERFACE m_axi port=next_grad_y bundle=gmem16 offset=slave
-#pragma HLS INTERFACE m_axi port=inv_precond bundle=gmem17 offset=slave
-#pragma HLS INTERFACE m_axi port=slot_words  bundle=gmem18 offset=slave
-#pragma HLS INTERFACE m_axi port=slot_table  bundle=gmem19 offset=slave
-#pragma HLS INTERFACE m_axi port=norms       bundle=gmem22 offset=slave
-#pragma HLS INTERFACE m_axi port=combined_x  bundle=gmem23 offset=slave
-#pragma HLS INTERFACE m_axi port=combined_y  bundle=gmem24 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_node_x    bundle=gmem1 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=force_x       bundle=gmem1 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_node_x   bundle=gmem1 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_node_y    bundle=gmem2 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=force_y       bundle=gmem2 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_node_y   bundle=gmem2 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_probe_x   bundle=gmem3 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_grad_x   bundle=gmem3 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_probe_x  bundle=gmem3 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=combined_x    bundle=gmem3 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_probe_y   bundle=gmem4 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_grad_y   bundle=gmem4 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=next_probe_y  bundle=gmem4 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=combined_y    bundle=gmem4 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_grad_x    bundle=gmem5 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=cur_grad_y    bundle=gmem5 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=inv_precond   bundle=gmem5 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=slot_words    bundle=gmem6 channel=0 offset=slave
+#pragma HLS INTERFACE m_axi port=chunks        bundle=gmem6 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=owners        bundle=gmem6 channel=1 offset=slave
+#pragma HLS INTERFACE m_axi port=slot_table    bundle=gmem6 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=norms         bundle=gmem6 channel=2 offset=slave
+#pragma HLS INTERFACE m_axi port=movable       bundle=gmem7 offset=slave
+#pragma HLS INTERFACE m_axi port=fused_ops     bundle=gmem8 offset=slave
 
     iteration_update_CU(mode, axis, num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats, movable,
                         force_x, force_y, cur_node_x, cur_node_y, cur_probe_x, cur_probe_y, cur_grad_x, cur_grad_y,

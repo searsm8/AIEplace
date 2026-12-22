@@ -22,6 +22,7 @@ KERNEL_FREQ_HZ=${KERNEL_FREQ_HZ:-250000000}
 UPDATE_FREQ_HZ=${UPDATE_FREQ_HZ:-200000000}
 UPDATE_HLS_FREQ_HZ=${UPDATE_HLS_FREQ_HZ:-400000000}   # placer_pl's: deeper pipelines, every loop II = 1. Meow.
 DENSITY_HLS_FREQ_HZ=${DENSITY_HLS_FREQ_HZ:-300000000}
+UPDATE_DEFINES=${UPDATE_DEFINES:-}   # e.g. -DPL_UPDATE_BEAT_II=4: a slot beat every 4 cycles, half the DSPs. Meow.
 JOBS=${JOBS:-8}
 export XILINXD_LICENSE_FILE=${XILINXD_LICENSE_FILE:-2100@hacc-lic-01.inf.ethz.ch}
 PLATFORM=${PLATFORM:-/opt/xilinx/platforms/xilinx_vck5000_gen4x8_qdma_2_202220_1/xilinx_vck5000_gen4x8_qdma_2_202220_1.xpfm}
@@ -39,7 +40,7 @@ finish() { date > "$OUT/$1.done"; }
 
 if step xo_update; then
     "${VPP[@]}" -c --hls.jobs "$JOBS" -I "$REPO/pl/src" -k update_CU --hls.clock "$UPDATE_HLS_FREQ_HZ:update_CU" \
-        --hls.pre_tcl "$REPO/pl/synth/placer_pl/placer_hls_pre.tcl" "$REPO/pl/src/update_CU.cpp" -o "$OUT/update_CU.xo"
+        --hls.pre_tcl "$REPO/pl/synth/placer_pl/placer_hls_pre.tcl" $UPDATE_DEFINES "$REPO/pl/src/update_CU.cpp" -o "$OUT/update_CU.xo"
     finish xo_update
 fi
 # FIELD_FROM_SOURCE=1 compiles the field mover from this tree (the 12-18 lane links) instead of taking MOVERS'. Meow.

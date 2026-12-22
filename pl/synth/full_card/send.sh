@@ -12,7 +12,7 @@ git archive --format=tar $rev pl > $tmp/$name.tar
 echo "source: $rev (HEAD $(git rev-parse --short HEAD))"
 remote=/pub/scratch/msears/$name
 pass=""
-for var in CARD MOVERS AIE_LIBADF WA_NOC_QOS KERNEL_FREQ_HZ UPDATE_FREQ_HZ UPDATE_HLS_FREQ_HZ DENSITY_HLS_FREQ_HZ JOBS PLACE_ONLY PLACE_DIRECTIVE FIELD_FROM_SOURCE; do
+for var in CARD MOVERS AIE_LIBADF WA_NOC_QOS KERNEL_FREQ_HZ UPDATE_FREQ_HZ UPDATE_HLS_FREQ_HZ UPDATE_DEFINES DENSITY_HLS_FREQ_HZ JOBS PLACE_ONLY PLACE_DIRECTIVE FIELD_FROM_SOURCE; do
     [ -n "${!var:-}" ] && pass="$pass $var=${!var}"
 done
 timeout 60 ssh -o BatchMode=yes $host "mkdir -p $remote"
