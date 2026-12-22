@@ -20,12 +20,12 @@
 //
 // THE FAST DEPOSIT is a dataflow region, run once for the cells and once for the fillers:
 //   deal_slots     one 16-slot beat (x, y, footprint index) per cycle; slots dealt evenly to the producers
-//   produce x 4    one cell per cycle each: its window and its 4 + 4 overlap factors, a PreparedCell
+//   produce x 2    one cell per cycle each: its window and its 4 + 4 overlap factors, a PreparedCell
 //   units x 8      per producer, a chain of 8 bank-column units (#48 "send cells, not deposits"): unit c
 //                  passes the cell on and makes its at most 4 deposits, into banks 8c..8c+7, through FIFOs
-//                  that stay in that bank column (4 x 64 private FIFOs, none die wide)
+//                  that stay in that bank column (2 x 64 private FIFOs, none die wide)
 //   drain x 8      one process per bank column (drain_bank_column): each of its 8 banks takes one update per
-//                  cycle from the first of its 4 FIFOs that has one and does its read-add-write, with forwarding
+//                  cycle from the first of its 2 FIFOs that has one and does its read-add-write, with forwarding
 // The region ends when every bank has seen every producer's `last`: that is the overflow barrier.
 //
 // FORWARDING: a bank's read-add-write spans several pipeline stages, so an update one cycle after
@@ -116,8 +116,9 @@ typedef uint64_t rho_word;
 constexpr int WINDOW         = densrec::WINDOW_BINS;           // 4: bins per axis a fast footprint spans
 #ifndef BIN_PRODUCERS
 // 4, not 8 (#48, 2026-11-13): at 8 the producer -> bank crossbar (8 x 64 FIFOs, 49 bits each, to banks pinned on
-// the URAM columns) routed at congestion level 7 and WNS -1.0 ns alone at 250 MHz. Meow.
-#define BIN_PRODUCERS 4
+// the URAM columns) routed at congestion level 7 and WNS -1.0 ns alone at 250 MHz. 2, not 4 (#45 cut the fat,
+// 2026-12-22): the gather forms 2 cells a cycle at either count, so only the deposit slows, 4 -> 8 cycles a beat. Meow.
+#define BIN_PRODUCERS 2
 #endif
 constexpr int PRODUCERS      = BIN_PRODUCERS;
 constexpr int SLOTS_PER_DEAL = pinrec::LANES / PRODUCERS;      // slots of a beat each producer gets
@@ -130,7 +131,7 @@ constexpr int BANK_FIFO_DEPTH = 8;
 constexpr int SLOT_BEATS_MAX = 1 << 20;                        // tripcount hint only
 static_assert(WINDOW <= BANK_SIDE, "a window must land in distinct banks");
 static_assert(SLOTS_PER_DEAL * PRODUCERS == pinrec::LANES, "a beat must deal evenly");
-static_assert(PRODUCERS == 4 || PRODUCERS == 8, "deposit_region calls 4 or 8 producers");
+static_assert(PRODUCERS == 2, "deposit_region and density_region call 2 lanes");
 static_assert(BANK_WORDS <= 65536, "BankUpdate.addr is 16 bits");
 // One beat is 16 rows of one column: rows 16k..16k+7 at address 2k and rows 16k+8..16k+15 at 2k+1 of
 // the same 8 banks, so load_base and drain move a beat per cycle with two accesses per bank. Meow.
@@ -693,14 +694,6 @@ static void deposit_region(const pinrec::SlotBeat* pos_x_DDR, const pinrec::Slot
                edges_FIFO, table_FIFO, slot_FIFO);
     BIN_DENSITY_LANE(0)
     BIN_DENSITY_LANE(1)
-    BIN_DENSITY_LANE(2)
-    BIN_DENSITY_LANE(3)
-#if BIN_PRODUCERS > 4
-    BIN_DENSITY_LANE(4)
-    BIN_DENSITY_LANE(5)
-    BIN_DENSITY_LANE(6)
-    BIN_DENSITY_LANE(7)
-#endif
     drain_bank_column<0>(bank_FIFO[0], rho_URAM);
     drain_bank_column<1>(bank_FIFO[1], rho_URAM);
     drain_bank_column<2>(bank_FIFO[2], rho_URAM);

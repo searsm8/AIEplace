@@ -1,16 +1,16 @@
-// cosim_tb.cpp -- RTL co-simulation bench for bin_density_CU: 8 producers, 64 banks, forwarding (#48).
+// cosim_tb.cpp -- RTL co-simulation bench for bin_density_CU: PRODUCERS producers (2 since 2026-12-22), 64 banks, forwarding (#48).
 //
 // drain_banks reads a bank word, adds, and writes it back several cycles later, so an update that hits
-// the same word inside that window must get the sum through the forwarding registers. A beat deals lanes
-// 2p, 2p+1 to producer p, so the bench builds one cell list per producer and lays producer p's j-th cell
-// at beat j / 2, lane 2p + j % 2. The lists are ../../bin_density_banked/cosim/cosim_tb.cpp's, built to
+// the same word inside that window must get the sum through the forwarding registers. A beat deals
+// S = SLOTS_PER_DEAL lanes from S * p on to producer p, so the bench builds one cell list per producer and lays
+// producer p's j-th cell at beat j / S, lane S * p + j % S. The lists are ../../bin_density_banked/cosim/cosim_tb.cpp's, built to
 // re-hit bank words ACROSS producers:
-//   distance 1   producers 0..5, 64 cells each at ONE position: the same 16 bank words every update
+//   distance 1   the first 6 producers, 64 cells each at ONE position: the same 16 bank words every update
 //   distance k   for k = 2..8, 48 cells each cycling k positions 8 bins apart (same banks, different
 //                addresses), phase-shifted per producer
 // Producer 0 fills every slot: it has the banks' priority, so while its FIFOs hold updates its banks see
 // an unbroken distance-k stream. Producer p >= 1 leaves every (p+1)th slot NO_DEPOSIT, so once producer 0
-// moves on the pick interleaves producers 1..5 at those distances. Then a random tail of unequal length
+// moves on the pick interleaves the others at those distances. Then a random tail of unequal length
 // per producer (300 .. 0 cells, NO_DEPOSIT mixed in, some clipped at the die edge), so the `last`s reach
 // the banks at very different times; one macro on the slow path. The filler region repeats the
 // distance-1 pile-up on every producer, then random fillers. A fixed base under all of it.
@@ -47,7 +47,7 @@ constexpr uint32_t FILLER = 3, MACRO = 4;
 
 struct Cell { float x, y; uint32_t footprint; };
 
-// Lay per-producer lists out as beats from `first_beat`: producer p's j-th cell at lane 2p + j % 2. Meow.
+// Lay per-producer lists out as beats from `first_beat`: producer p's j-th cell at lane S * p + j % S. Meow.
 static int lay_out(const std::vector<std::vector<Cell>>& lists, int first_beat, std::vector<Cell>& slots) {
     size_t longest = 0;
     for (const auto& list : lists) longest = std::max(longest, list.size());
@@ -86,7 +86,7 @@ static int check_grid(int grid, std::mt19937& rng) {
         for (int i = 0; i < TAIL_CELLS[p]; i++)
             cells[p].push_back(Cell{unit(rng) * (die + 4.0f) - 6.0f, unit(rng) * (die + 4.0f) - 6.0f,
                                     i % 9 == 4 ? densrec::NO_DEPOSIT : (uint32_t)(i % 3)});
-    cells[3].push_back(Cell{70.0f, 30.0f, MACRO});
+    cells[PRODUCERS - 1].push_back(Cell{70.0f, 30.0f, MACRO});
     for (int p = 0; p < PRODUCERS; p++) {
         for (int i = 0; i < 16; i++) fillers[p].push_back(Cell{100.3f, 60.7f, FILLER});
         for (int i = 0; i < 2 * p; i++) fillers[p].push_back(Cell{unit(rng) * (die - 6.0f), unit(rng) * (die - 6.0f), FILLER});
