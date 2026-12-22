@@ -57,9 +57,8 @@ if step xo_density; then
         "$REPO/pl/synth/density_CU/density_CU_top.cpp" -o "$OUT/density_CU_top.xo"
     finish xo_density
 fi
-PLACE_PROPS=()
-# PLACE_ONLY=1 stops after place_design with a checkpoint and congestion reports in impl_1 (place_only.tcl). Meow.
-[[ -n ${PLACE_ONLY:-} ]] && PLACE_PROPS=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.POST=$HERE/place_only.tcl")
+# Every run leaves a placed checkpoint and congestion reports in impl_1; PLACE_ONLY=1 stops there. Meow.
+PLACE_PROPS=(--vivado.prop "run.impl_1.STEPS.PLACE_DESIGN.TCL.POST=$HERE/place_$([[ -n ${PLACE_ONLY:-} ]] && echo only || echo reports).tcl")
 # full_card_1/2 placed with the default directive and piled density's gather into X0..X2 Y1..Y2 (placer level 6), as
 # placer_pl try 5 did before AltSpreadLogic_high. PLACE_DIRECTIVE=Default restores Vivado's default placer. Meow.
 PLACE_DIRECTIVE=${PLACE_DIRECTIVE:-AltSpreadLogic_high}
