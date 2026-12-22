@@ -54,8 +54,8 @@ Saving is slices on full_card_10's measure. Cost is ms per placement iteration o
 
 | # | cut | saves | wiring it removes | costs | status |
 |---|---|---:|---|---|---|
-| 1 | update_CU: 23 m_axi bundles -> 8 | ~23 K est (18.3 K SmartConnect + ~4.6 K adapters) | 15 x 512-bit cross-kernel links | STEP up to ~20 % slower, est | in full_card_11; RTL co-sim PASS |
-| 2 | density: 4 lanes -> 2 | ~5 K est | half the lane-to-unit buses | deposit +5.5 ms at 250 MHz, est; gather unchanged | in full_card_11; RTL co-sim running |
+| 1 | update_CU: 23 m_axi bundles -> 8 | ~23 K est (18.3 K SmartConnect + ~4.6 K adapters) | 15 x 512-bit cross-kernel links | +0.8 % cycles in RTL co-sim (ideal memory); on DDR up to ~20 % on STEP, est | in full_card_11; RTL co-sim PASS |
+| 2 | density: 4 lanes -> 2 | ~5 K est | half the lane-to-unit buses | deposit +5.5 ms at 250 MHz, est; gather unchanged | in full_card_11; RTL co-sim PASS |
 | 3 | kernel clock 250 -> 200 MHz | 0 | 0 (timing: WNS -0.66 -> about +0.34, est) | ~25 % on density and both movers | in full_card_11 |
 | 4 | update_CU scheduled for 250 MHz, not 400 | registers: HLS estimate -9 % FF, -7 % LUT | shorter pipelines, smaller enable nets | 0 (it runs at 200) | in full_card_11; Vivado number pending |
 | 5 | update_CU: a slot beat every 4 cycles, not 2 | HLS estimate -4 % FF, -108 DSP | little | COMBINE +3.4 ms per axis; STEP less, DDR-limited at ~3.8 cycles a beat, est | ready, held back |
@@ -109,9 +109,10 @@ gather:  8 cycles a beat (URAM has 2 ports)         gather:  8 cycles a beat (sa
 | check-density-force, check-bin-density | n/a | 44 of 44 each |
 | check-density-chain | n/a | 3 of 3 |
 | check-efield-aie (field code unchanged) | 3 of 3 | same run |
-| RTL co-sim | PASS at 4 ns, beat every 2 and every 4 cycles | running |
+| RTL co-sim | PASS at 4 ns, beat every 2 and every 4 cycles | PASS, deposit and gather |
 
-The co-sim vectors are too short to price a cut: II 2 and II 4 take the same 14,216 cycles.
+Same vectors, 4 ns, a beat every 2 cycles: 14,105 cycles with 23 bundles, 14,216 with 8 (+0.8 %). Co-sim memory is
+ideal, so DDR may cost more. The vectors are too short to price cut 5: II 2 and II 4 both take 14,216 cycles.
 
 The 2-lane density needed two bench edits. The deposit bench wrote to a fourth producer that no longer exists (a crash),
 and the gather bench demanded bank conflicts that two lanes cannot cause; it now checks that no step needs more than
