@@ -4,7 +4,7 @@
 checked as far as possible without the card, and a card run ready to launch.
 
 **Result:** the host is written and passes end to end against g++ models of the four kernels. No kernel change is needed.
-**Nothing here has run on the card**, and the xclbin itself has not been read yet: build02 needs Mark's login.
+**Nothing here has run on the card**, because vck has no XRT driver loaded (2026-12-23, below). The xclbin is staged and checked.
 
 | check, 2026-12-23, WSL, g++ kernel models, grid 1024 | result |
 |---|---|
@@ -42,7 +42,7 @@ words where ours has 9. One chunk works either way; with more, every chunk after
 big enough to show it. The host now writes that kernel its own descriptors, and `slot_capacity` cuts fft_a in 2 so the
 cheap tests cover it (mutant `wa_chunk_stride`).
 
-Not checked against the xclbin's metadata yet. The host refuses to run if `update_CU` or `density_CU_top` has another
+Checked against the xclbin's metadata 2026-12-23: all four signatures match the binding tables in order, name and type. The host refuses to run if `update_CU` or `density_CU_top` has another
 argument count than its table. For the two AIE movers, compare `stage_host.sh`'s printout with `placer_pl_loop.cpp`.
 
 ## 3. What is compared, and how closely
@@ -99,7 +99,13 @@ for after the first measurement.
 - `stage_host.sh` has not been run (syntax checked only). `run_card.sh` was rehearsed on the models with a stub reset, up to
   its fft_a steps; its adaptec1 and bigblue4 steps were not.
 - Anything on the card: XRT buffer placement, clocks, both AIE graphs together under the full loop.
-- The xclbin's hash and metadata, and the durable copy (needs build02).
+- **Blocked 2026-12-23 19:52:** vck (rebooted 15:19) has neither `xocl` nor `xclmgmt` loaded, so XRT finds 0 devices.
+  All cards are on PCIe; the modules are installed for the running kernel. `coyote_driver` holds the other VCK5000 (e1)
+  and another user is logged in, so loading the XRT driver is not ours to decide. `run_card.sh` now stops, without a
+  reset, when no driver is bound to its card. The hosts compile on vck.
+
+Done 2026-12-23: the xclbin's sha256 matches at the source and in the durable copy `~/full_card_host/full_card.xclbin`.
+Its clock table lists only the shell's 299 and 499 MHz clocks; the routed timing report has the generated 200 MHz clock.
 - bigblue4 beyond 1 iteration, adaptec1 beyond 10. No design has converged on the device loop yet: fft_a cannot at grid 1024,
   and adaptec1 takes about 30 s an iteration on the models.
 Meow.

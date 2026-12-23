@@ -28,6 +28,9 @@ BUILD=$KIT/host/sw_flat/build
 mkdir -p "$RUN"
 exec > >(tee "$RUN/summary.log") 2>&1
 
+# No driver on the card: stop here, with nothing to reset. xbutil exits 0 even when it finds no device. Meow.
+[[ -e /sys/bus/pci/devices/$XRT_DEVICE_BDF/driver ]] \
+    || { echo "FAIL: no driver is bound to $XRT_DEVICE_BDF (xocl not loaded?); nothing was run"; exit 1; }
 echo "$XCLBIN_SHA256  $XCLBIN" | sha256sum -c - || { echo "FAIL: not full_card_12's xclbin"; exit 1; }
 timeout 900 make -C "$KIT/host/sw_flat" -j16 full-card-xrt WA_MOVER_SRC="$BUILD/wa_mover_src" \
     HLS_INC="${HLS_INC:-$KIT/hls_include}" > "$RUN/build.log" 2>&1 || { echo "FAIL: build of the hosts ($RUN/build.log)"; exit 1; }
