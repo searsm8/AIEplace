@@ -1,11 +1,11 @@
 # claude/cut-the-fat-423901 (#45)
 
-**State (2026-12-22):** full_card_10's area measured. 15 SmartConnects that v++ added are the third-largest block (18.3 K
-slices). Cut 1 (update_CU 23 -> 8 m_axi bundles, fd9d801) and cut 2 (density 4 -> 2 lanes, c8411bf) are committed; both pass their
-C gates and RTL co-sim. full_card_11 (cuts 1-4, 200 MHz) placed: worst congestion level 5 (full_card_10: level 6), setup +0.040 ns
-before routing. Routed from its checkpoint: one net short (platform bus awaddr[1]), setup and hold 0.000 ns, no failing path.
-**Next:** full_card_12 (same settings, full build) routed every net at 200 MHz: setup +0.027, hold 0.000 ns (router estimate). Signoff timing and
-the xclbin are not written: build02 ran out of memory at about 02:00 on 12-23 and the job crawls. Its route is not saved to disk yet.
+**State (2026-12-23):** the full design is routed. full_card_12: 834,438 of 834,438 nets, 200 MHz, setup +0.005 ns, hold 0.000 ns, no
+failing endpoint (signoff), xclbin written. Four cuts did it: update_CU 23 -> 8 memory ports (removes 15 SmartConnects), density
+4 -> 2 lanes, 250 -> 200 MHz, update_CU scheduled for 250 not 400 MHz. Results stay bit-exact against the C gates and RTL co-sim.
+**Next:** a host program for full_card, then the card run. Speed list, in order: report section 6.
 **Waiting on Mark:** nothing.
-**Card queue:** nothing.
+**Card queue:** full_card_12 smoke run, once a host exists. xclbin on build02:
+`/pub/scratch/msears/full_card_12/build/full_card.xclbin` (sha256 `186791292d2ae397bdea8fd9807b810cc735f7df27d2b4e98bd6f82b7c494e9e`).
+Want: every kernel finishes and matches the golden, then ms per phase. Its field mover is built from this branch, not the card-tested run 8.
 **Evidence:** [[REPORT_45_cut_the_fat_20261222.md]]
