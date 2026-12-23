@@ -17,6 +17,9 @@
 #ifdef PL_WA_FIXED
 #include "wa_fixed_device.hpp"
 #endif
+#ifdef FULL_CARD
+#include "wa_mover_model.hpp"
+#endif
 
 #ifdef PLACER_PL_XRT
 #include "xrt/xrt_bo.h"
@@ -48,7 +51,18 @@ namespace {
 using pinrec::LANES;
 using pinrec::SlotBeat;
 
-enum Kernel { K_PLACER, K_HPWL, K_DENSITY, K_FIELD, NUM_KERNELS };
+// K_HPWL_Y: FULL_CARD's y launch of the gradient kernel, an xrt::run of its own so it can wait in the queue. Meow.
+enum Kernel { K_PLACER, K_HPWL, K_DENSITY, K_FIELD, K_HPWL_Y, NUM_KERNELS };
+#ifdef FULL_CARD
+constexpr int HPWL_LAUNCHES = 2;
+constexpr const char* KERNEL_NAMES[NUM_KERNELS] = {"update_CU", "hpwl_gradient_aie_CU_top", "density_CU_top", "efield_aie_CU_top",
+                                                   "hpwl_gradient_aie_CU_top"};
+#else
+constexpr int HPWL_LAUNCHES = 1;
+constexpr const char* KERNEL_NAMES[NUM_KERNELS] = {"update_CU", "hpwl_gradient_pl", "density_CU_top", "efield_CU_top", nullptr};
+#endif
+constexpr const char* KERNEL_LABELS[NUM_KERNELS] = {"update", "gradient", "density", "field", "gradient"};   // PlacerPlLoop::lockstep
+Kernel hpwl_kernel(int axis) { return axis ? K_HPWL_Y : K_HPWL; }
 Kernel kernel_of(Stage stage)
 {
     switch (stage) {
@@ -67,10 +81,12 @@ enum Buffer : int {
     CHUNKS, GROUP_ENDS, RECORDS, MACRO_BEATS, MACRO_OFFSETS, OFFSET_TABLE, EXP_LUT, HPWL_TOTALS, OWNERS, FUSED_OPS,
     MOVABLE, FORCE_X, FORCE_Y, ZERO_FORCE, INV_PRECOND, SLOT_WORDS, SLOT_TABLE, NORMS, SCRATCH_X, SCRATCH_Y,
     FOOTPRINT_IDX, SLOW_SLOTS, FOOTPRINTS, FIXED_BASE, OVERFLOW_EXCESS, FIELD,
-    RHO_VIEW, SCRATCH_VIEW, EX_VIEW, EY_VIEW, STATE_BASE,
+    RHO_VIEW, SCRATCH_VIEW, EX_VIEW, EY_VIEW,
+    WA_CHUNKS_X, WA_CHUNKS_Y, OFFSET_TABLE_Y, HPWL_TOTAL_Y,   // FULL_CARD: the one-axis gradient kernel's
+    STATE_BASE,
     NUM_BUFFERS = STATE_BASE + 2 * NUM_FIELDS
 };
-constexpr Buffer FIRST_VIEW = RHO_VIEW;
+bool is_view(Buffer b) { return b >= RHO_VIEW && b <= EY_VIEW; }
 Buffer state_buffer(int set, int field) { return Buffer(STATE_BASE + set * NUM_FIELDS + field); }
 
 constexpr int MODE_DEPOSIT_ARG = MODE_DEPOSIT, MODE_GATHER_ARG = MODE_GATHER;   // density_CU_top.cpp's modes
@@ -79,6 +95,7 @@ constexpr int MODE_DEPOSIT_ARG = MODE_DEPOSIT, MODE_GATHER_ARG = MODE_GATHER;   
 
 struct PlacerPlLoop::Args {
     int phase_mask = 0;
+    int axis = 0;                            // the FULL_CARD gradient launch's
     float inv_gamma = 0, inv_lut_step = 0;   // the float gradient CU
     pinrec::WaFixedScalars wa{};             // the R24n36 one
     plalgo::UpdateScalars step{};
@@ -115,6 +132,20 @@ auto placer_arguments(const Args& a, const Constants& c, Ref&& ref)   // pl/src/
         ref(NORMS));
 }
 
+#ifdef FULL_CARD
+// hpwl_gradient_aie_CU_top at af43960 (pl/synth/full_card/build.sh's MOVERS): args 0-15, one axis; its 8 AIE streams
+// follow and are wired by the link. Chunk descriptors in that commit's layout (WaMoverChunkDesc). Meow.
+template <class Ref>
+auto hpwl_arguments(const Args& a, const Constants& c, Ref&& ref)
+{
+    auto next = [&](int field) { return ref(state_buffer(1 - a.current_set, field + a.axis)); };
+    return std::make_tuple(
+        ref(a.axis ? WA_CHUNKS_Y : WA_CHUNKS_X), ref(GROUP_ENDS), c.num_chunks, ref(RECORDS), next(PROBE_X),
+        ref(MACRO_BEATS), ref(MACRO_OFFSETS), ref(a.axis ? OFFSET_TABLE_Y : OFFSET_TABLE),
+        a.axis ? c.offset_table_size_y : c.offset_table_size_x, ref(EXP_LUT), c.lut_size, next(GRAD_X), c.offset_bits,
+        a.inv_gamma, a.inv_lut_step, ref(a.axis ? HPWL_TOTAL_Y : HPWL_TOTALS));
+}
+#else
 // pl/src/hpwl_gradient_pl.cpp: the next probe positions into the next gradient. Meow.
 template <class Ref>
 auto hpwl_arguments(const Args& a, const Constants& c, Ref&& ref)
@@ -134,6 +165,7 @@ auto hpwl_arguments(const Args& a, const Constants& c, Ref&& ref)
 #endif
         std::make_tuple(next(PROBE_X), next(PROBE_Y), next(GRAD_X), next(GRAD_Y), ref(HPWL_TOTALS)));
 }
+#endif
 
 // pl/synth/density_CU/density_CU_top.cpp: the next probe positions (STEP wrote them); chunks' first num_chunks entries
 // are the x axis's, whose slot offsets are both axes'. Meow.
@@ -162,6 +194,11 @@ void for_each_kernel_arguments(const Args& a, const Constants& c, F&& f)
     auto id = [](Buffer b) { return b; };
     f(K_PLACER, placer_arguments(a, c, id));
     f(K_HPWL, hpwl_arguments(a, c, id));
+#ifdef FULL_CARD
+    Args y = a;
+    y.axis = 1;
+    f(K_HPWL_Y, hpwl_arguments(y, c, id));
+#endif
     f(K_DENSITY, density_arguments(a, c, id));
     f(K_FIELD, field_arguments(a, c, id));
 }
@@ -190,6 +227,7 @@ public:
     virtual void start(Kernel kernel) = 0;
     virtual void wait(Kernel kernel) = 0;
     long stream_faults = 0;   // the model's AIE stand-in only
+    long lockstep_launches = 0, lockstep_failures = 0;   // LockstepBackend only
 };
 
 namespace {
@@ -210,7 +248,7 @@ class ModelBackend : public Backend {
     Args args;
     Constants constants;
     HostRef ref(Buffer b) {
-        if (b >= FIRST_VIEW && b < STATE_BASE) return HostRef{memory[parent_of[b]].data() + offset_of[b] / sizeof(SlotBeat)};
+        if (is_view(b)) return HostRef{memory[parent_of[b]].data() + offset_of[b] / sizeof(SlotBeat)};
         return HostRef{memory[b].data()};
     }
 public:
@@ -224,7 +262,11 @@ public:
     void start(Kernel kernel) override {
         auto r = [&](Buffer b) { return ref(b); };
         if (kernel == K_PLACER) std::apply(::update_CU, placer_arguments(args, constants, r));   // the kernel, not this namespace
+#ifdef FULL_CARD
+        else if (kernel == K_HPWL || kernel == K_HPWL_Y) std::apply(wa_mover_model, hpwl_arguments(args, constants, r));
+#else
         else if (kernel == K_HPWL) std::apply(hpwl_gradient_pl, hpwl_arguments(args, constants, r));
+#endif
         else if (kernel == K_DENSITY) std::apply(density_CU_top, density_arguments(args, constants, r));
         else stream_faults += efield_model(static_cast<SlotBeat*>(ref(FIELD).data), constants.forward_scale);
     }
@@ -235,7 +277,6 @@ public:
 // The four kernels of placer_pl.xclbin. XRT_DEVICE_BDF picks the card (vck: device 0 is a U55C); under
 // XCL_EMULATION_MODE it is the emulator. Every scalar is its own port (sw_emu cannot pass a struct). Meow.
 class XrtBackend : public Backend {
-    static constexpr const char* NAMES[NUM_KERNELS] = {"update_CU", "hpwl_gradient_pl", "density_CU_top", "efield_CU_top"};
     xrt::device device;
     xrt::uuid uuid;
     xrt::kernel kernels[NUM_KERNELS];
@@ -247,16 +288,17 @@ public:
           uuid(device.load_xclbin(xclbin)) {
         const xrt::xclbin info(xclbin);
         for (int k = 0; k < NUM_KERNELS; k++) {
-            kernels[k] = xrt::kernel(device, uuid, NAMES[k]);
+            if (k == K_HPWL_Y && HPWL_LAUNCHES == 1) continue;
+            kernels[k] = xrt::kernel(device, uuid, KERNEL_NAMES[k]);
             runs[k] = xrt::run(kernels[k]);
         }
         // The all-m_axi kernels: the binding table must have every argument. Meow.
         for_each_kernel_arguments(Args{}, constants, [&](Kernel k, auto&& table) {
-            if (k == K_FIELD) return;
+            if (k == K_FIELD || (HPWL_LAUNCHES == 2 && (k == K_HPWL || k == K_HPWL_Y))) return;   // the AIE movers have streams too
             const int table_size = (int)std::tuple_size_v<std::decay_t<decltype(table)>>;
-            const int kernel_args = (int)info.get_kernel(NAMES[k]).get_num_args();
+            const int kernel_args = (int)info.get_kernel(KERNEL_NAMES[k]).get_num_args();
             if (kernel_args != table_size) {
-                fprintf(stderr, "placer_pl_loop: %s's %s has %d arguments, the binding table %d\n", xclbin.c_str(), NAMES[k],
+                fprintf(stderr, "placer_pl_loop: %s's %s has %d arguments, the binding table %d\n", xclbin.c_str(), KERNEL_NAMES[k],
                         kernel_args, table_size);
                 exit(2);
             }
@@ -281,19 +323,112 @@ public:
         auto r = [&](Buffer b) { return bos[b]; };
         auto set = [&](auto&& table) { for_each_indexed(table, [&](int index, auto& value) { runs[kernel].set_arg(index, value); }); };
         if (kernel == K_PLACER) set(placer_arguments(a, c, r));
-        else if (kernel == K_HPWL) set(hpwl_arguments(a, c, r));
+        else if (kernel == K_HPWL || kernel == K_HPWL_Y) set(hpwl_arguments(a, c, r));
         else if (kernel == K_DENSITY) set(density_arguments(a, c, r));
         else set(field_arguments(a, c, r));
     }
     void start(Kernel kernel) override { runs[kernel].start(); }
     void wait(Kernel kernel) override {
         if (runs[kernel].wait(std::chrono::milliseconds(20000)) != ERT_CMD_STATE_COMPLETED) {
-            fprintf(stderr, "placer_pl_loop: %s did not finish in 20 s\n", NAMES[kernel]);
+            fprintf(stderr, "placer_pl_loop: %s did not finish in 20 s\n", KERNEL_NAMES[kernel]);
             exit(3);
         }
     }
 };
 #endif
+
+// PlacerPlLoop::lockstep. The loop's memory is the model's; before a checked launch the device's copy of every buffer
+// the kernel is given is overwritten with it, and after it every one of them is compared, so a stray write shows
+// too. Not compared: the padding slots of the borrowed copies' rows, where STEP writes whatever its ring last held
+// (no pin reads them). One launch in flight at a time (serial_gradient). Meow.
+class LockstepBackend : public Backend {
+    std::unique_ptr<Backend> device;
+    ModelBackend model;
+    std::string label;
+    Mutant mutant;
+    const std::vector<sw_flat::SlotRole>& role;
+    size_t buffer_bytes[NUM_BUFFERS] = {};
+    std::vector<Buffer> bound;
+    bool on_device = false;
+
+    std::vector<uint32_t> words(Backend& from, Buffer b) {
+        std::vector<uint32_t> out((buffer_bytes[b] + 3) / 4);
+        from.read(b, out.data(), buffer_bytes[b]);
+        return out;
+    }
+    void compare_field() {
+        for (Buffer view : {RHO_VIEW, EX_VIEW, EY_VIEW}) {   // SCRATCH is the solve's own
+            const std::vector<uint32_t> got = words(*device, view), want = words(model, view);
+            double err = 0, norm = 0;
+            for (size_t i = 0; i < want.size(); i++) {
+                float g, w;
+                std::memcpy(&g, &got[i], 4); std::memcpy(&w, &want[i], 4);
+                err += std::isfinite(g) ? ((double)g - w) * ((double)g - w) : INFINITY;
+                norm += (double)w * w;
+            }
+            const double rel_rms = std::sqrt(err / norm);
+            const bool ok = view == RHO_VIEW ? got == want : rel_rms < LOCKSTEP_FIELD_BOUND;
+            printf("%s [K] %-24s %s: rel_rms %.3e (%s)\n", ok ? "ok  " : "FAIL", KERNEL_NAMES[K_FIELD],
+                   view == RHO_VIEW ? "rho" : view == EX_VIEW ? "Ex" : "Ey", rel_rms, view == RHO_VIEW ? "untouched" : "bound 2e-05");
+            lockstep_failures += !ok;
+        }
+    }
+    void compare_bits(Kernel kernel) {
+        long differ = 0, total = 0;
+        for (Buffer b : bound) {
+            const std::vector<uint32_t> got = words(*device, b), want = words(model, b);
+            const bool probe = b >= STATE_BASE && ((b - STATE_BASE) % NUM_FIELDS == PROBE_X || (b - STATE_BASE) % NUM_FIELDS == PROBE_Y);
+            long here = 0;
+            double worst = 0;
+            for (size_t i = 0; i < want.size(); i++) {
+                if (got[i] == want[i] || (probe && role[i] == sw_flat::SlotRole::EMPTY)) continue;
+                here++;
+                float g, w;
+                std::memcpy(&g, &got[i], 4); std::memcpy(&w, &want[i], 4);
+                worst = std::max(worst, std::fabs((double)g - w) / std::fabs((double)w));
+            }
+            if (here) printf("     buffer %d: %ld of %zu words differ, worst relative (as float) %.3e\n", (int)b, here, want.size(), worst);
+            differ += here;
+            total += (long)want.size();
+        }
+        printf("%s [K] %-24s %ld of %ld words differ over %zu buffers\n", differ ? "FAIL" : "ok  ", KERNEL_NAMES[kernel], differ, total,
+               bound.size());
+        lockstep_failures += differ != 0;
+    }
+public:
+    LockstepBackend(std::unique_ptr<Backend> device_backend, std::string kernel_label, Mutant mutant_kind, const std::vector<sw_flat::SlotRole>& slot_role)
+        : device(std::move(device_backend)), label(std::move(kernel_label)), mutant(mutant_kind), role(slot_role) {}
+    void allocate(Buffer b, size_t bytes, Kernel k, int arg) override { buffer_bytes[b] = bytes; device->allocate(b, bytes, k, arg); model.allocate(b, bytes, k, arg); }
+    void view(Buffer v, Buffer parent, size_t offset, size_t bytes) override { buffer_bytes[v] = bytes; device->view(v, parent, offset, bytes); model.view(v, parent, offset, bytes); }
+    void write(Buffer b, const void* src, size_t bytes) override { model.write(b, src, bytes); }
+    void read(Buffer b, void* dst, size_t bytes) override { model.read(b, dst, bytes); }
+    void bind(Kernel kernel, const Args& a, const Constants& c) override {
+        model.bind(kernel, a, c);
+        on_device = label == "all" || label == KERNEL_LABELS[kernel];
+        if (!on_device) return;
+        bound.clear();
+        for_each_kernel_arguments(a, c, [&](Kernel k, auto&& table) {
+            if (k != kernel) return;
+            for_each_indexed(table, [&](int, const auto& value) {
+                if constexpr (std::is_same_v<std::decay_t<decltype(value)>, Buffer>)
+                    if (std::find(bound.begin(), bound.end(), value) == bound.end()) bound.push_back(value);
+            });
+        });
+        for (Buffer b : bound) device->write(b, words(model, b).data(), buffer_bytes[b]);
+        Args device_args = a;
+        if (mutant == Mutant::LOCKSTEP_LAMBDA) device_args.force_lambda *= 2;
+        device->bind(kernel, device_args, c);
+    }
+    void start(Kernel kernel) override { if (on_device) device->start(kernel); model.start(kernel); }
+    void wait(Kernel kernel) override {
+        if (!on_device) return;
+        device->wait(kernel);
+        lockstep_launches++;
+        if (kernel == K_FIELD) compare_field();
+        else compare_bits(kernel);
+        stream_faults = model.stream_faults;
+    }
+};
 
 std::unique_ptr<Backend> make_backend(const std::string& xclbin, const Constants& constants)
 {
@@ -327,7 +462,7 @@ PlacerPlLoop::PlacerPlLoop(Placer& host_placer, const std::string& xclbin, Field
         exit(2);
     }
 #else
-    if (cfg.wa_fixed) { fprintf(stderr, "placer_pl_loop: the float build needs float wa_arith (build the _fixed binaries)\n"); exit(2); }
+    if (cfg.wa_fixed) { fprintf(stderr, "placer_pl_loop: the float build (full_card too) needs float wa_arith (build the _fixed binaries)\n"); exit(2); }
 #endif
     if (cfg.field_off || !cfg.deposit_fixed || !cfg.bin_index_multiply || !cfg.force_separable || !cfg.overflow_snapshot) {
         fprintf(stderr, "placer_pl_loop: needs the field on with deposit = \"fixed\", bin_index = \"multiply\", force_sum = "
@@ -435,6 +570,14 @@ void PlacerPlLoop::upload()
     constants.overflow_cap = density.overflow_cap;
     constants.forward_scale = host.cfg.dct_normalize ? 1.0f / ((float)FIELD_GRID * FIELD_GRID) : 1.0f;   // density_chain's
     backend = make_backend(xclbin_path, constants);
+    if (!lockstep.empty()) {
+        if (std::none_of(KERNEL_LABELS, KERNEL_LABELS + NUM_KERNELS, [&](const char* l) { return lockstep == l; }) && lockstep != "all") {
+            fprintf(stderr, "placer_pl_loop: lockstep is all, update, gradient, density or field, not %s\n", lockstep.c_str());
+            exit(2);
+        }
+        backend = std::make_unique<LockstepBackend>(std::move(backend), lockstep, mutant, host.layout.role);
+        serial_gradient = true;
+    }
 
     // Each buffer in the memory group of the first (kernel, argument) it is bound to, over every binding the loop uses. Meow.
     std::array<std::pair<Kernel, int>, NUM_BUFFERS> first_arg;
@@ -458,6 +601,22 @@ void PlacerPlLoop::upload()
         upload_bytes += data ? (long)bytes : 0;
     };
     put(CHUNKS, chunks.data(), bytes_of(chunks));
+#ifdef FULL_CARD
+    for (int a = 0; a < 2; a++) {
+        const pinrec::ChunkDesc* axis_chunks = chunks.data() + a * constants.num_chunks;
+        std::vector<WaMoverChunkDesc> desc(constants.num_chunks, WaMoverChunkDesc{});
+        if (mutant == Mutant::WA_CHUNK_STRIDE) std::memcpy(desc.data(), axis_chunks, constants.num_chunks * sizeof(pinrec::ChunkDesc));
+        else
+            for (int k = 0; k < constants.num_chunks; k++) {
+                const pinrec::ChunkDesc& d = axis_chunks[k];
+                desc[k] = {d.record_beat_offset, d.num_beats, d.slot_beat_offset, d.num_slot_beats, d.first_private_slot,
+                           d.first_borrowed_slot, d.first_fixed_slot, d.macro_beat_offset, d.num_macro_beats, 0, 0};
+            }
+        put(a ? WA_CHUNKS_Y : WA_CHUNKS_X, desc.data(), bytes_of(desc));
+    }
+    put(OFFSET_TABLE_Y, dev[1].offset_table.data(), bytes_of(dev[1].offset_table));
+    put(HPWL_TOTAL_Y, &hpwl_totals[1], sizeof hpwl_totals[1]);
+#endif
     put(GROUP_ENDS, dev[0].group_ends.data(), bytes_of(dev[0].group_ends));
     put(RECORDS, records.data(), bytes_of(records));
     put(MACRO_BEATS, macro_beats.data(), bytes_of(macro_beats));
@@ -562,26 +721,40 @@ void PlacerPlLoop::start_hpwl()
     hpwl_launch = LaunchTimes{};
     hpwl_launch.iteration = host.iteration;
     hpwl_launch.stage = Stage::HPWL;
-    auto start = std::chrono::steady_clock::now();
-    backend->bind(K_HPWL, a, constants);
-    hpwl_launch.bind_us = micros_since(start);
     hpwl_start = std::chrono::steady_clock::now();
-    backend->start(K_HPWL);
+    for (int axis = 0; axis < HPWL_LAUNCHES; axis++) {
+        const auto start = std::chrono::steady_clock::now();
+        a.axis = axis;
+        backend->bind(hpwl_kernel(axis), a, constants);
+        hpwl_launch.bind_us += micros_since(start);
+        backend->start(hpwl_kernel(axis));
+        if (serial_gradient) backend->wait(hpwl_kernel(axis));
+    }
     hpwl_running = true;
+    if (serial_gradient) wait_hpwl();
 }
 
 void PlacerPlLoop::wait_hpwl()
 {
     if (!hpwl_running) return;
     const auto blocked = std::chrono::steady_clock::now();
-    backend->wait(K_HPWL);
-    hpwl_launch.wait_us = micros_since(blocked);
-    hpwl_launch.run_us = micros_since(hpwl_start);
+    if (!serial_gradient)
+        for (int axis = 0; axis < HPWL_LAUNCHES; axis++) backend->wait(hpwl_kernel(axis));
+    hpwl_launch.run_us = micros_since(hpwl_start) - hpwl_launch.bind_us;
+    hpwl_launch.wait_us = serial_gradient ? hpwl_launch.run_us : micros_since(blocked);
     hpwl_running = false;
     const auto start = std::chrono::steady_clock::now();
     backend->read(HPWL_TOTALS, hpwl_totals, sizeof hpwl_totals);
+    if (HPWL_LAUNCHES == 2) backend->read(HPWL_TOTAL_Y, &hpwl_totals[1], sizeof hpwl_totals[1]);
     hpwl_launch.scalars_us = micros_since(start);
     launch_times.push_back(hpwl_launch);
+    if (record_gradients) {
+        gradient_records.emplace_back();
+        for (int a = 0; a < 2; a++) {
+            gradient_records.back()[a].resize(num_slots);
+            backend->read(state_buffer(1 - current_set, GRAD_X + a), gradient_records.back()[a].data(), state_bytes);
+        }
+    }
 }
 
 // The deposit into RHO and the field solve from it: efield_CU_top, or the host's Placer::field_solve on the device's
@@ -600,8 +773,9 @@ void PlacerPlLoop::deposit_and_field()
         if (!(mutant == Mutant::STALE_FIELD && field_solves == 3)) run_kernel(Stage::FIELD, Args{});
     } else {
         const auto start = std::chrono::steady_clock::now();
-        std::vector<float> rho(bins_sq);
-        backend->read(RHO_VIEW, rho.data(), bytes_of(rho));
+        std::vector<float> rho(bins_sq), rho_tiled(bins_sq);
+        backend->read(RHO_VIEW, rho_tiled.data(), bytes_of(rho_tiled));
+        fieldtile::from_tiles(rho_tiled.data(), rho.data(), bins);
         std::vector<std::vector<float>> map(bins, std::vector<float>(bins));
         for (int col = 0; col < bins; col++)
             for (int row = 0; row < bins; row++) map[col][row] = rho[(long)col * bins + row];
@@ -619,8 +793,10 @@ void PlacerPlLoop::deposit_and_field()
     if (record_fields) {
         FieldRecord r;
         r.rho.resize(bins_sq);
-        backend->read(RHO_VIEW, r.rho.data(), bytes_of(r.rho));
-        std::vector<float> tiled(bins_sq), column[2] = {std::vector<float>(bins_sq), std::vector<float>(bins_sq)};
+        std::vector<float> tiled(bins_sq);
+        backend->read(RHO_VIEW, tiled.data(), bytes_of(tiled));
+        fieldtile::from_tiles(tiled.data(), r.rho.data(), bins);
+        std::vector<float> column[2] = {std::vector<float>(bins_sq), std::vector<float>(bins_sq)};
         const Buffer views[2] = {EX_VIEW, EY_VIEW};
         for (int a = 0; a < 2; a++) {
             backend->read(views[a], tiled.data(), bytes_of(tiled));
@@ -835,5 +1011,7 @@ void PlacerPlLoop::read_state(DeviceState& current, DeviceState& next, std::vect
 }
 
 long PlacerPlLoop::stream_faults() const { return backend ? backend->stream_faults : 0; }
+long PlacerPlLoop::lockstep_launches() const { return backend ? backend->lockstep_launches : 0; }
+long PlacerPlLoop::lockstep_failures() const { return backend ? backend->lockstep_failures : 0; }
 
 } // namespace sw_flat::placer_pl

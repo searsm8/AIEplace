@@ -24,7 +24,14 @@
 // With PLACER_PL_FIELD=host there is no float path: [R], [F], [X] are skipped and the golden runs unmodified.
 // PLACER_PL_MUTANT=no_restore|stale_momentum|skip_swap|lambda_after_schedule|stale_field|gather_axes_swapped|rho_region
 // plants a host or interface mistake this check must fail on. Built with -DPL_WA_FIXED it drives the R24n36 gradient
-// CU against wa_arith = "fixed". Meow.
+// CU against wa_arith = "fixed".
+//
+// Built with -DFULL_CARD (make check-full-card) it drives full_card.xclbin. There the WL gradient is a second float
+// path: the AIE tiles sum in another order than sw_flat. So it is treated as the field is: the golden takes the device's
+// gradient, launch by launch, and everything else must still be bit-exact, the HPWL included. One more verdict:
+//   [G] gradient  every launch: the device's raw gradient vs sw_flat's own at the same positions, every owned and
+//                 borrowed slot: rel_rms < BOUND_GRADIENT_RMS, max error / rms < BOUND_GRADIENT_MAX, per axis
+// The mutant wa_chunk_stride (this tree's ChunkDesc sent to the older mover) needs a design of 2+ chunks. Meow.
 
 #include "placer_pl_loop.hpp"
 #include "efield_model.hpp"   // FIELD_GRID
@@ -53,7 +60,15 @@ constexpr double BOUND_FIELD = 2e-5;
 // mgc_fft_a and bigblue4 0: lambda is still ~1e-14 there). ~40x margin; a broken interface moves HPWL by percent. Over
 // hundreds of iterations the drift grows, so this bound is for the gate's 30. Meow.
 constexpr double BOUND_HPWL = 1e-5;
+#ifdef FULL_CARD
+// aie_gradient_check's bounds (branch claude/aie-vs-pl-grad-1567b6), held on the card on 2026-12-08: gradient rel_rms
+// <= 4.6e-6, max error / rms <= 5.6e-5, trajectory overflow <= 3.4e-6 over 30 iterations. Meow.
+constexpr double BOUND_GRADIENT_RMS = 1e-5, BOUND_GRADIENT_MAX = 1e-3;
+constexpr double BOUND_OVERFLOW = 3e-5;
+constexpr size_t INITIALIZATION_GRADIENTS = 2;
+#else
 constexpr double BOUND_OVERFLOW = 1e-5;
+#endif
 
 bool same_bits(float a, float b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
@@ -89,7 +104,7 @@ pp::Mutant mutant_from_env()
         {"no_restore", pp::Mutant::NO_RESTORE}, {"stale_momentum", pp::Mutant::STALE_MOMENTUM}, {"skip_swap", pp::Mutant::SKIP_SWAP},
         {"lambda_after_schedule", pp::Mutant::LAMBDA_AFTER_SCHEDULE}, {"stale_field", pp::Mutant::STALE_FIELD},
         {"gather_axes_swapped", pp::Mutant::GATHER_AXES_SWAPPED}, {"rho_region", pp::Mutant::RHO_REGION},
-        {"hpwl_before_step", pp::Mutant::HPWL_BEFORE_STEP}};
+        {"hpwl_before_step", pp::Mutant::HPWL_BEFORE_STEP}, {"wa_chunk_stride", pp::Mutant::WA_CHUNK_STRIDE}};
     for (const auto& [n, m] : names) if (!std::strcmp(name, n)) return m;
     fprintf(stderr, "placer_pl_check: unknown PLACER_PL_MUTANT %s\n", name);
     exit(2);
@@ -137,6 +152,9 @@ int main(int argc, char** argv)
     host.setup(configure("device"));
     pp::PlacerPlLoop loop(host, xclbin, device_field ? pp::FieldSolve::DEVICE : pp::FieldSolve::HOST, mutant);
     loop.record_fields = device_field;
+#ifdef FULL_CARD
+    loop.record_gradients = true;
+#endif
     loop.run(iterations);
     printf("[info] placer_pl: %d iterations, stop %s, %zu launches, %zu field solves\n", host.iteration,
            host.stop_reason == sw_flat::StopReason::RUNNING ? "none" : sw_flat::stop_reason_name(host.stop_reason),
@@ -164,6 +182,29 @@ int main(int argc, char** argv)
             field = r.field;
         };
     }
+#ifdef FULL_CARD
+    size_t next_gradient = 0, gradient_calls = 0;
+    double worst_gradient_rms = 0, worst_gradient_max = 0;
+    golden.gradient_source = [&](std::vector<sw_flat::Gradient>& probe_grad) {
+        gradient_calls++;
+        if (next_gradient >= loop.gradient_records.size()) return;   // [G] fails on the count
+        const auto& device = loop.gradient_records[next_gradient++];
+        for (int a = 0; a < 2; a++) {
+            double err2 = 0, own2 = 0, worst = 0;
+            long slots = 0;
+            for (long s = 0; s < golden.layout.first_filler_slot; s++) {
+                if (golden.layout.role[s] != sw_flat::SlotRole::OWNED && golden.layout.role[s] != sw_flat::SlotRole::BORROWED) continue;
+                float& own = a ? probe_grad[s].y : probe_grad[s].x;
+                const double err = std::isfinite(device[a][s]) ? (double)device[a][s] - own : INFINITY;
+                err2 += err * err; own2 += (double)own * own; slots++;
+                worst = std::max(worst, std::fabs(err));
+                own = device[a][s];
+            }
+            worst_gradient_rms = std::max(worst_gradient_rms, std::sqrt(err2 / own2));
+            worst_gradient_max = std::max(worst_gradient_max, worst / std::sqrt(own2 / slots));
+        }
+    };
+#endif
     golden.run_until(iterations);
     if (golden.stop_reason != sw_flat::StopReason::RUNNING) { printf("FAIL the placer stopped at iteration %d: ask for fewer\n", golden.iteration); return 1; }
     {
@@ -191,6 +232,16 @@ int main(int argc, char** argv)
                worst_field[0], worst_field[1], BOUND_FIELD);
         ok &= field_ok;
     }
+
+#ifdef FULL_CARD
+    {
+        const bool gradient_ok = gradient_calls == loop.gradient_records.size() && worst_gradient_rms < BOUND_GRADIENT_RMS && worst_gradient_max < BOUND_GRADIENT_MAX;
+        printf("%s [G] gradient vs sw_flat, worst launch    rel_rms %.3e (bound %.0e)  max / rms %.3e (bound %.0e), %zu device, %zu sw_flat\n",
+               gradient_ok ? "ok  " : "FAIL", worst_gradient_rms, BOUND_GRADIENT_RMS, worst_gradient_max, BOUND_GRADIENT_MAX,
+               loop.gradient_records.size(), gradient_calls);
+        ok &= gradient_ok;
+    }
+#endif
 
     const std::string cpu_trace = read_file(work / "cpu" / "schedule_trace.csv"), device_trace = read_file(work / "device" / "schedule_trace.csv");
     const long cpu_rows = std::count(cpu_trace.begin(), cpu_trace.end(), '\n') - 1, device_rows = std::count(device_trace.begin(), device_trace.end(), '\n') - 1;
@@ -254,6 +305,19 @@ int main(int argc, char** argv)
     } else if (device_field) {
         sw_flat::Placer pure;
         pure.setup(configure("pure"));
+#ifdef FULL_CARD
+        // initialization's two gradients are the device's. The first step length is |dx| / |dg| over a tiny trial step, so
+        // their ~1e-7 rounding moves it by ~5e-5 and the HPWL by 2e-4 (mgc_fft_a; 2.4e-7 with these two shared), which
+        // would hide a real drift of the loop. Meow.
+        size_t gradients_taken = 0;
+        pure.gradient_source = [&](std::vector<sw_flat::Gradient>& probe_grad) {
+            if (gradients_taken >= INITIALIZATION_GRADIENTS) return;
+            const auto& device = loop.gradient_records[gradients_taken++];
+            for (long s = 0; s < pure.layout.first_filler_slot; s++)
+                if (pure.layout.role[s] == sw_flat::SlotRole::OWNED || pure.layout.role[s] == sw_flat::SlotRole::BORROWED)
+                    probe_grad[s] = {device[0][s], device[1][s]};
+        };
+#endif
         pure.run_until(iterations);
         double worst_hpwl = 0, worst_overflow = 0;
         int worst_at = 0;

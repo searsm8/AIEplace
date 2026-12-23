@@ -338,6 +338,52 @@ $(BUILD)/placer_pl_host: $(BUILD)/placer_pl_main.o $(BUILD)/placer_pl_loop.o $(P
 $(BUILD)/placer_pl_host_xrt: $(BUILD)/placer_pl_main.o $(BUILD)/placer_pl_loop_xrt.o $(PLACER_PL_DEPS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
 
+# full_card (#45): the same loop on full_card.xclbin (pl/synth/full_card, -DFULL_CARD): float, the field and the WL
+# gradient on their AIE movers. wa_mover_model.o is the xclbin's own gradient kernel, from the commit its .xo was built
+# at; WA_MOVER_SRC is that commit's tree (stage_host.sh sends it to a host without the git history).
+#   make check-full-card [FULL_CARD_DESIGNS=ispd2005/adaptec1]   the offline gate, g++ models end to end: smoke, bit-exact
+#                               loop, mutants (test/full_card_check.sh)
+#   make full-card-xrt          build/full_card_{check,host}_xrt, the card's two programs
+# Meow.
+.PHONY: check-full-card full-card-xrt
+WA_MOVER_REV  = af43960
+WA_MOVER_SRC ?= $(BUILD)/wa_mover_src
+WA_GIT_DIR   ?= /home/msears/phd/AIEplace/.git
+check-full-card: $(BUILD)/full_card_check $(BUILD)/full_card_host
+	bash test/full_card_check.sh $(FULL_CARD_DESIGNS)
+full-card-xrt: $(BUILD)/full_card_check_xrt $(BUILD)/full_card_host_xrt
+$(BUILD)/wa_mover_src/pl/test/wa_aie_model.hpp:
+	@mkdir -p $(BUILD)/wa_mover_src
+	git --git-dir=$(WA_GIT_DIR) archive $(WA_MOVER_REV) pl aie/wa_group/src | tar -xm -C $(BUILD)/wa_mover_src
+FULL_CARD_FLAGS = -Ipacker -DFULL_CARD -Wno-unknown-pragmas
+$(BUILD)/wa_mover_model.o: wa_mover_model.cpp $(WA_MOVER_SRC)/pl/test/wa_aie_model.hpp
+	$(CXX) -I. -I$(WA_MOVER_SRC)/pl/src -I$(WA_MOVER_SRC)/pl/test -I$(WA_MOVER_SRC)/pl/synth/hpwl_gradient_aie_CU \
+	    -I$(WA_MOVER_SRC)/aie/wa_group/src -DPL_AIE_TILES_PER_PLIO=28 $(CXXFLAGS) -ffp-contract=off -pthread -Wno-unknown-pragmas -c $< -o $@
+$(BUILD)/full_card_field.o: efield_model.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CHAIN_FLAGS) -DFULL_CARD $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_loop.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_loop_xrt.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) -I$(XILINX_XRT)/include -DPLACER_PL_XRT $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_check.o: test/placer_pl_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_main.o: placer_pl_main.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) $(CXXFLAGS) -c $< -o $@
+FULL_CARD_DEPS = $(BUILD)/flat_database.o $(BUILD)/full_card_field.o $(BUILD)/wa_mover_model.o $(PLACER_LIB) $(COMMON_OBJS)
+$(BUILD)/full_card_check: $(BUILD)/full_card_check.o $(BUILD)/full_card_loop.o $(FULL_CARD_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -pthread
+$(BUILD)/full_card_host: $(BUILD)/full_card_main.o $(BUILD)/full_card_loop.o $(FULL_CARD_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -pthread
+$(BUILD)/full_card_check_xrt: $(BUILD)/full_card_check.o $(BUILD)/full_card_loop_xrt.o $(FULL_CARD_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+$(BUILD)/full_card_host_xrt: $(BUILD)/full_card_main.o $(BUILD)/full_card_loop_xrt.o $(FULL_CARD_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+
 check-placer: $(BUILD)/sw_flat_place
 	bash test/placer_check.sh
 

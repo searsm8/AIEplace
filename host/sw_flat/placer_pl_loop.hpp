@@ -23,10 +23,15 @@
 //   next_iteration()      ++iteration, the momentum, the [current, next] swap as a kernel-argument swap, STEP .. field
 //
 // make check-placer-pl holds it equal to Placer::run bit for bit (with the device's field fed to the golden).
-// Built with -DPL_WA_FIXED it drives the R24n36 gradient CU (wa_fixed_device.hpp). Meow.
+// Built with -DPL_WA_FIXED it drives the R24n36 gradient CU (wa_fixed_device.hpp).
+//
+// Built with -DFULL_CARD it drives full_card.xclbin (pl/synth/full_card): the same update_CU and density_CU_top, the field
+// on efield_aie_CU_top, and HPWL on hpwl_gradient_aie_CU_top, float, one axis a launch: the host queues x and y together,
+// and XRT runs them in turn on the one CU. Both movers' AIE graphs run from the xclbin's load; nothing starts them. Meow.
 
 #include "placer/placer.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -61,10 +66,16 @@ struct HostTimes {
     double schedule_us = 0;    // record, schedule, stop test, trace
 };
 
+// Both ends are float: the AIE's DSPLib FFT and the model's own. Observed on the card, each vs a double reference: 2.0e-7
+// to 1.65e-6 (REPORT_45_aie_field_math_20261201); density_chain's bound. Meow.
+constexpr double LOCKSTEP_FIELD_BOUND = 2e-5;
+
 // Host-side and interface mistakes the check must catch (placer_pl_check). Never set outside it. Meow.
 // HPWL_BEFORE_STEP: the gradient kernel started before STEP has written the probe positions it reads. Meow.
 enum class Mutant { NONE, NO_RESTORE, STALE_MOMENTUM, SKIP_SWAP, LAMBDA_AFTER_SCHEDULE, STALE_FIELD, GATHER_AXES_SWAPPED, RHO_REGION,
-                    HPWL_BEFORE_STEP };
+                    HPWL_BEFORE_STEP,
+                    WA_CHUNK_STRIDE,     // FULL_CARD: this tree's 9-word ChunkDesc sent to the 11-word WA mover
+                    LOCKSTEP_LAMBDA };   // the lockstep device's gather at twice the lambda the model gets
 
 // One SlotState of the device, slot-major per axis: what read_state returns. Meow.
 struct DeviceState { std::vector<float> node[2], probe[2], grad[2]; };
@@ -96,6 +107,17 @@ public:
     // Every field solve's rho and field, read back after it (for the check; costs 12 MB a solve at grid 1024). Meow.
     bool record_fields = false;
     std::vector<FieldRecord> field_records;
+    // Every gradient launch's raw output (borrowed rows not merged), x and y by slot. Meow.
+    bool record_gradients = false;
+    std::vector<std::array<std::vector<float>, 2>> gradient_records;
+
+    // Set before initialization(). serial_gradient: the gradient runs alone, not beside the deposit and the field, so
+    // each phase's time is its own. lockstep ("" off, "all" or a kernel_label): the g++ models run the loop, and each
+    // launch of that kernel also runs on the device from the model's own inputs; what it leaves in DDR is compared with
+    // the model's, bit for bit (the field's Ex, Ey: rel_rms < LOCKSTEP_FIELD_BOUND). Implies serial_gradient. Meow.
+    bool serial_gradient = false;
+    std::string lockstep;
+    long lockstep_launches() const, lockstep_failures() const;
 
     // Bulk reads for the end of a run and for checks, never per iteration. Meow.
     void read_state(DeviceState& current, DeviceState& next, std::vector<float>& inv_precond) const;
@@ -104,6 +126,7 @@ public:
 
     const std::vector<LaunchTimes>& times() const { return launch_times; }
     const std::vector<HostTimes>& host_times() const { return iteration_times; }
+    int  num_slot_beats() const { return constants.num_slot_beats; }
     long stream_faults() const;   // the g++ model's AIE stand-in: frames or stream protocol wrong, 0 on a clean run
     double upload_seconds = 0;    // the design and the initial state, once
     long upload_bytes = 0;
@@ -138,7 +161,7 @@ private:
     std::vector<float> norms;          // the device's norms buffer after the last launch (plalgo::NUM_NORMS)
     int64_t hpwl_totals[2] = {0, 0};
     bool hpwl_running = false;
-    LaunchTimes hpwl_launch;           // the running HPWL's, until wait_hpwl
+    LaunchTimes hpwl_launch;           // the running HPWL's, until wait_hpwl (FULL_CARD: both axes')
     std::chrono::steady_clock::time_point hpwl_start;
     uint64_t overflow_excess = 0;
     std::vector<float> probe_image[2];
