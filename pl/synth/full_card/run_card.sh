@@ -9,8 +9,9 @@
 #   7    adaptec1       10 iterations vs sw_flat
 #   8-9  bigblue4       timing over 30 iterations: the gradient beside the deposit and the field, then alone
 #   10   bigblue4       one iteration vs sw_flat
-#   11-12 converge      mgc_fft_a and adaptec1 to their stop test, against sw_flat's own run (its CPU time dominates)
-#   13   converge       bigblue4 the same (LONG=1 only)
+#   11   converge       adaptec1 to its stop test, against sw_flat's own run (its CPU time dominates). Not mgc_fft_a: at
+#                       grid 1024 sw_flat itself ends on the divergence guard there
+#   12   converge       bigblue4 the same (LONG=1 only)
 # The hosts are built before the card is touched. Logs and configs: card_runs/<timestamp>/, on the NFS home. Exits
 # non-zero unless every step passed. Meow.
 set -uo pipefail
@@ -33,7 +34,6 @@ timeout 900 make -C "$KIT/host/sw_flat" -j16 full-card-xrt WA_MOVER_SRC="$BUILD/
 
 config() { bash "$KIT/host/sw_flat/test/full_card_config.sh" "$1" "$RUN/$2" "$RUN/$2.toml" ${3:-} || exit 1; }
 config ispd2015/mgc_fft_a chunked 32768
-config ispd2015/mgc_fft_a fft_a
 config ispd2005/adaptec1 adaptec1
 config ispd2005/bigblue4 bigblue4
 
@@ -65,7 +65,6 @@ step adaptec1 600 "$CHECK" "$RUN/adaptec1.toml" "$RUN/adaptec1" 10 "$XCLBIN"
 step timing_bigblue4 1200 "$HOST" "$RUN/bigblue4.toml" "$RUN/timing" --xclbin "$XCLBIN" --iterations 30
 step timing_bigblue4_alone 1200 "$HOST" "$RUN/bigblue4.toml" "$RUN/timing_alone" --xclbin "$XCLBIN" --iterations 30 --serial 1
 step bigblue4_one_iteration 1800 env PLACER_PL_DRIFT=0 "$CHECK" "$RUN/bigblue4.toml" "$RUN/bigblue4_one" 1 "$XCLBIN"
-step converge_fft_a 2400 "$HOST" "$RUN/fft_a.toml" "$RUN/converge_fft_a" --xclbin "$XCLBIN" --golden 1
 step converge_adaptec1 3600 "$HOST" "$RUN/adaptec1.toml" "$RUN/converge_adaptec1" --xclbin "$XCLBIN" --golden 1
 [[ ${LONG:-0} == 1 ]] && step converge_bigblue4 14400 "$HOST" "$RUN/bigblue4.toml" "$RUN/converge_bigblue4" --xclbin "$XCLBIN" --golden 1
 echo "PASS: every step. Logs in $RUN"

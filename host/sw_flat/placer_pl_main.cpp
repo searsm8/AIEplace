@@ -35,7 +35,8 @@ namespace pp = sw_flat::placer_pl;
 #ifdef FULL_CARD
 namespace {
 
-// Final HPWL, device's run vs sw_flat's, both to their own stop test. FINAL_HPWL_NOTE Meow.
+// Final HPWL, device's run vs sw_flat's, both to their own stop test. sw_flat against itself with only the order of its
+// gradient sums changed (wa_sums, grad_merge): 4.2e-4 on adaptec1 (stops at 713 vs 707), 4.3e-4 on mgc_fft_a. ~12x that. Meow.
 constexpr double FINAL_HPWL_BOUND = 5e-3;
 
 // bigblue4, grid 1024, ms per launch at 200 MHz, all ESTIMATES until a card run replaces them. From measured parts:
