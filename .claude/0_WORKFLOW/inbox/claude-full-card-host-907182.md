@@ -4,7 +4,7 @@
 alone, the loop vs sw_flat on fft_a (2 chunks) and adaptec1 for 10 iterations, bigblue4 for 1, and fft_a over its whole run (821 iterations, final HPWL +1.5e-4). Everything is bit-exact but the
 field and the gradient, which are within their bounds. No kernel change needed. Not run on a card.
 **Next:** the card run. Staged 2026-12-23: sha256 and argument lists match, hosts compile on vck.
-**Waiting on Mark:** the XRT driver on vck. `xocl`/`xclmgmt` are not loaded since the 2026-12-23 15:19 reboot, and another user has `coyote_driver` on e1.
+**Waiting on Mark:** the XRT driver on vck (`xocl`/`xclmgmt` not loaded, 2026-12-23 21:15). The login script's revert removed Coyote, but loaded no XRT driver and left e1 off PCIe; c1 is present. `hdev` offers msears no reboot or driver command: HACC admins, or the daily ~06:57 reboot may restore it.
 **Card queue:** full_card_12's first run. READY, once a driver is bound to `0000:c1:00.1`.
 1. WSL, worktree root: `bash pl/synth/full_card/stage_host.sh` (done 2026-12-23; again only if sources change)
 2. On vck: `cd ~/full_card_host && bash pl/synth/full_card/run_card.sh`
