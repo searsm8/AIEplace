@@ -1,0 +1,20 @@
+{
+  "source": "card run 20261224_195047, timing/placer_pl_launches.csv and placer_pl_iterations.csv; medians over iterations 2..29",
+  "design": "bigblue4",
+  "build": "full_card_12",
+  "grid": 1024,
+  "clock_mhz": 200,
+  "date": "2026-12-24",
+  "iteration_wall_ms": 97.435,
+  "kernel_ms": {
+    "step": 12.991,
+    "gradient": 34.367,
+    "deposit": 15.469,
+    "field": 2.784,
+    "gather_x": 13.756,
+    "gather_y": 13.758,
+    "combine": 18.644
+  },
+  "host_schedule_ms": 3.582,
+  "loop_seconds": 10
+}
