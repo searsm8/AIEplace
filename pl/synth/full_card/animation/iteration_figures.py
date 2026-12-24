@@ -1,9 +1,11 @@
-"""Where the time goes in one placement iteration on the card: a timeline figure (PNG, PDF) and a chip-map animation (GIF).
+"""Where the time goes in one placement iteration on the card: a timeline figure (PNG, PDF) and a chip-map animation (GIF, MP4).
 Every number comes from iteration_timing.json: after the next speedup, edit that file and run this again. Meow.
 
-usage: iteration_figures.py <out dir> [--stills]     --stills: one PNG per animation phase instead of the GIF
+needs: matplotlib, Pillow, imageio-ffmpeg (pip, brings its own ffmpeg)
+usage: iteration_figures.py <out dir> [--stills]     --stills: one PNG per animation phase instead of the animation
 """
 import json
+import subprocess
 import sys
 from multiprocessing import Pool
 from pathlib import Path
@@ -12,6 +14,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.font_manager as fm
 import matplotlib.pyplot as plt
+import imageio_ffmpeg
 import numpy as np
 from matplotlib.patches import Circle, FancyArrowPatch, FancyBboxPatch, Polygon, Rectangle
 from PIL import Image
@@ -222,6 +225,19 @@ def chip_image(args):
     return image
 
 
+def write_mp4(images, hold_seconds, path):
+    """H.264 from the full-colour frames, the last one held. yuv420p and faststart so PowerPoint and browsers play it. Meow."""
+    command = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS),
+               "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-c:v", "libx264", "-crf", "14", "-pix_fmt", "yuv420p", "-colorspace", "bt709",
+               "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", str(path)]
+    held = images[:-1] + [images[-1]] * (hold_seconds * FPS)
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as encoder:
+        for image in held:
+            encoder.stdin.write(image.tobytes())
+    if encoder.returncode:
+        sys.exit(f"ffmpeg failed with exit code {encoder.returncode}")
+
+
 def main():
     out_dir, data = Path(sys.argv[1]), load_schedule()
     if "--stills" in sys.argv:
@@ -239,6 +255,7 @@ def main():
     frames = [(data, data["total"] * i / playing, i / FPS) for i in range(playing)] + [(data, data["total"], data["loop_seconds"])]
     with Pool(6) as pool:
         images = pool.map(chip_image, frames, chunksize=8)
+    write_mp4(images, data["hold_seconds"], out_dir / "iteration_chip_map_20261224.mp4")
     # One palette for every frame, built from frames that hold all the colours, so nothing flickers. Meow.
     samples = [images[int(playing * f)] for f in (0.05, 0.2, 0.305, 0.4, 0.6, 0.98)]
     strip = Image.new("RGB", (W, H * len(samples)))
