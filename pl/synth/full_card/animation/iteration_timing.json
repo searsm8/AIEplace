@@ -16,5 +16,6 @@
     "combine": 18.644
   },
   "host_schedule_ms": 3.582,
-  "loop_seconds": 10
+  "loop_seconds": 10,
+  "hold_seconds": 2
 }
