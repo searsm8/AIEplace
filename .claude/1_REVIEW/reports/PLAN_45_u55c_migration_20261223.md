@@ -2,6 +2,15 @@
 
 2026-12-23. Investigation and plan only: nothing was ported, no xclbin was built, no card was used.
 
+**Status 2026-12-24. Mark: start steps 1 to 3; 32-bit gradient words are fine for now; the U55C is the PL-only comparison point against
+the AI Engine design; the V80 is a possible later step.** Card comparison: [[EXPLAINER_45_u55c_vs_vck5000_20261224.md]].
+
+| step | state |
+|---|---|
+| 1 platform | **On build02** (`xilinx_u55c_gen3x16_xdma_3_202210_1`, Vitis 2022.2; LUT, DSP and die figures as in section 1). It lists no hardware emulation, so step 8 has software emulation only. The cards' current shell is not checked: they need a reservation. |
+| 2 place and route | `pl/synth/u55c_card`, run `build02:/pub/scratch/msears/u55c_card_1` at 200 and 250 MHz, started 12-24. No xclbin. It has a stand-in for the FFT, so SLR1 is lighter than the real design by about 98 K LUT and 832 DSP. |
+| 3 32-bit words | **Done offline** (`c1f1905`): `-DPL_SLOT_BITS=32`. The zeroing pass is rewritten and runs a row every cycle. All 28 ISPD designs need at most 29 bits over whole placements (November suite, `DSE_20261112_112602`). Synthetic movable macros overflow 32 bits, as expected for MMS. |
+
 The VCK5000 design with the WA gradient on the AIE stays the top priority (Mark, 2026-12-10). This plan is a second,
 PL-only target and does not reopen that decision.
 
@@ -47,7 +56,7 @@ shell the U55C cards run now. That is step 1.
 | host link | PCIe Gen4 x8 platform (gen4x8 qdma) | PCIe Gen3 x16 platform (gen3x16 xdma) [D] | the host moves little data per iteration |
 | platform | `xilinx_vck5000_gen4x8_qdma_2_202220_1` | `xilinx_u55c_gen3x16_xdma_3_202210_1` [D] | |
 | tools | Vitis 2022.2, XRT 2.18 | made with 2022.1; AMD's table appears to list 2022.2 as supported [D, read from flattened text; confirm in step 1] | probably the same tool version |
-| emulation | sw_emu only, because of the AIE | sw_emu; hw_emu should also work with no AIE graph [E] | a better check before a card run |
+| emulation | sw_emu only, because of the AIE | sw_emu only: the platform lists no hardware emulation [M, 12-24] | no gain |
 | cards at ETH | 2 on `hacc-gpu-u55c-01` (`ssh vck`) [M, seen 2026-09-10] | 2 on the same host [M], plus 1 each on `hacc-u55c-01..12` [D, HACC docs] | far easier to book |
 | booking | HACC booking site | same site: at most 5 h per slot, up to 2 weeks ahead, comment required; no JTAG group needed for XRT cards [D, HACC docs] | |
 
@@ -175,8 +184,8 @@ take a beat every cycle with the same delay as before (3.60 ns) [M, HLS; URAM al
   clears two beats a row beside a load of one. The delay is too long for 250 MHz, so that pass must be rewritten to clear whole rows. Not tried yet.
 
 **Is 32 bits enough?** Over whole placements of four ISPD designs (fft_a, pci_bridge32_b, adaptec1, bigblue4) the largest sum needed 29 bits;
-mms/bigblue4 needed 35 [M, [[REPORT_45_cu_r24_20261112.md]]]. So 32 bits should cover ISPD2005 and ISPD2015 with 3 bits to spare; the other ISPD
-designs are unmeasured, and step 3 runs them. It does not cover MMS, which is parked. The word saturates and counts it, so an overflow is
+mms/bigblue4 needed 35 [M, [[REPORT_45_cu_r24_20261112.md]]]. The November suite recorded the same for all 28 ISPD designs: 29 bits at most [M].
+So 32 bits cover ISPD2005 and ISPD2015 with 3 bits to spare. It does not cover MMS, which is parked. The word saturates and counts it, so an overflow is
 caught, not silent. If MMS is wanted later, keep the top 4 bits in BRAM: about 228 blocks [E: 2M words x 4 bits], and there is room.
 
 Density also doubles (132 to 264), but 264 fits on one die, so it can stay as it is.
@@ -326,7 +335,7 @@ fully routed in 9 days and 12 builds (12-14 to 12-23); the placer_pl host loop a
 | 5 | FFT in the PL | `fft_CU` cores behind `efield_CU` | `check-efield` and `efield_CU_test` against the reference solve, same bound as today; then synthesis | merge branch `u55c` | frame order between two cores | 4-6 days |
 | 6 | gradient timing on DSP48E2 | multiplies split or given one more pipeline stage | bit-exact against sw_flat; HLS and Vivado meet the clock chosen in step 2 | 2, 3 | more latency in the accumulate loop; the zeroing pass (section 3) | 2-4 days |
 | 7 | the real link | channel map, die assignment, full route, xclbin | all nets routed, timing met | 2-6 | congestion near SLR0 | 5-9 days |
-| 8 | host on HBM | buffer placement in `XrtBackend` | `check-placer-pl` with the software model stays bit-exact; sw_emu, then hw_emu, of 2 iterations | 5 | XRT buffer placement with port ranges | 3-5 days, beside 7 |
+| 8 | host on HBM | buffer placement in `XrtBackend` | `check-placer-pl` with the software model stays bit-exact; sw_emu of 2 iterations | 5 | XRT buffer placement with port ranges | 3-5 days, beside 7 |
 | 9 | card bring-up | a full placement on the U55C | every kernel finishes; positions bit-exact against the model for 10 iterations; then HPWL and ms per stage | 7, 8, a booking | hangs seen only on hardware | 3-6 days, 2-3 slots |
 | 10 | buy speed | 4 to 8 density lanes, one gather pass for both axes, 16 FFT cores | same gates, new route, card timing | 9 | routing | separate decision |
 

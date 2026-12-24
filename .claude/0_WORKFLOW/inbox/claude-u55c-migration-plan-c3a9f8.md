@@ -1,11 +1,13 @@
 # claude/u55c-migration-plan-c3a9f8 (#45)
 
-**State (2026-12-23):** plan for moving the full design to the Alveo U55C written; nothing ported. All our PL kernels compile unchanged
-for the U55C (Vitis HLS 2022.2). It fits: ~63 % LUT, 56 % URAM, 44 % DSP (Vivado, each kernel alone). Limits: URAM shape (the gradient's 256 blocks become 512, more than one die has; 32-bit
-packed words bring it back to 256, Vivado), then die crossings. At 200 MHz it is about as fast as full_card_12 (~47 vs ~48-53 ms, est.);
-the gain needs 250 MHz (~38 ms, est.) and more density lanes.
-**Next:** plan steps 1-3: platform check, place-and-route of the existing kernels, 32-bit slot words. No card.
-**Waiting on Mark:** the decisions in the plan's section 10; the portal (`wsl ssh -fN build`) to check the U55C platform on the build servers.
+**State (2026-12-24):** U55C port started: the PL-only comparison point against the AI Engine design (Mark, 12-24). Plan steps:
+1. Platform: on build02 (Vitis 2022.2). No hardware emulation listed. The cards' shell is not checked (needs a reservation).
+2. Place and route of the four kernels with an FFT stand-in (`pl/synth/u55c_card`): **running**, `build02:/pub/scratch/msears/u55c_card_1`,
+   200 and 250 MHz, no xclbin.
+3. 32-bit gradient words (`-DPL_SLOT_BITS=32`, default still 36): bit-exact vs sw_flat. ISPD needs at most 29 bits (28 designs); MMS not covered.
+**Card comparison:** [[EXPLAINER_45_u55c_vs_vck5000_20261224.md]]. The 8-stream AIE gradient (4.98 ms, 89.9 K LUT) against the whole PL one
+(4.26 ms, 140.7 K) saves 51 K LUT; REPORT_45_aie_vs_pl_gradient compared it with the PL's main loop only. The VCK5000 is discontinued (last orders 2026-10-30).
+**Next:** read the routed clocks, then plan section 8's stop rules.
 **Card queue:** nothing.
 **Found, not fixed:** `check-placer-pl BACKEND=model` fails on "rho, every solve": rho is tiled since `9a536ae`, and `placer_pl_check.cpp:162`
 probably still compares it row by row.
