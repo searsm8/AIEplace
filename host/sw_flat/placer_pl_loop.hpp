@@ -11,16 +11,15 @@
 //   density_CU_top     pl/synth/density_CU/            the deposit (rho, overflow excess); the gather, one axis a launch
 //   efield_CU_top      pl/synth/efield_CU/ + AIE FFT   Ex, Ey from rho
 //
-// One iteration (field on) is seven launches: STEP; HPWL, started and left running beside the deposit and the field;
-// gather x; gather y; COMBINE x, y. The host waits for HPWL before it reads the HPWL and the excess and runs the
-// schedule (between the field and the gathers), and before any COMBINE; the gathers take the lambda from before the
-// schedule moved it. The field solve is the device's (FieldSolve::DEVICE) or, for the bit-exact gate, the host's
+// One iteration (field on) is seven launches: STEP; HPWL, started and left running beside the deposit, the field,
+// gather x and gather y; COMBINE x, y. The host waits for HPWL before it reads the HPWL and the excess and runs the
+// schedule (between the gathers and COMBINE); the gathers take the lambda from before the schedule moves it. The field solve is the device's (FieldSolve::DEVICE) or, for the bit-exact gate, the host's
 // Placer::field_solve on the device's rho (FieldSolve::HOST).
 //
-//   initialization()      the initial placement, iteration zero's gradient / deposit / field, lambda_0, the BB
+//   initialization()      the initial placement, iteration zero's gradient / deposit / field / gathers, lambda_0, the BB
 //                         estimate's trial step, then step 1
-//   close_iteration()     the host's half of Placer::iteration_update, then the gathers and COMBINE
-//   next_iteration()      ++iteration, the momentum, the [current, next] swap as a kernel-argument swap, STEP .. field
+//   close_iteration()     the host's half of Placer::iteration_update, then COMBINE
+//   next_iteration()      ++iteration, the momentum, the [current, next] swap as a kernel-argument swap, STEP .. gathers
 //
 // make check-placer-pl holds it equal to Placer::run bit for bit (with the device's field fed to the golden).
 // Built with -DPL_WA_FIXED it drives the R24n36 gradient CU (wa_fixed_device.hpp).
@@ -53,7 +52,8 @@ struct LaunchTimes {
     int    iteration = 0;
     Stage  stage = Stage::STEP;
     double bind_us = 0;        // the kernel arguments (set_arg)
-    double run_us = 0;         // start to wait's return: for HPWL this spans the deposit and field it overlaps
+    double run_us = 0;         // start to wait's return: for HPWL, when wait_us is ~0, only an upper bound, since it
+                               // ended while the host was still in the deposit, the field or a gather
     double wait_us = 0;        // the host blocked in wait: run_us, except for HPWL
     double scalars_us = 0;     // HPWL totals, norms or the overflow excess back
 };
@@ -111,8 +111,8 @@ public:
     bool record_gradients = false;
     std::vector<std::array<std::vector<float>, 2>> gradient_records;
 
-    // Set before initialization(). serial_gradient: the gradient runs alone, not beside the deposit and the field, so
-    // each phase's time is its own. lockstep ("" off, "all" or a kernel_label): the g++ models run the loop, and each
+    // Set before initialization(). serial_gradient: the gradient runs alone, not beside the deposit, field and gathers,
+    // so each phase's time is its own. lockstep ("" off, "all" or a kernel_label): the g++ models run the loop, and each
     // launch of that kernel also runs on the device from the model's own inputs; what it leaves in DDR is compared with
     // the model's, bit for bit (the field's Ex, Ey: rel_rms < LOCKSTEP_FIELD_BOUND). Implies serial_gradient. Meow.
     bool serial_gradient = false;
@@ -138,9 +138,10 @@ private:
     void run_kernel(Stage stage, const Args& args);
     void start_hpwl();   // HPWL on the next probe positions, left running
     void wait_hpwl();    // its end and its totals; a no-op when none is running
-    void step_hpwl(bool with_step, float step_length, int step_from_norms);   // [STEP,] HPWL started, deposit and field
+    // [STEP,] HPWL started, deposit, field, gathers. Meow.
+    void step_launches(bool with_step, float step_length, int step_from_norms);
     void deposit_and_field();
-    void gathers_and_combine(float force_lambda);
+    void gathers(float force_lambda);
     void gather(int axis, float force_lambda);
     void combine(bool zero_force, bool combined_scratch);
     void read_positions();

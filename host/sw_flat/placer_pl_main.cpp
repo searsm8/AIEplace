@@ -9,10 +9,10 @@
 // per iteration: its wall time and the host's share).
 //
 // Built with -DFULL_CARD (build/full_card_host[_xrt]) it drives full_card.xclbin and also takes
-//   --serial 1            the gradient alone, not beside the deposit and the field: each phase's own time
+//   --serial 1            the gradient alone, not beside the deposit, field and gathers: each phase's own time
 //   --lockstep <kernel>   smoke: update, gradient, density, field or all, each launch checked against its g++ model on the
 //                         model's own inputs (PlacerPlLoop::lockstep); exits 1 on any difference
-// and prints a table of ms per phase beside the estimates it replaces. With --golden 1 it exits 1 unless the run ends as
+// and prints a table of ms per phase beside the first card run's. With --golden 1 it exits 1 unless the run ends as
 // sw_flat's own does: the same stop reason and a final HPWL within FINAL_HPWL_BOUND. Meow.
 
 #include "placer_pl_loop.hpp"
@@ -39,11 +39,9 @@ namespace {
 // gradient sums changed (wa_sums, grad_merge): 4.2e-4 on adaptec1 (stops at 713 vs 707), 4.3e-4 on mgc_fft_a. ~12x that. Meow.
 constexpr double FINAL_HPWL_BOUND = 5e-3;
 
-// bigblue4, grid 1024, ms per launch at 200 MHz, all ESTIMATES until a card run replaces them. From measured parts:
-// gradient 2 x 15.7 (run 8, 250 MHz: AIE I/O-bound, or x 1.25 if the clock sets it); deposit (7.0 at 4 lanes + 5.5 for
-// 2 lanes) x 1.25; field 2.64 (or x 1.25); gather 6.35 an axis x 1.25 (REPORT_45_density_kernel_20261126, at 250 MHz).
-// From cycle counts: STEP 3.8 cycles a slot beat (DDR), COMBINE 2 a beat an axis (REPORT_45_cut_the_fat_20261222). Meow.
-constexpr const char* BIGBLUE4_ESTIMATE_MS[(int)pp::Stage::NUM_STAGES] = {"6.5", "31.4-39.3", "15.6", "2.6-3.3", "7.9", "7.9", "6.9"};
+// bigblue4, grid 1024, 200 MHz, median ms per launch on the card 2026-12-24, when the gathers still waited for the
+// gradient and the schedule (REPORT_45_full_card_host_20261223). To hold a new run against. Meow.
+constexpr const char* BIGBLUE4_FIRST_RUN_MS[(int)pp::Stage::NUM_STAGES] = {"13.0", "34.4", "15.5", "2.8", "13.8", "13.8", "18.6"};
 
 double quantile(std::vector<double> v, double q)
 {
@@ -73,19 +71,21 @@ void print_phase_table(const pp::PlacerPlLoop& loop, const sw_flat::PlacerConfig
 
     printf("\n%s, %s, grid %d, %d slot beats, gradient %s, ms per launch over %zu iterations\n",
            on_card ? "MEASURED on the card" : "g++ MODEL, not a hardware time", cfg.benchmark.c_str(), cfg.bins_per_row,
-           loop.num_slot_beats(), loop.serial_gradient ? "alone" : "beside deposit and field", wall.size());
-    printf("  %-22s %10s %10s %10s   %s\n", "phase", "median", "p10", "p90", bigblue4 ? "ESTIMATE (200 MHz)" : "estimate");
-    auto row = [](const char* name, const std::vector<double>& v, const char* estimate) {
-        printf("  %-22s %10.3f %10.3f %10.3f   %s\n", name, quantile(v, 0.5), quantile(v, 0.1), quantile(v, 0.9), estimate);
+           loop.num_slot_beats(), loop.serial_gradient ? "alone" : "beside deposit, field and gathers", wall.size());
+    printf("  %-22s %10s %10s %10s   %s\n", "phase", "median", "p10", "p90", bigblue4 ? "first card run, 2026-12-24" : "first card run");
+    auto row = [](const char* name, const std::vector<double>& v, const char* first_run) {
+        printf("  %-22s %10.3f %10.3f %10.3f   %s\n", name, quantile(v, 0.5), quantile(v, 0.1), quantile(v, 0.9), first_run);
     };
     const char* names[] = {"STEP", "gradient (x + y)", "deposit", "field solve", "gather x", "gather y", "COMBINE (x + y)"};
-    for (int s = 0; s < (int)pp::Stage::NUM_STAGES; s++) row(names[s], run[s], bigblue4 ? BIGBLUE4_ESTIMATE_MS[s] : "-");
+    for (int s = 0; s < (int)pp::Stage::NUM_STAGES; s++) row(names[s], run[s], bigblue4 ? BIGBLUE4_FIRST_RUN_MS[s] : "-");
     row("host blocked, gradient", values(blocked), "-");
     row("host: set_arg", values(bind), "-");
     row("host: scalars back", values(scalars), "-");
     row("host: positions back", positions, "-");
     row("host: schedule", schedule, "-");
-    row("ITERATION, wall", wall, bigblue4 ? "60.7-68.6 overlapped, 78.9-87.5 alone" : "-");
+    if (!loop.serial_gradient && quantile(values(blocked), 0.5) < 0.1)
+        printf("  (the gradient ended before the host waited for it: its time above is an upper bound; --serial 1 has its own)\n");
+    row("ITERATION, wall", wall, bigblue4 ? "97.4" : "-");
 }
 
 } // namespace

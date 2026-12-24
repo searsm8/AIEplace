@@ -86,6 +86,21 @@ conditional branch"). `placer_hls_pre.tcl` (b622ea4) allows 4 requests in flight
 
 A and B together: ~69 ms an iteration. All four are estimates.
 
+## 0c. Fix A is in the host (2026-12-24), not yet timed on the card
+The gathers now start as soon as the field ends, beside the gradient: STEP -> gradient beside (deposit, field, gather x, gather y)
+-> schedule -> COMBINE. Same launches, same arguments, so the numbers cannot change; the offline gates agree:
+
+| check, WSL, g++ kernel models | result |
+|---|---|
+| `make check-full-card FULL_CARD_DESIGNS=ispd2005/adaptec1` | 13 of 13 (fft_a in 2 chunks and adaptec1 bit-exact, 10 iterations; every mutant caught) |
+| `placer_pl_check.sh ispd2015/mgc_fft_a`, 30 iterations | PASS, 8 of 8 mutants caught |
+
+- **Expected on bigblue4: ~81 ms**, from section 0's phases: 13.0 + (15.5 + 2.8 + 27.5) + 3.6 + 18.6. It assumes the gathers and the
+  gradient do not slow each other in DDR, which only the card can show.
+- The gradient (34.4) now ends inside the gathers (45.8), so the overlapped run prints only an upper bound for it. `--serial 1` has its own time.
+- Left: the schedule (3.6 ms) could also hide behind gather y. Not done.
+- The timing table now prints the first card run's numbers beside the new ones, in place of the old estimates.
+
 ## Before the card: offline checks
 
 | check, 2026-12-23, WSL, g++ kernel models, grid 1024 | result |

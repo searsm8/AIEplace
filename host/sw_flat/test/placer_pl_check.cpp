@@ -344,7 +344,7 @@ int main(int argc, char** argv)
                 row = row_bind = 0;
                 row_iteration = t.iteration;
             }
-            row += t.bind_us + t.wait_us + t.scalars_us;   // wait, not run: HPWL runs beside the deposit and field. Meow.
+            row += t.bind_us + t.wait_us + t.scalars_us;   // wait, not run: HPWL runs beside the deposit, field and gathers. Meow.
             row_bind += t.bind_us;
             if (t.iteration >= 2) per_stage[(int)t.stage].push_back(t.run_us);
         }

@@ -707,8 +707,8 @@ void PlacerPlLoop::run_kernel(Stage stage, const Args& args)
 }
 
 // HPWL reads only the next probe positions, which nothing writes until the next STEP, and writes only the next
-// gradient and its totals, which only COMBINE and the schedule read: so it runs beside the deposit and the field, and
-// wait_hpwl comes before either reader. Meow.
+// gradient and its totals, which only COMBINE and the schedule read: so it runs beside the deposit, the field and the
+// gathers, and wait_hpwl comes before either reader. Meow.
 void PlacerPlLoop::start_hpwl()
 {
     Args a;
@@ -810,8 +810,9 @@ void PlacerPlLoop::deposit_and_field()
 }
 
 // STEP on update_CU (unless `with_step` is false: iteration zero), then HPWL started on hpwl_gradient_pl and left
-// running while the deposit and the field run. Meow.
-void PlacerPlLoop::step_hpwl(bool with_step, float step_length, int step_from_norms)
+// running while the deposit, the field and the gathers run. The gathers' lambda is the one from before the schedule
+// moves it, which is why they need not wait for the schedule, nor for the HPWL it reads. Meow.
+void PlacerPlLoop::step_launches(bool with_step, float step_length, int step_from_norms)
 {
     const bool hpwl_first = mutant == Mutant::HPWL_BEFORE_STEP && host.iteration == 3;
     if (hpwl_first) { start_hpwl(); wait_hpwl(); }
@@ -828,6 +829,7 @@ void PlacerPlLoop::step_hpwl(bool with_step, float step_length, int step_from_no
     }
     if (!hpwl_first) start_hpwl();
     deposit_and_field();
+    gathers(host.density_weight);
 }
 
 // One axis of the force gather, at `force_lambda`, into force_x or force_y at their slots. Meow.
@@ -854,11 +856,10 @@ void PlacerPlLoop::combine(bool zero_force, bool combined_scratch)
     run_kernel(Stage::COMBINE, a);
 }
 
-void PlacerPlLoop::gathers_and_combine(float force_lambda)
+void PlacerPlLoop::gathers(float force_lambda)
 {
     gather(0, force_lambda);
     gather(1, force_lambda);
-    combine(false, false);
 }
 
 // The cache_state / restore_state of Placer, as a kernel-argument swap: nothing moves. Meow.
@@ -872,13 +873,11 @@ void PlacerPlLoop::read_positions()
 }
 
 // initialize_density_weight, once: the golden sums |gx| + |gy| per slot, COMBINE sums each axis, so its norms cannot
-// give lambda_0's bits. The host reads back the lambda = density_weight forces (the two gathers) and the merged WL
+// give lambda_0's bits. The host reads back the lambda = density_weight forces (step_launches' gathers) and the merged WL
 // gradient (a COMBINE with zero force into the scratch buffers, so next's gradient keeps its un-merged WL value for
 // the real COMBINE) and runs the golden's own sum. HANDOFF_45_full_top_20261117.md 1.1. Meow.
 void PlacerPlLoop::initial_density_weight()
 {
-    gather(0, host.density_weight);
-    gather(1, host.density_weight);
     combine(true, true);
 
     std::vector<float> force[2], wl[2];
@@ -903,19 +902,20 @@ void PlacerPlLoop::initialization()
     host.send_borrowed_positions();
     upload();
 
-    // Iteration zero's gradient, deposit and field, lambda_0; then estimate_initial_step's combine_gradients (the
-    // gathers and COMBINE at lambda_0). Meow.
-    step_hpwl(false, NAN, 0);
+    // Iteration zero's gradient, deposit, field and gathers, lambda_0; then estimate_initial_step's combine_gradients
+    // (the gathers again, and COMBINE, at lambda_0). Meow.
+    step_launches(false, NAN, 0);
     initial_density_weight();
     ++host.iteration;
-    gathers_and_combine(host.density_weight);
+    gathers(host.density_weight);
+    combine(false, false);
 
     // estimate_initial_step: cache, one trial step, its gradient, deposit, field, gathers and combine, the BB
     // estimate, restore. The trial STEP also does update_precond_weights. Meow.
     swap_state();
     host.momentum_coeff = 0.0f;
-    step_hpwl(true, host.initial_trial_step(), 0);
-    gathers_and_combine(host.density_weight);
+    step_launches(true, host.initial_trial_step(), 0);
+    combine(false, false);
     host.set_precond_norms(norms[plalgo::STEP_NORMS + 0], norms[plalgo::STEP_NORMS + 1]);
     host.last_gwl_L1 = plalgo::combine_norm(norms.data(), plalgo::NORM_GWL);
     host.last_gden_L1 = plalgo::combine_norm(norms.data(), plalgo::NORM_GDEN);
@@ -928,15 +928,15 @@ void PlacerPlLoop::initialization()
     }
     if (mutant != Mutant::NO_RESTORE) swap_state();
 
-    // take_step: step 1 with the estimate, then iteration 1's gradient, deposit and field. Meow.
+    // take_step: step 1 with the estimate, then iteration 1's gradient, deposit, field and gathers. Meow.
     host.advance_momentum();
     swap_state();
-    step_hpwl(true, host.step_length, 0);
+    step_launches(true, host.step_length, 0);
 }
 
-// Placer::iteration_update up to the step, for the iteration step_hpwl computed. The schedule reads HPWL and overflow,
-// never COMBINE, so it runs before the gathers, which take the lambda from before the schedule moved it; the norms
-// only fill the trace and the next STEP's BB step (formed on the device). Meow.
+// Placer::iteration_update up to the step, for the iteration step_launches computed. The schedule reads HPWL and
+// overflow, never COMBINE, so it runs before it; the norms only fill the trace and the next STEP's BB step (formed on
+// the device). Meow.
 bool PlacerPlLoop::close_iteration()
 {
     wait_hpwl();   // the schedule reads the HPWL
@@ -953,12 +953,12 @@ bool PlacerPlLoop::close_iteration()
     }
 
     auto start = std::chrono::steady_clock::now();
-    const float force_lambda = host.density_weight;
     host.record_iteration_results(hpwl_from_fixed(hpwl_totals), overflow);
     host.update_schedule();
     const bool stop = host.check_convergence();
     double schedule_us = micros_since(start);
-    gathers_and_combine(mutant == Mutant::LAMBDA_AFTER_SCHEDULE ? host.density_weight : force_lambda);
+    if (mutant == Mutant::LAMBDA_AFTER_SCHEDULE) gathers(host.density_weight);
+    combine(false, false);
 
     start = std::chrono::steady_clock::now();
     host.last_gwl_L1 = plalgo::combine_norm(norms.data(), plalgo::NORM_GWL);
@@ -974,14 +974,14 @@ bool PlacerPlLoop::close_iteration()
     return false;
 }
 
-// The rest of Placer::iteration_update and the next iteration's STEP .. field. STEP forms its BB step from the norms
+// The rest of Placer::iteration_update and the next iteration's STEP .. gathers. STEP forms its BB step from the norms
 // buffer and rewrites the preconditioner; its |a1|, |a2| come back for kappa. Meow.
 void PlacerPlLoop::next_iteration()
 {
     ++host.iteration;
     if (mutant != Mutant::STALE_MOMENTUM) host.advance_momentum();
     if (!(mutant == Mutant::SKIP_SWAP && host.iteration == 3)) swap_state();
-    step_hpwl(true, NAN, 1);
+    step_launches(true, NAN, 1);
     if (mutant == Mutant::STALE_MOMENTUM) host.advance_momentum();
     host.set_precond_norms(norms[plalgo::STEP_NORMS + 0], norms[plalgo::STEP_NORMS + 1]);
 }

@@ -7,7 +7,7 @@
 #   5    one iteration  the four kernels together vs sw_flat, bit for bit but for the two float paths
 #   6    10 iterations  the same, with the drift
 #   7    adaptec1       10 iterations vs sw_flat
-#   8-9  bigblue4       timing over 30 iterations: the gradient beside the deposit and the field, then alone
+#   8-9  bigblue4       timing over 30 iterations: the gradient beside the deposit, the field and the gathers, then alone
 #   10   bigblue4       one iteration vs sw_flat
 #   11   converge       adaptec1 to its stop test, against sw_flat's own run (its CPU time dominates). Not mgc_fft_a: at
 #                       grid 1024 sw_flat itself ends on the divergence guard there
