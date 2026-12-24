@@ -7,6 +7,20 @@
 
 #include <cstdint>
 
+// Bits of one on-chip slot word (pos_URAM, grad_URAM), the model's node_bits. 36 packs two words per URAM row on
+// Versal. UltraScale+ URAM is 72 bits wide with byte writes only, so the U55C builds with -DPL_SLOT_BITS=32
+// (R24n32), which packs two words there: ISPD gradients need at most 29 bits, MMS up to 35 (not covered). Meow.
+#ifndef PL_SLOT_BITS
+#define PL_SLOT_BITS 36
+#endif
+#if PL_SLOT_BITS == 36
+#define WA_FIXED_WIDTHS_NAME "R24n36"   // the wa_widths set the host must run beside this build
+#elif PL_SLOT_BITS == 32
+#define WA_FIXED_WIDTHS_NAME "R24n32"
+#else
+#error "PL_SLOT_BITS must be 36 or 32"
+#endif
+
 namespace pinrec {
 
 struct WaFixedScalars {

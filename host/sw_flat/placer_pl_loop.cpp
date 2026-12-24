@@ -322,8 +322,8 @@ PlacerPlLoop::PlacerPlLoop(Placer& host_placer, const std::string& xclbin, Field
         exit(2);
     }
 #ifdef PL_WA_FIXED
-    if (!cfg.wa_fixed || cfg.wa_widths.find("name=R24n36,") != 0) {
-        fprintf(stderr, "placer_pl_loop: the R24n36 build needs wa_arith = \"fixed\" and the R24n36 wa_widths\n");
+    if (!cfg.wa_fixed || cfg.wa_widths.find("name=" WA_FIXED_WIDTHS_NAME ",") != 0) {
+        fprintf(stderr, "placer_pl_loop: this build needs wa_arith = \"fixed\" and the " WA_FIXED_WIDTHS_NAME " wa_widths\n");
         exit(2);
     }
 #else

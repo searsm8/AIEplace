@@ -118,8 +118,8 @@ int main(int argc, char** argv)
         return 2;
     }
 #ifdef PL_WA_FIXED
-    if (!cfg.wa_fixed || cfg.wa_widths.find("name=R24n36,") != 0) {
-        fprintf(stderr, "record_stream_check_fixed: the config must set wa_arith = \"fixed\" and the R24n36 wa_widths\n");
+    if (!cfg.wa_fixed || cfg.wa_widths.find("name=" WA_FIXED_WIDTHS_NAME ",") != 0) {
+        fprintf(stderr, "record_stream_check_fixed: the config must set wa_arith = \"fixed\" and the " WA_FIXED_WIDTHS_NAME " wa_widths\n");
         return 2;
     }
     cfg.output_dir = std::string(argv[1]) + ".out";   // the model writes its headroom CSV there. Meow.
@@ -180,7 +180,7 @@ int main(int argc, char** argv)
     printf("[W] WIDTHS    %ld values outside the device's narrowed words (need 0)\n", hpwlfx::width_violations());
     for (const auto& [line, count] : hpwlfx::width_violation_lines()) printf("    line %d: %ld\n", line, count);
     failures += hpwlfx::width_violations() != 0;
-    // [S] the model's 36-bit slot words: none saturated, and none could in any add order (wa_fixed.cpp node_bits).
+    // [S] the model's slot words: none saturated, and none could in any add order (wa_fixed.cpp node_bits).
     // Counted over every iteration so far, the device's call included. Meow.
     printf("[S] SATURATED slot words %ld, at risk %ld (need 0, 0)\n", placer.wa_saturated_words, placer.wa_at_risk_words);
     failures += placer.wa_saturated_words != 0 || placer.wa_at_risk_words != 0;

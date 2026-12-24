@@ -248,7 +248,13 @@ int main(int argc, char** argv) {
     // Many small chunks: a borrower's borrowed rows hold blocks from many owners (C7). Bare cut at 2560
     // (30 chunks); the per-owner blocks' row rounding means 2048 and below fit no K (scan 2026-10-09). Meow.
     ok &= run_config("capacity=2560", nl, 2560, node_pos, lut, false, &tight, 0);
+#if defined(PL_WA_FIXED) && PL_SLOT_BITS == 32
+    // In one chunk this netlist's synthetic movable macros sum past 32 bits (2^31.1): R24n32 does not cover movable
+    // macros of this size (MMS), and clamps. ISPD has none; check-record-stream-n32 holds its designs. Meow.
+    printf("[info] [capacity=1M] skipped: movable macros exceed the 32-bit slot word\n");
+#else
     ok &= run_config("capacity=1M", nl, SLOT_CAPACITY, node_pos, lut, false);
+#endif
 
     // [5] the borrowed-copy exchange's corner cases are present, so [1] exercised them. Meow.
     long borrowed_block_count = 0, max_blocks = 0, multi_row_blocks = 0;

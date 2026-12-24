@@ -317,10 +317,17 @@ static void hpwl_gradient_CU(
 
     ONCHIP_ARRAY slot_word_t pos_URAM[pinrec::BANKS][ROWS_PER_BANK];
 #pragma HLS ARRAY_PARTITION variable=pos_URAM complete dim=1
+#if PL_SLOT_BITS == 32
+// Two 32-bit words per 72-bit UltraScale+ URAM row: 256 URAM on the U55C, 512 without. Meow.
+#pragma HLS ARRAY_RESHAPE variable=pos_URAM cyclic factor=2 dim=2
+#endif
 #pragma HLS BIND_STORAGE variable=pos_URAM type=ram_2p impl=uram
 
     ONCHIP_ARRAY slot_word_t grad_URAM[pinrec::BANKS][ROWS_PER_BANK];
 #pragma HLS ARRAY_PARTITION variable=grad_URAM complete dim=1
+#if PL_SLOT_BITS == 32
+#pragma HLS ARRAY_RESHAPE variable=grad_URAM cyclic factor=2 dim=2
+#endif
 #pragma HLS BIND_STORAGE variable=grad_URAM type=ram_2p impl=uram
 
     ONCHIP_ARRAY pos_q_t offset_BRAM[pinrec::LANES][OFFSET_TABLE_MAX];

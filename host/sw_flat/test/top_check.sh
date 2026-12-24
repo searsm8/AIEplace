@@ -19,9 +19,10 @@ WORK=$HERE/../build/top_runs
 FIELD=${FIELD:-off}
 EXTRA=
 if [[ ${WA_ARITH:-fixed} == fixed ]]; then
-    CHECK=("$HERE/../build/top_check_fixed"); WORK=$HERE/../build/top_fixed_runs
-    R24=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import wa_fixed_quality as q; print(q.R24N36)" 2>/dev/null)
-    [[ $R24 == name=R24n36,* ]] || { echo "FAIL: could not read the R24n36 widths from wa_fixed_quality.py"; exit 1; }
+    SLOT_BITS=${SLOT_BITS:-36}; SUFFIX=; [[ $SLOT_BITS == 36 ]] || SUFFIX=_n$SLOT_BITS   # 32: the U55C's R24n32. Meow.
+    CHECK=("$HERE/../build/top_check_fixed$SUFFIX"); WORK=$HERE/../build/top_fixed_runs$SUFFIX
+    R24=$(python3 -c "import sys; sys.path.insert(0, '$HERE'); import wa_fixed_quality as q; print(q.R24N$SLOT_BITS)" 2>/dev/null)
+    [[ $R24 == name=R24n$SLOT_BITS,* ]] || { echo "FAIL: could not read the R24n$SLOT_BITS widths from wa_fixed_quality.py"; exit 1; }
     EXTRA=$(printf 'wa_arith = "fixed"\nwa_widths = "%s"\n' "$R24")
 fi
 MAX_GRID=

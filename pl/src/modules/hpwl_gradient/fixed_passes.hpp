@@ -20,8 +20,8 @@ namespace plalgo {
 
 // R24n36: R24 with every slot word saturated at 36 bits (the model's node_bits = 36). At 48 bits (R24 unbounded)
 // a 32K-row bank could not pack two words per 72-bit URAM row: 330 URAM + 592 RAMB36 routed (build B, 2026-11-13);
-// at 36 it packs as float's 32-bit words do. Meow.
-using R24Cfg      = hpwlfx::GammaCfg<24, 36>;
+// at 36 it packs as float's 32-bit words do. PL_SLOT_BITS=32 (R24n32): the U55C's, wa_fixed_scalars.hpp. Meow.
+using R24Cfg      = hpwlfx::GammaCfg<24, PL_SLOT_BITS>;
 using pos_q_t     = ap_int<hpwlfx::GPOS_BITS>;   // a pin or node position, Q.P
 // pos_URAM and grad_URAM words. pos_URAM holds Q.P positions sign-extended, and the fold's running sums
 // once the beat loop is done (as the float CU reuses it), so it takes the gradient's width. Meow.
@@ -182,6 +182,19 @@ write_pos_slots_fixed:
 
 // zero_grad_slots in integers: a whole row per cycle, row and enable registered before the URAMs. Meow.
 static void zero_grad_slots_fixed(int movable_slot_beats, slot_word_t grad_URAM[pinrec::BANKS][ROWS_PER_BANK]) {
+#if PL_SLOT_BITS == 32
+    // Two slot rows share one 64-bit URAM word: clear whole words, or each write becomes a read-modify-write (II = 2).
+    // This may also clear rows past the last movable slot; the scatter, fold and drain never use those. Meow.
+zero_grad_words_fixed:
+    for (int word = 0; word < (movable_slot_beats + 3) / 4; word++) {
+#pragma HLS PIPELINE II=1
+        const int word_reg = pipe_reg(word);
+        for (int bank = 0; bank < pinrec::BANKS; bank++) {
+            grad_URAM[bank][2 * word_reg] = 0;
+            grad_URAM[bank][2 * word_reg + 1] = 0;
+        }
+    }
+#else
 zero_grad_slots_fixed:
     for (int row = 0; row < (movable_slot_beats + 1) / 2; row++) {
 #pragma HLS PIPELINE II=1
@@ -192,6 +205,7 @@ zero_grad_slots_fixed:
             if (upper_movable) grad_URAM[j + pinrec::LANES][row_reg] = 0;
         }
     }
+#endif
 }
 
 // load_pos_zero_grad with the position converter: reader, converting writer and zeroer as a DATAFLOW. Meow.

@@ -218,6 +218,27 @@ $(BUILD)/record_stream_check_fixed_m2.o: test/record_stream_check.cpp
 $(FIXED_CHECKS): $(BUILD)/record_stream_check_fixed%: $(BUILD)/flat_database.o $(BUILD)/record_stream_check_fixed%.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
+# The U55C's gradient CU (-DPL_SLOT_BITS=32, two slot words per UltraScale+ URAM row) vs sw_flat at R24n32: the same
+# gate and mutants, and the full top. Meow.
+.PHONY: check-record-stream-n32 check-top-full-n32
+N32_CHECKS = $(BUILD)/record_stream_check_fixed_n32 $(BUILD)/record_stream_check_fixed_n32_m1 $(BUILD)/record_stream_check_fixed_n32_m2
+check-record-stream-n32: $(N32_CHECKS)
+	WA_ARITH=fixed SLOT_BITS=32 bash test/record_stream_check.sh
+$(BUILD)/record_stream_check_fixed_n32_m1.o: FIXED_FLAGS += -DPL_WA_FIXED_MUTANT=1
+$(BUILD)/record_stream_check_fixed_n32_m2.o: FIXED_FLAGS += -DPL_WA_FIXED_MUTANT=2
+$(N32_CHECKS:=.o): test/record_stream_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FIXED_FLAGS) -DPL_SLOT_BITS=32 $(CXXFLAGS) -c $< -o $@
+$(N32_CHECKS): %: $(BUILD)/flat_database.o %.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+check-top-full-n32: $(BUILD)/top_check_fixed_n32
+	WA_ARITH=fixed SLOT_BITS=32 FIELD=on bash test/top_check.sh $(TOP_DESIGNS)
+$(BUILD)/top_check_fixed_n32.o: test/top_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) -DPL_SLOT_BITS=32 $(CXXFLAGS) -c $< -o $@
+$(BUILD)/top_check_fixed_n32: $(BUILD)/flat_database.o $(BUILD)/top_check_fixed_n32.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
 check-iteration-update: $(BUILD)/iteration_update_check
 	bash test/iteration_update_check.sh
 

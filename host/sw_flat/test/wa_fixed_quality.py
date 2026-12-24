@@ -121,6 +121,7 @@ CHEAP = RECOMMENDED.replace("name=R24", "name=R22").replace("=24,", "=22,").repl
 # R24 with each slot's gradient saturated in a 36-bit word: the CU's slot arrays then pack two words per URAM row
 # (REPORT_45_cu_r24_20261112.md section 5). Not the registered R24 (an open question for Mark). Meow.
 R24N36 = RECOMMENDED.replace("name=R24,", "name=R24n36,") + ",node_bits=36"
+R24N32 = RECOMMENDED.replace("name=R24,", "name=R24n32,") + ",node_bits=32"   # the U55C's (PL_SLOT_BITS=32). Meow.
 
 # The fixed configurations the quality mode runs beside float (chosen from the widths tables). Meow.
 CONFIGS = {
