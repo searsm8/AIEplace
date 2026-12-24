@@ -1,14 +1,11 @@
 # claude/full-card-host-907182 (#45)
 
-**State (2026-12-23):** the XRT host for full_card_12 is written and passes offline against g++ kernel models (grid 1024): each kernel
-alone, the loop vs sw_flat on fft_a (2 chunks) and adaptec1 for 10 iterations, bigblue4 for 1, and fft_a over its whole run (821 iterations, final HPWL +1.5e-4). Everything is bit-exact but the
-field and the gradient, which are within their bounds. No kernel change needed. Not run on a card.
-**Next:** the card run. Staged 2026-12-23: sha256 and argument lists match, hosts compile on vck.
-**Waiting on Mark:** the XRT driver on vck (`xocl`/`xclmgmt` not loaded, 2026-12-23 21:15). The login script's revert removed Coyote, but loaded no XRT driver and left e1 off PCIe; c1 is present. `hdev` offers msears no reboot or driver command: HACC admins, or the daily ~06:57 reboot may restore it.
-**Card queue:** full_card_12's first run. READY, once a driver is bound to `0000:c1:00.1`.
-1. WSL, worktree root: `bash pl/synth/full_card/stage_host.sh` (done 2026-12-23; again only if sources change)
-2. On vck: `cd ~/full_card_host && bash pl/synth/full_card/run_card.sh`
-   - xclbin: `~/full_card_host/full_card.xclbin`, sha256 `186791292d2ae397bdea8fd9807b810cc735f7df27d2b4e98bd6f82b7c494e9e` (the script checks it).
-   - Shows: `ok` for each kernel alone, 1 and 10 iterations vs sw_flat, then ms per phase and per iteration on bigblue4, then adaptec1 to convergence.
-   - Time: book 1 hour. Estimated 20-30 min, mostly host CPU; a failure stops it early and resets the card.
-**Evidence:** [[REPORT_45_full_card_host_20261223.md]]
+**State (2026-12-24):** full_card_12 runs on the card and matches sw_flat: each kernel alone (31 launches), the loop on fft_a (2 chunks) for
+1 and 10 iterations and adaptec1 for 10. Bit-exact but for the field and gradient, which are within their bounds. No kernel change needed.
+**Measured:** bigblue4, grid 1024, 200 MHz: 97.4 ms an iteration (estimate 60.7-68.6). STEP 13.0, gradient 34.4 beside deposit 15.5 + field 2.8,
+gathers 27.5, COMBINE 18.6, host schedule 3.6. STEP, gathers and COMBINE are 1.7-2.7x their estimates; cause not measured.
+**Milestone candidate:** 2026-12-24, first run of the whole routed design on a VCK5000, bit-exact loop vs sw_flat.
+**Next:** find why STEP, the gathers and COMBINE miss their estimates; start the gathers right after the field (host only, est. ~81 ms).
+**Card queue:** the rest of `run_card.sh` (gradient alone, bigblue4 1 iteration vs sw_flat, adaptec1 to convergence). Staged and READY.
+On vck: `cd ~/full_card_host && bash pl/synth/full_card/run_card.sh`. Book 1 hour; it repeats the short steps first (about 1.5 min).
+**Evidence:** [[REPORT_45_full_card_host_20261223.md]], logs `~/full_card_host/card_runs/20261224_195047/`

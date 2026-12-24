@@ -3,8 +3,42 @@
 **Goal:** an XRT host that drives the whole routed design (`full_card_12`, 200 MHz, [[REPORT_45_cut_the_fat_20261222.md]]),
 checked as far as possible without the card, and a card run ready to launch.
 
-**Result:** the host is written and passes end to end against g++ models of the four kernels. No kernel change is needed.
-**Nothing here has run on the card**, because vck has no XRT driver loaded (2026-12-23, below). The xclbin is staged and checked.
+**Result: the full design runs on the card and matches sw_flat (2026-12-24).** 97.4 ms an iteration on bigblue4, grid 1024,
+200 MHz, against an estimate of 60.7-68.6. No kernel change was needed. Convergence on the card is not tested yet.
+
+## 0. First card run (2026-12-24 19:50, vck `0000:c1:00.1`, XRT 2.18)
+Logs: `~/full_card_host/card_runs/20261224_195047/`. A short window: stopped by hand after the first timing step.
+
+| check on the card, grid 1024 | result |
+|---|---|
+| smoke, each kernel alone vs its g++ model (fft_a, 2 chunks) | 31 launches, 0 failures |
+| loop vs sw_flat, fft_a in 2 chunks, 1 and 10 iterations | PASS |
+| loop vs sw_flat, adaptec1, 10 iterations | PASS |
+
+Bit-exact but for the two float paths. Worst field rel_rms 2.8e-7 (bound 2e-5), worst gradient 2.8e-6 (bound 1e-5), worst
+HPWL drift 3.0e-7 (bound 1e-5).
+
+bigblue4 (343,902 slot beats, 629,454 record beats an axis), gradient beside deposit and field, median over 28 iterations:
+
+| phase | measured, ms | estimated, ms | measured / estimate |
+|---|---:|---:|---:|
+| STEP | 13.0 | 6.5 | 2.0 |
+| gradient, x + y | 34.4 | 31.4-39.3 | in range |
+| deposit | 15.5 | 15.6 | 1.0 |
+| field | 2.8 | 2.6-3.3 | in range |
+| gather, x + y | 27.5 | 15.9 | 1.7 |
+| COMBINE, x + y | 18.6 | 6.9 | 2.7 |
+| host: schedule | 3.6 | - | - |
+| **iteration, wall** | **97.4** (p10 97.0, p90 97.9) | 60.7-68.6 | 1.4-1.6 |
+
+- **STEP, the gathers and COMBINE run alone and take 59 of the 97 ms.** They hold all of the miss, so sharing DDR with
+  another kernel is not the reason. In 200 MHz cycles a slot beat: STEP 7.6, gather 8.0, COMBINE 5.4 an axis. Cause not measured.
+- Starting the gathers right after the field would give about 81 ms (estimated from these phases, no added contention). Host only.
+- This bigblue4 run had no golden: its results were not checked. The `hpwl` time printed by the check runs includes
+  readbacks for the golden, so it is not a kernel time.
+- **Not run:** the gradient alone, bigblue4 vs sw_flat, adaptec1 to convergence.
+
+## Before the card: offline checks
 
 | check, 2026-12-23, WSL, g++ kernel models, grid 1024 | result |
 |---|---|
@@ -69,6 +103,7 @@ The golden is sw_flat in the same process, fed the device's field and gradient l
   columns. Only the check used that readback; it is why `placer_pl_check.sh` had been failing.
 
 ## 4. The card run
+The plan as written before the first run; section 0 has what ran.
 `run_card.sh`, cheapest first, a timeout on every step. It checks the xclbin's sha256, builds the hosts, then:
 smoke of each kernel (field, update, density, gradient), fft_a 1 and 10 iterations, adaptec1 10 iterations, bigblue4 timing
 twice, bigblue4 one iteration vs sw_flat, then adaptec1 to its stop test (sw_flat: 713 iterations, HPWL 7.144e7). `LONG=1` adds bigblue4's. It stops at the first failure and resets the card.
@@ -96,16 +131,9 @@ after the field, they would overlap it too, for about 47-53 ms an iteration (est
 for after the first measurement.
 
 ## 5. Not verified
-- `stage_host.sh` has not been run (syntax checked only). `run_card.sh` was rehearsed on the models with a stub reset, up to
-  its fft_a steps; its adaptec1 and bigblue4 steps were not.
-- Anything on the card: XRT buffer placement, clocks, both AIE graphs together under the full loop.
-- **Blocked 2026-12-23 19:52:** vck (rebooted 15:19) has neither `xocl` nor `xclmgmt` loaded, so XRT finds 0 devices.
-  All cards are on PCIe; the modules are installed for the running kernel. `coyote_driver` holds the other VCK5000 (e1)
-  and another user is logged in, so loading the XRT driver is not ours to decide. `run_card.sh` now stops, without a
-  reset, when no driver is bound to its card. The hosts compile on vck.
-
 Done 2026-12-23: the xclbin's sha256 matches at the source and in the durable copy `~/full_card_host/full_card.xclbin`.
 Its clock table lists only the shell's 299 and 499 MHz clocks; the routed timing report has the generated 200 MHz clock.
-- bigblue4 beyond 1 iteration, adaptec1 beyond 10. No design has converged on the device loop yet: fft_a cannot at grid 1024,
+
+- bigblue4's results on the card; adaptec1 beyond 10 iterations. No design has converged on the device loop yet: fft_a cannot at grid 1024,
   and adaptec1 takes about 30 s an iteration on the models.
 Meow.
