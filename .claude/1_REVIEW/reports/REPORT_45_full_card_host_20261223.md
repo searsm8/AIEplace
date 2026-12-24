@@ -31,12 +31,60 @@ bigblue4 (343,902 slot beats, 629,454 record beats an axis), gradient beside dep
 | host: schedule | 3.6 | - | - |
 | **iteration, wall** | **97.4** (p10 97.0, p90 97.9) | 60.7-68.6 | 1.4-1.6 |
 
-- **STEP, the gathers and COMBINE run alone and take 59 of the 97 ms.** They hold all of the miss, so sharing DDR with
-  another kernel is not the reason. In 200 MHz cycles a slot beat: STEP 7.6, gather 8.0, COMBINE 5.4 an axis. Cause not measured.
+- **STEP, the gathers and COMBINE run alone and take 59 of the 97 ms.** They hold all of the miss; section 0b has the causes.
 - Starting the gathers right after the field would give about 81 ms (estimated from these phases, no added contention). Host only.
-- This bigblue4 run had no golden: its results were not checked. The `hpwl` time printed by the check runs includes
+- This bigblue4 run had no golden on vck; its trace was checked afterwards (section 0a), its cell positions were not. The `hpwl` time printed by the check runs includes
   readbacks for the golden, so it is not a kernel time.
-- **Not run:** the gradient alone, bigblue4 vs sw_flat, adaptec1 to convergence.
+- **Not run:** the gradient alone, bigblue4's one-iteration bit check, adaptec1 to convergence.
+
+## 0a. Are the results valid?
+**Every iteration run so far is. No finished placement exists yet:** bigblue4 stopped at 30 iterations with overflow 0.869,
+and the stop test is 0.07, so its cells still overlap heavily.
+
+- fft_a and adaptec1, 10 iterations: final positions, gradients, density map and norms bit-exact vs sw_flat given the
+  device's field and gradient (section 0).
+- bigblue4: the card's `schedule_trace.csv` (29 rows) against sw_flat run alone on WSL with the same config. sw_flat run a
+  second time with only its gradient sum order changed (`wa_sums = "serial"`) shows how far two correct runs differ.
+
+| worst relative difference over 29 iterations | card vs sw_flat | sw_flat vs itself |
+|---|---:|---:|
+| HPWL | 1.6e-3 (iteration 4) | 1.2e-3 (iteration 4) |
+| overflow | 3.9e-5 | 3.0e-5 |
+| step length | 3.7e-3 | 2.9e-3 |
+| density weight | 2.2e-4 | 1.7e-4 |
+| **HPWL at iteration 29** | **1.3e-5** | 1.0e-5 |
+
+The difference peaks early, where the first step length amplifies rounding (section 3), then shrinks. Not an asserting test:
+a one-off comparison. Not checked: bigblue4's cell positions, and anything past 30 iterations.
+
+## 0b. Why STEP, COMBINE and the gathers are slow
+Fits to the card's times on fft_a, adaptec1 and bigblue4, in 200 MHz cycles, with exact beat counts.
+
+**STEP and COMBINE: one stream in each does not burst.** STEP's `next_probe` writes (`send_beats`) and COMBINE's `next_grad`
+reads (`merge_read_ops`) sit in a conditional branch, so HLS issues one request per 64-byte beat (csynth.rpt: "Access is in the
+conditional branch"). `placer_hls_pre.tcl` (b622ea4) allows 4 requests in flight, chosen to save block RAM on the assumption of
+16-beat bursts. So these streams move 4 beats per memory round trip.
+- STEP = 13.9 K + **7.7 cycles x next_probe writes**, within 0.7 % on all three designs. Fits by all beats or by exchange ops are
+  worse (3.4 %, 9.3 %), so the borrowed copies are not the cause.
+- COMBINE, per axis = 5.8 K + **7.9 x next_grad reads** + 3.6 x filler beats. Three numbers from three designs, so the fit itself
+  proves nothing; that the read costs what STEP's write costs, and fillers (no such read) cost half, is the evidence.
+- 4 in flight at 7.8 cycles each is a round trip of ~31 cycles, ~155 ns: inferred, not measured.
+- The 11-10 kernel (16 in flight, 23 ports, 250 MHz) took ~12.5 ms on bigblue4 for STEP + both COMBINEs (22.2 less ~9.7 of
+  gradient): ~3.1 M cycles against 6.3 M now. Consistent, but its ports differ too.
+- Why a filler beat costs 3.6 cycles and not the loop's 2 is not explained (shared gmem5, or DDR).
+
+**Gathers: the 4 -> 2 lane cut.** 2 lanes of 8 slots take 8 cycles a beat; the fit gives 8.4 (plus 289 per slow slot). The
+4-lane kernel measured 6.36 ms at 250 MHz, ~4.6 a beat with everything. REPORT_45_cut_the_fat listed the gather as
+"8 cycles a beat, unchanged"; that was wrong, and the estimate here came from the 4-lane time.
+
+| fix | saves on bigblue4, estimated | cost |
+|---|---:|---|
+| A. start the gathers right after the field (they use the density weight from before the schedule) | ~16 ms | host only |
+| B. burst the private and filler beats (90 % of STEP's writes, 78 % of COMBINE's reads) in loops of their own | ~12 ms | update_CU change, co-sim, a new link (~10 h) |
+| B'. instead: 16 requests in flight on gmem3 and gmem4 only | up to the same | one setting, more LUTRAM, a new link |
+| C. back to 4 density lanes | little once A is in: the gathers mostly hide beside the gradient | +43 K LUT, +37 K FF |
+
+A and B together: ~69 ms an iteration. All four are estimates.
 
 ## Before the card: offline checks
 
