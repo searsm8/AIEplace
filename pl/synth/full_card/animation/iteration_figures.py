@@ -245,10 +245,12 @@ def main():
     for i, image in enumerate(samples):
         strip.paste(image, (0, i * H))
     palette = strip.quantize(255, method=Image.Quantize.MEDIANCUT)
-    colors = palette.getpalette()
-    colors[:3] = [255, 255, 255] if min(colors[:3]) > 250 else sys.exit("palette entry 0 is not the white background")
-    palette.putpalette(colors)
     indexed = [image.quantize(palette=palette, dither=Image.Dither.NONE) for image in images]
+    # Pillow matches white to an entry at (252, 252, 252); make that entry white again. Meow.
+    background, colors = indexed[0].getpixel((0, 0)), indexed[0].getpalette()
+    colors[3 * background:3 * background + 3] = [255, 255, 255]
+    for image in indexed:
+        image.putpalette(colors)
     durations = [1000 // FPS] * playing + [data["hold_seconds"] * 1000]
     indexed[0].save(out_dir / "iteration_chip_map_20261224.gif", save_all=True, append_images=indexed[1:], duration=durations, loop=0, optimize=False)
 
