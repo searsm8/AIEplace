@@ -2,14 +2,14 @@
 
 2026-12-23. Investigation and plan only: nothing was ported, no xclbin was built, no card was used.
 
-**Status 2026-12-24. Mark: start steps 1 to 3; 32-bit gradient words are fine for now; the U55C is the PL-only comparison point against
+**Status 2026-12-26. Mark: start steps 1 to 3; 32-bit gradient words are fine for now; the U55C is the PL-only comparison point against
 the AI Engine design; the V80 is a possible later step.** Card comparison: [[EXPLAINER_45_u55c_vs_vck5000_20261224.md]].
 
 | step | state |
 |---|---|
 | 1 platform | **On build02** (`xilinx_u55c_gen3x16_xdma_3_202210_1`, Vitis 2022.2; LUT, DSP and die figures as in section 1). It lists no hardware emulation, so step 8 has software emulation only. The cards' current shell is not checked: they need a reservation. |
-| 2 place and route | `pl/synth/u55c_card`, run `build02:/pub/scratch/msears/u55c_card_1` at 200 and 250 MHz, started 12-24. No xclbin. It has a stand-in for the FFT, so SLR1 is lighter than the real design by about 98 K LUT and 832 DSP. |
-| 3 32-bit words | **Done offline** (`c1f1905`): `-DPL_SLOT_BITS=32`. The zeroing pass is rewritten and runs a row every cycle. All 28 ISPD designs need at most 29 bits over whole placements (November suite, `DSE_20261112_112602`). Synthetic movable macros overflow 32 bits, as expected for MMS. |
+| 2 place and route | `pl/synth/u55c_card`, run `build02:/pub/scratch/msears/u55c_card_1` at 200 and 250 MHz, started 12-24. No xclbin. **Result not read:** the connection to build02 dropped (12-26). It has a stand-in for the FFT, so SLR1 is lighter than the real design by about 98 K LUT and 832 DSP. |
+| 3 32-bit words | **Done offline** (`c1f1905`): `-DPL_SLOT_BITS=32`. The zeroing pass is rewritten and runs a row every cycle. All 28 ISPD designs need at most 29 bits over whole placements (November suite, `DSE_20261112_112602`). Synthetic movable macros overflow 32 bits, as expected for MMS. The full design is bit-exact vs sw_flat on 5 ISPD designs, 30 launches each, at 32 bits, at 36 bits and in float; the planted mistakes are caught; `check-wa-fixed` passes. HLS for the U55C: 256 URAM, every loop II=1, 3.60 ns estimated against the 3.33 ns target (4 ns at 250 MHz). |
 
 The VCK5000 design with the WA gradient on the AIE stays the top priority (Mark, 2026-12-10). This plan is a second,
 PL-only target and does not reopen that decision.
