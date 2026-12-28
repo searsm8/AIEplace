@@ -40,6 +40,10 @@
 #   make check-record-stream  sw_flat's record-stream gradient and HPWL (placer/record_stream.cpp) vs
 #                         hpwl_gradient_CU on the same positions, bit for bit, 5 designs, plus 3 device mutants
 #                         (test/record_stream_check.sh); check-record-stream-float the float CU on 6 designs.
+#   make check-aie-gradient  hpwl_gradient_aie_CU (the AIE WA gradient: PL pump + tile model) vs sw_flat: gradient
+#                         and HPWL at iteration 30, then 30-iteration trajectories, CU-substituted as the control
+#                         (test/aie_gradient_check.sh). 3 designs.
+#   make card-aie-gradient XCLBIN=<xclbin>  the same on the VCK5000 (on vck), + card == tile model bit for bit.
 #   make check-iteration-update  iteration_update_CU's two calls vs Placer::iteration_update, bit for bit, 3 iterations
 #                         on 5 designs, two chunked (test/iteration_update_check.sh).
 #   make check-top        pl/src/top.cpp vs sw_flat with field = "off" (STEP, HPWL, COMBINE; no density path),
@@ -90,7 +94,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-density-chain density-chain-xrt check-efield check-efield-aie check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean check-top-full check-top-full-float
+.PHONY: check-density-chain density-chain-xrt check-efield check-efield-aie check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean check-top-full check-top-full-float check-aie-gradient card-aie-gradient
 check-wa-fixed: $(BUILD)/sw_flat_place
 	bash test/wa_fixed_check.sh
 
@@ -217,6 +221,35 @@ $(BUILD)/record_stream_check_fixed_m2.o: test/record_stream_check.cpp
 	$(CXX) $(CPPFLAGS) $(FIXED_FLAGS) -DPL_WA_FIXED_MUTANT=2 $(CXXFLAGS) -c $< -o $@
 $(FIXED_CHECKS): $(BUILD)/record_stream_check_fixed%: $(BUILD)/flat_database.o $(BUILD)/record_stream_check_fixed%.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+check-aie-gradient: $(BUILD)/aie_gradient_check
+	bash test/aie_gradient_check.sh
+
+# The AIE pump runs threaded against the tile model (pl/test/wa_aie_model.hpp), which must round like the tile. Meow.
+$(BUILD)/aie_gradient_check.o: CPPFLAGS += -Ipacker -I$(REPO)/aie/wa_group/src
+$(BUILD)/aie_gradient_check.o: CXXFLAGS += -pthread -ffp-contract=off
+$(BUILD)/aie_gradient_check: $(BUILD)/flat_database.o $(BUILD)/aie_gradient_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) -pthread $^ -o $@ $(LDLIBS)
+
+# #45: the AIE gradient's cycle budget, a cycle-stepped model of the pump and the tiles on the real record stream,
+# against the card's time per launch (test/aie_pump_sim.sh). Meow.
+aie-pump-sim: $(BUILD)/aie_pump_sim
+	bash test/aie_pump_sim.sh
+
+$(BUILD)/aie_pump_sim.o: CPPFLAGS += -Ipacker
+$(BUILD)/aie_pump_sim: $(BUILD)/flat_database.o $(BUILD)/aie_pump_sim.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+# The same check on the card (vck): the gradient from hpwl_gradient_aie_CU_top and the wa_group graph through XRT,
+# plus [5] card == tile model bit for bit. XCLBIN=<xclbin with both>; XRT_DEVICE_BDF picks the card. Meow.
+card-aie-gradient: $(BUILD)/aie_gradient_card
+	CHECK=$(abspath $(BUILD)/aie_gradient_card) AIE_GRADIENT_XCLBIN=$(abspath $(XCLBIN)) bash test/aie_gradient_check.sh
+
+$(BUILD)/aie_gradient_card.o: test/aie_gradient_check.cpp
+	$(CXX) $(CXXFLAGS) -pthread -ffp-contract=off $(CPPFLAGS) -Ipacker -I$(REPO)/aie/wa_group/src -DAIE_GRADIENT_XRT \
+	    -I$(XILINX_XRT)/include -c $< -o $@
+$(BUILD)/aie_gradient_card: $(BUILD)/flat_database.o $(BUILD)/aie_gradient_card.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) -pthread $^ -o $@ $(LDLIBS) -L$(XILINX_XRT)/lib -lxrt_coreutil -luuid
 
 check-iteration-update: $(BUILD)/iteration_update_check
 	bash test/iteration_update_check.sh

@@ -1,0 +1,5 @@
+build/
+Work/
+*.log
+libadf.a
+.Xil/
