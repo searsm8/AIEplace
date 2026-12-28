@@ -1,18 +1,19 @@
 // gather_cosim_tb.cpp -- RTL co-simulation bench for the bank-column force gather (#48 step 4).
 //
-// What only the RTL can get wrong: a multiply-add fused into one rounding, the 1-or-2-pass schedule of a
-// conflicting quad, the two ports' lane pick, the per-lane slow streams and the finish FIFO's pairing with the
-// column sums. So the stream has: beats where all 16 slots sit on one spot (every bank read by all 4 lanes: every
-// quad conflicts), beats of random cells (some quads conflict, some not), NO_DEPOSIT padding, cells clipped at the
-// die edge, two chunks with borrowed beats the walk must skip, a filler tail, and slow macros, two of them in one
-// lane on consecutive quads. The field is random with mixed signs and exponents.
+// What only the RTL can get wrong: a multiply-add fused into one rounding, the two ports' lane pick, the per-lane
+// slow streams and the finish FIFO's pairing with the column sums. So the stream has: beats where all 16 slots sit on
+// one spot (both lanes read every bank of their windows: both ports busy), beats of random cells, NO_DEPOSIT padding,
+// cells clipped at the die edge, two chunks with borrowed beats the walk must skip, a filler tail, and slow macros,
+// two of them in one lane on consecutive steps. The field is random with mixed signs and exponents.
 //
 // Golden: window_sum (the padded separable chain, plain C on a bank image of the field) per fast slot, times
-// (lambda * weight); per slow slot the tile sums in tile order. Every force must match BIT FOR BIT, and the
-// stream must cover conflicting and clean quads and every lane's slow path. Exit 0 = match. Meow.
+// (lambda * weight); per slow slot the tile sums in tile order. Every force must match BIT FOR BIT, and the stream
+// must cover steps that share a bank, steps that do not, and both lanes' slow paths; no step may need more than the
+// URAM's two ports. Exit 0 = match. Meow.
 
 #include "modules/density_force_CU.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -76,14 +77,13 @@ int main() {
             index[b].idx[j] = filler ? FILLER : (j % 11 == 5 ? densrec::NO_DEPOSIT : (uint32_t)((b + j) % 3));
         }
     }
-    // Slow macros: lane 0 on two consecutive quads (slots 16b+0, 16b+1), lane 3, lane 1 in the second chunk. And
-    // the card's deadlock (adaptec1, bigblue4): lane 1 early (beat 2), then 8 lane-0 macros on beats 3..12, then lane
-    // 1's next (beat 13), and none in lane 2. A single feeder in slot order deadlocks the RTL (co-sim, 2026-11-26):
-    // the lane-0 run fills lane 0's 4-deep FIFO while the walk waits on lane 2's first read, its sentinel, which
-    // comes last. Ascending slot order. Meow.
-    const int slow_slots[] = {2 * 16 + 4, 3 * 16 + 0, 3 * 16 + 1, 5 * 16 + 14,
+    // Slow macros: lane 0 (slots 0..7 of a beat) on two consecutive steps (slots 16b+0, 16b+1). And the card's deadlock
+    // (adaptec1, bigblue4): 11 lane-0 macros on beats 2..12 before lane 1's first (beat 13). A single feeder in slot
+    // order deadlocks the RTL (co-sim, 2026-11-26): the lane-0 run fills lane 0's 4-deep FIFO while the walk waits on
+    // lane 1's first read. Ascending slot order. Meow.
+    const int slow_slots[] = {2 * 16 + 4, 3 * 16 + 0, 3 * 16 + 1, 5 * 16 + 6,
                               6 * 16 + 2, 7 * 16 + 2, 8 * 16 + 2, 9 * 16 + 2, 10 * 16 + 2, 11 * 16 + 2, 12 * 16 + 2,
-                              13 * 16 + 5, chunks[1].slot_beat_offset * 16 + 16 * 2 + 6};
+                              13 * 16 + 13, chunks[1].slot_beat_offset * 16 + 16 * 2 + 14};
     for (int s : slow_slots) {
         pos_x[s / 16].v[s % 16] = 70.0f + 10.0f * num_slow; pos_y[s / 16].v[s % 16] = 30.0f + 20.0f * num_slow;
         index[s / 16].idx[s % 16] = densrec::NO_DEPOSIT;
@@ -99,9 +99,9 @@ int main() {
     for (int col = 0; col < GRID; col++)
         for (int row = 0; row < GRID; row++) image[bank_of(col, row)][address_of(col, row)] = float_to_word(field[(size_t)col * GRID + row]);
 
-    // Golden, per walked slot, and the coverage: conflicting quads by the CU's own rule. Meow.
+    // Golden, per walked slot, and the coverage: how many lanes read each bank in a step. Meow.
     std::vector<float> expect;
-    int conflicts = 0, clean = 0, slow_hits = 0;
+    int over_ports = 0, shared = 0, clean = 0, slow_hits = 0;
     for (int b : walked) {
         for (int j = 0; j < pinrec::LANES; j++) {
             const int slot = b * 16 + j;
@@ -136,9 +136,10 @@ int main() {
                     for (int row = w.row_lo; row <= w.row_hi; row++)
                         if (overlap_x(w, col, BIN_W) > 0.0f && overlap_y(w, row, BIN_H) > 0.0f) readers[bank_of(col, row)]++;
             }
-            bool conflict = false;
-            for (int r : readers) conflict |= r > FIELD_PORTS;
-            (conflict ? conflicts : clean)++;
+            int most_readers = 0;
+            for (int r : readers) most_readers = std::max(most_readers, r);
+            over_ports += most_readers > FIELD_PORTS;
+            (most_readers > 1 ? shared : clean)++;
         }
     }
 
@@ -153,9 +154,9 @@ int main() {
         const float got = force[i / pinrec::LANES].v[i % pinrec::LANES];
         if (std::memcmp(&got, &expect[i], sizeof got)) { differ++; if (first < 0) first = (int)i; }
     }
-    const bool covered = conflicts > 0 && clean > 0 && slow_hits == num_slow;
-    printf("gather cosim: grid %d, %d walked beats of %d, %d quads conflict, %d clean, %d of %d slow slots walked: "
-           "%d of %zu forces differ", GRID, num_force_beats, num_beats, conflicts, clean, slow_hits, num_slow, differ, expect.size());
+    const bool covered = over_ports == 0 && shared > 0 && clean > 0 && slow_hits == num_slow;
+    printf("gather cosim: grid %d, %d walked beats of %d, %d steps share a bank, %d do not, %d exceed its ports, %d of %d slow slots walked: "
+           "%d of %zu forces differ", GRID, num_force_beats, num_beats, shared, clean, over_ports, slow_hits, num_slow, differ, expect.size());
     if (first >= 0)
         printf(" (first: walked slot %d, got %.9g, expect %.9g)", first, force[first / 16].v[first % 16], expect[first]);
     const bool ok = differ == 0 && covered;

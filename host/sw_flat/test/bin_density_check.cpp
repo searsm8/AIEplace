@@ -20,6 +20,7 @@
 
 #include "density_inputs.hpp"
 #include "modules/bin_density_CU.hpp"
+#include "format/field_tiles.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -62,7 +63,7 @@ DeviceOut run_device(const Placer& placer, const DensityInputs& in, const std::v
                            placer.bins, placer.bin_w, placer.bin_h, in.inv_bin_w, in.inv_bin_h, in.fixed_scale, in.rho_unit, in.overflow_cap,
                            rho.data(), out.excess);
     out.rho.resize((size_t)placer.bins * placer.bins);
-    std::memcpy(out.rho.data(), rho.data(), out.rho.size() * sizeof(float));
+    fieldtile::from_tiles(&rho[0].v[0], out.rho.data(), placer.bins);   // the CU drains rho in 32 x 32 tiles. Meow.
     return out;
 }
 

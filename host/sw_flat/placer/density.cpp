@@ -192,7 +192,11 @@ void Placer::deposit_float(std::vector<std::vector<float>>& density)
 }
 
 // compute_a_uv_DCT + compute_eField_DCT on the bin density map. Meow.
-void Placer::field_solve(std::vector<std::vector<float>>& density) { field_solve(density, efield); }
+void Placer::field_solve(std::vector<std::vector<float>>& density)
+{
+    if (field_source) field_source(density, efield);
+    else field_solve(density, efield);
+}
 
 // The same into field, so a device host can solve from the device's rho without touching the golden's efield. Meow.
 void Placer::field_solve(std::vector<std::vector<float>>& density, std::vector<Gradient>& field) const

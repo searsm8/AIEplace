@@ -29,6 +29,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -59,6 +60,7 @@ struct PlacerConfig {
     int   ignore_net_degree = 96;                // #46: the record stream's largest net. Meow.
     int   random_seed = -1;
     int   partition_fm_passes = 1;               // slot layout only; never changes the arithmetic
+    int   slot_capacity = 1 << 20;     // a chunk's slots; default the device's SLOT_CAPACITY (slot_arrays.hpp). Checks lower it to split a small design. Meow.
     float density_weight_init_multiplier = 0, density_weight_min_step = 0, density_weight_max_step = 0;
     float density_weight_worsening_hpwl_norm = -1.0f;
     int   adaptation_window = 0, density_jolt_interval = 1000;
@@ -190,6 +192,11 @@ struct Placer {
     uint32_t fixed_overflow_cap = 0;   // deposit = "fixed": the overflow cap bin_w * bin_h * td, in fixed units
     uint64_t snapshot_excess = 0;      // deposit = "fixed": the last deposit's B' excess, what the device returns
     std::vector<Gradient> efield;
+    // Set only by a check (placer_pl_check): replaces field_solve(density), so the golden can run on the device's
+    // field. Unset, the placer is unchanged. Meow.
+    std::function<void(std::vector<std::vector<float>>& density, std::vector<Gradient>& field)> field_source;
+    // The same for the WL gradient, on probe_grad as compute_hpwl_partials leaves it (borrowed rows not yet merged). Meow.
+    std::function<void(std::vector<Gradient>& probe_grad)> gradient_source;
     float snapshot_overflow = 0;       // overflow_map = "snapshot": the last compute_electric_fields' reduction
     int   num_movable_macros = 0, formula_bins_per_row = 0;
     float total_movable_area = 0;

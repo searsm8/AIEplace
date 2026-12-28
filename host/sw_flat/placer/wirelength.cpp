@@ -20,7 +20,12 @@ void Placer::compute_hpwl_partials()
     if (cfg.wa_sums_tree) compute_stream_partials();
     else compute_net_partials();
     if (nan_detected) return;
-    if (cfg.grad_merge_stream) { merge_stream_gradient(); if (cfg.wa_fixed_compare) compare_fixed_gradient(); return; }
+    if (cfg.grad_merge_stream) {
+        merge_stream_gradient();
+        if (cfg.wa_fixed_compare) compare_fixed_gradient();
+        if (gradient_source) gradient_source(next.probe_grad);
+        return;
+    }
     if (cfg.wa_sums_tree)
         for (size_t lane = 0; lane < stream.lane_pin.size(); lane++)
             if (stream.lane_pin[lane] >= 0) pin_partials[stream.lane_pin[lane]] = lane_grad[lane];

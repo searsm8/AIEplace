@@ -269,11 +269,18 @@ int main(int argc, char** argv)
         ok &= report_norm("[C] gden_L1", plalgo::combine_norm(norms, plalgo::NORM_GDEN), p.last_gden_L1);
         return ok;
     };
+    // The device's rho in column order: the CU drains it in 32 x 32 tiles. Meow.
+    auto rho_column_order = [&]() {
+        std::vector<float> column(grid_bins_sq);
+        fieldtile::from_tiles(&rho[0].v[0], column.data(), p.bins);
+        return column;
+    };
     // [R] the device's rho and excess against the placer's deposit (which has just run). Meow.
     auto check_deposit = [&]() {
         Check bins;
+        const std::vector<float> rho_column = rho_column_order();
         for (long bin = 0; bin < grid_bins_sq; bin++)
-            bins.count(rho[bin / LANES].v[bin % LANES], (float)p.bin_fixed[bin] * p.fixed_unit);
+            bins.count(rho_column[bin], (float)p.bin_fixed[bin] * p.fixed_unit);
         bool ok = report("[R] DEPOSIT rho", bins);
         ok &= report_int("[R] DEPOSIT overflow excess", (long long)overflow_excess, (long long)p.snapshot_excess);
         return ok;
@@ -282,8 +289,9 @@ int main(int argc, char** argv)
     std::vector<sw_flat::Gradient> host_field;
     auto solve_field = [&](bool refresh) {
         std::vector<std::vector<float>> map(p.bins, std::vector<float>(p.bins));
+        const std::vector<float> rho_column = rho_column_order();
         for (int col = 0; col < p.bins; col++)
-            for (int row = 0; row < p.bins; row++) { const long bin = (long)col * p.bins + row; map[col][row] = rho[bin / LANES].v[bin % LANES]; }
+            for (int row = 0; row < p.bins; row++) map[col][row] = rho_column[(size_t)col * p.bins + row];
         host_field.assign(grid_bins_sq, {});
         p.field_solve(map, host_field);
         Check check;

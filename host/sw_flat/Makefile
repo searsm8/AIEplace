@@ -24,6 +24,7 @@
 #                         designs at grid <= 1024, 30 iterations in, with mutants (test/density_force_check.sh). JOBS=n.
 #   make check-efield     #45: efield_CU (field solve on the PL, AIE FFT stood in by software) vs Placer::field_solve
 #                         at grid 1024 on mgc_fft_a, adaptec1, bigblue4, rel_rms bounds (test/efield_check.sh).
+#   make check-efield-aie #45: efield_aie_CU (PL moves data, AIE lane math) vs Placer::field_solve, + x86sim (EFIELD_MATH_X86SIM)
 #   make check-geert-field  #45: Geert's 96-lane field solve (origin/geert v4, his PL code unchanged, AIE FFT stood
 #                         in by software) vs Placer::field_solve, same designs (test/geert_field_check.sh). Meow.
 #   make geert-card       #45: Geert's field solve on synthetic rho (test/geert_card.sh): offline, his PL code with a
@@ -89,7 +90,7 @@ NETLIST_DIR  = $(BUILD)/netlists
 NETLISTS     = $(foreach d,$(DESIGNS),$(NETLIST_DIR)/$(subst /,_,$(d)).netlist)
 suite_of     = $(firstword $(subst _, ,$(1)))
 
-.PHONY: check-density-chain density-chain-xrt check-efield check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean check-top-full check-top-full-float
+.PHONY: check-density-chain density-chain-xrt check-efield check-efield-aie check-geert-field geert-card check-wa-fixed check-device-loop device check-iteration-update check-top check-update-traffic check-database check-layout netlists placer check-placer check-bin-density check-overflow-map gradient-bench lane-model bank-fifo-model gather-read-model check-density-force check-separable-force check-record-stream hpwl-gradient-xrt clean check-top-full check-top-full-float
 check-wa-fixed: $(BUILD)/sw_flat_place
 	bash test/wa_fixed_check.sh
 
@@ -120,6 +121,15 @@ check-efield: $(BUILD)/efield_check
 
 $(BUILD)/efield_check.o: CPPFLAGS += -I$(REPO)/pl/test -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label
 $(BUILD)/efield_check: $(BUILD)/flat_database.o $(BUILD)/efield_check.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+
+# #45: efield_aie_CU (the PL only moves data; aie/efield_math does the math) vs Placer::field_solve, the AIE lane in
+# C++ and, with EFIELD_MATH_X86SIM set, the AIE graph in x86sim (test/efield_aie_check.sh). Meow.
+check-efield-aie: $(BUILD)/efield_aie_check
+	bash test/efield_aie_check.sh
+
+$(BUILD)/efield_aie_check.o: CPPFLAGS += -I$(REPO)/pl/test -isystem $(HLS_INC) -Wno-unknown-pragmas -Wno-unused-label
+$(BUILD)/efield_aie_check: $(BUILD)/flat_database.o $(BUILD)/efield_aie_check.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 
 # #45: deposit -> field -> gather as one chain (test/density_chain.cpp), the kernel tops in g++ vs sw_flat at grid
@@ -293,6 +303,85 @@ $(BUILD)/device_loop_check_fixed.o: test/device_loop_check.cpp
 $(BUILD)/device_loop_check_fixed: $(BUILD)/flat_database.o $(BUILD)/device_loop_check_fixed.o $(BUILD)/device_loop_fixed.o $(PLACER_LIB) $(COMMON_OBJS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
 $(BUILD)/device_loop_check_fixed_xrt: $(BUILD)/flat_database.o $(BUILD)/device_loop_check_fixed.o $(BUILD)/device_loop_fixed_xrt.o $(PLACER_LIB) $(COMMON_OBJS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+
+# placer_pl (#45): the three-kernel xclbin's loop (placer_pl_loop.cpp), R24n36 only. Without XRT the kernels run as
+# their g++ models; efield_model.o is efield_CU on the AIE stand-in, in a unit of its own (real HLS headers).
+#   make check-placer-pl [BACKEND=model|xrt] [FIELD=device|host] [DESIGNS=...]   test/placer_pl_check.sh
+#   make placer-pl-host                                                          build/placer_pl_host[_xrt]
+# Meow.
+.PHONY: check-placer-pl placer-pl-host
+PLACER_PL_SUFFIX = $(if $(filter xrt,$(BACKEND)),_xrt)
+check-placer-pl: $(BUILD)/placer_pl_check$(PLACER_PL_SUFFIX)
+	BACKEND=$(BACKEND) TARGET=$(TARGET) FIELD=$(FIELD) bash test/placer_pl_check.sh $(DESIGNS)
+placer-pl-host: $(BUILD)/placer_pl_host $(BUILD)/placer_pl_host_xrt
+$(BUILD)/efield_model.o: CPPFLAGS += $(CHAIN_FLAGS)
+$(BUILD)/placer_pl_loop.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/placer_pl_loop_xrt.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker -I$(XILINX_XRT)/include -DPLACER_PL_XRT $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/placer_pl_check.o: test/placer_pl_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) -Ipacker $(FIXED_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/placer_pl_main.o: placer_pl_main.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
+PLACER_PL_DEPS = $(BUILD)/flat_database.o $(BUILD)/efield_model.o $(PLACER_LIB) $(COMMON_OBJS)
+$(BUILD)/placer_pl_check: $(BUILD)/placer_pl_check.o $(BUILD)/placer_pl_loop.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/placer_pl_check_xrt: $(BUILD)/placer_pl_check.o $(BUILD)/placer_pl_loop_xrt.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+$(BUILD)/placer_pl_host: $(BUILD)/placer_pl_main.o $(BUILD)/placer_pl_loop.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS)
+$(BUILD)/placer_pl_host_xrt: $(BUILD)/placer_pl_main.o $(BUILD)/placer_pl_loop_xrt.o $(PLACER_PL_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+
+# full_card (#45): the same loop on full_card.xclbin (pl/synth/full_card, -DFULL_CARD): float, the field and the WL
+# gradient on their AIE movers. wa_mover_model.o is the xclbin's own gradient kernel, from the commit its .xo was built
+# at; WA_MOVER_SRC is that commit's tree (stage_host.sh sends it to a host without the git history).
+#   make check-full-card [FULL_CARD_DESIGNS=ispd2005/adaptec1]   the offline gate, g++ models end to end: smoke, bit-exact
+#                               loop, mutants (test/full_card_check.sh)
+#   make full-card-xrt          build/full_card_{check,host}_xrt, the card's two programs
+# Meow.
+.PHONY: check-full-card full-card-xrt
+WA_MOVER_REV  = af43960
+WA_MOVER_SRC ?= $(BUILD)/wa_mover_src
+WA_GIT_DIR   ?= /home/msears/phd/AIEplace/.git
+check-full-card: $(BUILD)/full_card_check $(BUILD)/full_card_host
+	bash test/full_card_check.sh $(FULL_CARD_DESIGNS)
+full-card-xrt: $(BUILD)/full_card_check_xrt $(BUILD)/full_card_host_xrt
+$(BUILD)/wa_mover_src/pl/test/wa_aie_model.hpp:
+	@mkdir -p $(BUILD)/wa_mover_src
+	git --git-dir=$(WA_GIT_DIR) archive $(WA_MOVER_REV) pl aie/wa_group/src | tar -xm -C $(BUILD)/wa_mover_src
+FULL_CARD_FLAGS = -Ipacker -DFULL_CARD -Wno-unknown-pragmas
+$(BUILD)/wa_mover_model.o: wa_mover_model.cpp $(WA_MOVER_SRC)/pl/test/wa_aie_model.hpp
+	$(CXX) -I. -I$(WA_MOVER_SRC)/pl/src -I$(WA_MOVER_SRC)/pl/test -I$(WA_MOVER_SRC)/pl/synth/hpwl_gradient_aie_CU \
+	    -I$(WA_MOVER_SRC)/aie/wa_group/src -DPL_AIE_TILES_PER_PLIO=28 $(CXXFLAGS) -ffp-contract=off -pthread -Wno-unknown-pragmas -c $< -o $@
+$(BUILD)/full_card_field.o: efield_model.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(CHAIN_FLAGS) -DFULL_CARD $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_loop.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_loop_xrt.o: placer_pl_loop.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) -I$(XILINX_XRT)/include -DPLACER_PL_XRT $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_check.o: test/placer_pl_check.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) $(CXXFLAGS) -c $< -o $@
+$(BUILD)/full_card_main.o: placer_pl_main.cpp
+	@mkdir -p $(BUILD)
+	$(CXX) $(CPPFLAGS) $(FULL_CARD_FLAGS) $(CXXFLAGS) -c $< -o $@
+FULL_CARD_DEPS = $(BUILD)/flat_database.o $(BUILD)/full_card_field.o $(BUILD)/wa_mover_model.o $(PLACER_LIB) $(COMMON_OBJS)
+$(BUILD)/full_card_check: $(BUILD)/full_card_check.o $(BUILD)/full_card_loop.o $(FULL_CARD_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -pthread
+$(BUILD)/full_card_host: $(BUILD)/full_card_main.o $(BUILD)/full_card_loop.o $(FULL_CARD_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) -pthread
+$(BUILD)/full_card_check_xrt: $(BUILD)/full_card_check.o $(BUILD)/full_card_loop_xrt.o $(FULL_CARD_DEPS)
+	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
+$(BUILD)/full_card_host_xrt: $(BUILD)/full_card_main.o $(BUILD)/full_card_loop_xrt.o $(FULL_CARD_DEPS)
 	$(CXX) $(LDFLAGS) $^ -o $@ $(LDLIBS) $(DEVICE_XRT_LIBS)
 
 check-placer: $(BUILD)/sw_flat_place

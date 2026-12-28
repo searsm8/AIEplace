@@ -188,10 +188,12 @@ phases:
                         fixed_scale, rho_unit, overflow_cap, rho, excess, rho_URAM);
             *overflow_excess = excess;
         } else if (phase == PHASE_GATHER_X || phase == PHASE_GATHER_Y) {
+            // A selected pointer, which HLS handles badly; this one-kernel top is superseded by update_CU.cpp and is kept
+            // compiling for its g++ gate only. Meow.
             const int axis = phase == PHASE_GATHER_Y;
             density_force_slots(next_probe_x, next_probe_y, footprint_idx, slow_slots, num_slow, footprints, num_footprints,
                                 field + axis * grid_beats, grid_bins, bin_w, bin_h, inv_bin_w, inv_bin_h, force_lambda,
-                                num_chunks, chunks, filler_beat_offset, num_filler_beats, rho_URAM, axis, force_x, force_y);
+                                num_chunks, chunks, filler_beat_offset, num_filler_beats, rho_URAM, axis ? force_y : force_x);
         } else {
             update_combine_CU(phase == PHASE_COMBINE_Y, num_chunks, chunks, owners, fused_ops, filler_beat_offset, num_filler_beats,
                               movable, force_x, force_y, cur_grad_x, cur_grad_y, next_grad_x, next_grad_y,

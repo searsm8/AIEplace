@@ -17,6 +17,14 @@
 #include "efield_aie_standin.hpp"
 #include "field_solve_reference.hpp"
 #include "card_bench.hpp"
+#ifdef EFIELD_AIE
+// -DEFIELD_AIE: efield_aie_CU (the PL moves data, aie/efield_math does the math) instead of efield_CU, same verdicts.
+// The model stays efield_CU in g++: efield_aie_CU with its lane model is bit-identical to it (efield_aie_CU_test). Meow.
+#include "efield_aie_lane_standin.hpp"
+#define EFIELD_KERNEL "efield_aie_CU_top:{efield_aie_CU_top_1}"
+#else
+#define EFIELD_KERNEL "efield_CU_top:{efield_CU_top_1}"
+#endif
 
 #include <chrono>
 #include <cmath>
@@ -71,7 +79,9 @@ Memory fresh_memory(const std::vector<std::vector<float>>& rho) {
     Memory memory((size_t)NUM_REGIONS * MATRIX_BEATS);
     float* all = &memory[0].v[0];
     std::fill(all, all + memory.size() * pinrec::LANES, std::numeric_limits<float>::quiet_NaN());
-    for (int c = 0; c < GRID; c++) std::memcpy(all + (size_t)c * GRID, rho[c].data(), GRID * sizeof(float));
+    std::vector<float> column_order((size_t)GRID * GRID);
+    for (int c = 0; c < GRID; c++) std::memcpy(&column_order[(size_t)c * GRID], rho[c].data(), GRID * sizeof(float));
+    fieldtile::to_tiles(column_order.data(), all, GRID);   // RHO in tiles, as bin_density_CU drains it. Meow.
     return memory;
 }
 
@@ -82,7 +92,7 @@ struct Device {
     xrt::kernel kernel;
     xrt::bo bo;
     Device(const std::string& bdf, const std::string& xclbin)
-        : device(bdf), uuid(device.load_xclbin(xclbin)), kernel(device, uuid, "efield_CU_top:{efield_CU_top_1}"),
+        : device(bdf), uuid(device.load_xclbin(xclbin)), kernel(device, uuid, EFIELD_KERNEL),
           bo(device, (size_t)NUM_REGIONS * MATRIX_BEATS * sizeof(pinrec::SlotBeat), xrt::bo::flags::normal,
              kernel.group_id(0)) {}
 
@@ -121,10 +131,17 @@ struct Device {
 
     bool launch(Memory& memory, float forward_scale, double& ms) {
         resident = memory;
+#ifdef EFIELD_AIE
+        efield_test::AieLaneStandin standin;
+        standin.in_double = false;
+        const auto start = std::chrono::steady_clock::now();
+        efield_test::run_efield_aie(memory, forward_scale, standin);
+#else
         efield_test::AieStandin standin;
         standin.in_double = false;
         const auto start = std::chrono::steady_clock::now();
         efield_test::run_efield(memory, forward_scale, standin);
+#endif
         ms = ms_since(start);
         const bool ok = standin.leftover_beats() == 0 && standin.protocol_errors == 0;
         if (!ok) printf("FAIL stand-in streams: leftover %ld, protocol errors %ld\n", standin.leftover_beats(),

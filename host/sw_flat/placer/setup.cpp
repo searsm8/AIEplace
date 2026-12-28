@@ -19,8 +19,6 @@ namespace sw_flat {
 
 namespace {
 
-constexpr long SLOT_CAPACITY = 1L << 20;   // pl/src/modules/hpwl_gradient/slot_arrays.hpp SLOT_CAPACITY
-
 [[noreturn]] void fail(const std::string& why)
 {
     fprintf(stderr, "sw_flat: %s\n", why.c_str());
@@ -65,6 +63,7 @@ PlacerConfig read_placer_config(const std::string& path)
     c.ignore_net_degree = params["ignore_net_degree"].value_or(c.ignore_net_degree);
     c.random_seed      = params["random_seed"].value_or(c.random_seed);
     c.partition_fm_passes = params["partition_fm_passes"].value_or(c.partition_fm_passes);
+    c.slot_capacity    = params["slot_capacity"].value_or(c.slot_capacity);
     c.density_weight_init_multiplier = require<float>(cfg, "params", "density_weight_init_multiplier");
     c.density_weight_min_step = require<float>(cfg, "params", "density_weight_min_step");
     c.density_weight_max_step = require<float>(cfg, "params", "density_weight_max_step");
@@ -155,7 +154,7 @@ void Placer::setup(const PlacerConfig& config)
 
     packer::Config packer_cfg;
     packer_cfg.partition_fm_passes = cfg.partition_fm_passes;
-    chunked = packer::encode_chunked(to_netlist(design, movable_macro, design.name), packer_cfg, SLOT_CAPACITY);
+    chunked = packer::encode_chunked(to_netlist(design, movable_macro, design.name), packer_cfg, cfg.slot_capacity);
     if (!chunked.fits) fail("encode_chunked found no chunking");
     layout = build_slot_layout(design, chunked, fillers);
 
