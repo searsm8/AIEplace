@@ -1,28 +1,30 @@
 # Tasks
 
-**Active Task (2026-12-09): #45 — a placement loop on the card.** The full state is in summary.md under
-"Where pl_algo stands". What is left, in order: [[REPORT_project_status_and_workflow_20261208.md]] §4.
-- **Now:**
-  - Session `aie-vs-pl-grad` (branch `claude/aie-vs-pl-grad-*`): why the AIE WA gradient is 3.7× slower than
-    the PL CU. It feeds the PL-vs-AIE gradient choice.
-  - Session `density-squeeze` (`claude/density-squeeze-2caff9`): route the density kernel in the full design's
-    footprint.
+**Active Task (2026-12-28): #45 — a finished, faster placement on the card.** Full iterations run on the VCK5000 since 12-24 and match
+sw_flat, at 97.4 ms per iteration on bigblue4. The full state is in summary.md under "Where pl_algo stands".
 - **Next:**
-  1. Merge aie-hpwl-grad, aie-field-math and density-squeeze/placer-pl into `pl_algo`, then run the gates.
-  2. One xclbin holding every stage.
-  3. The `placer_pl` loop on the card, checked against `check-placer-pl`.
+  1. Drain the Card Queue (below): time the earlier gathers, run adaptec1 to convergence, time the two-port gradients.
+  2. Burst STEP's `next_probe` writes and COMBINE's `next_grad` reads in `update_CU` ([[REPORT_45_full_card_host_20261223.md]] §0b).
+  3. Relink the full design with 8x14 or 16x7. full_card pins its gradient sources at `af43960` (4x28), and the newer pump moved
+     `records_b` to arg 4, so host and xclbin must change together.
   4. Full GP, then `dse.py` legal-vs-legal vs XPlace.
   5. Time and energy against XPlace on the GPU.
 - **Waiting on Mark:**
-  - PL vs AIE gradient;
-  - a 200 MHz floor for the first full loop;
+  - 8x14 (93.1 K LUT, WNS +0.008 ns) or 16x7 (123.2 K LUT, WNS +0.003 ns), both two-port;
   - the thesis claim (speed, energy or characterization);
-  - a card booking;
+  - a Card Window;
   - the talk with Geert before the merge to `main`.
-- **Card queue:** none open. Sessions list theirs in their inbox file. To run a card job by hand, use
-  `pl/card/Makefile` (`make run-vck|report|analyzer DESIGN=geert|efield`, 12-07).
-- **Branch status:** `.claude/0_WORKFLOW/inbox/<branch>.md`. Fold it in here when the branch merges, then
-  delete the file.
+- **Card Queue:**
+  1. Full design, 1 hour, READY. On vck: `cd ~/full_card_host && bash pl/synth/full_card/run_card.sh`. bigblue4 timing with the earlier
+     gathers, the gradient alone, bigblue4 1 iteration vs sw_flat, adaptec1 to convergence.
+  2. Two-port 8x14 and 16x7 gradients, READY. Host from `dc5bd5f` or later; for each
+     `/pub/scratch/msears/wa_route_2port_p{8x14,16x7}_20261210/wa_aie.xclbin`, in `host/sw_flat`:
+     `XRT_DEVICE_BDF=0000:c1:00.1 CHECK=$PWD/build/aie_gradient_card AIE_GRADIENT_XCLBIN=<xclbin> bash
+     test/aie_gradient_check.sh ispd2015/mgc_fft_a ispd2005/adaptec1 ispd2005/bigblue4`. Model: bigblue4 4.49 / 4.37 ms.
+  3. PL gradient power (build L's `hpwl_gradient_CU_top.xclbin`), the partner for the AIE's 507 mJ (4x28) and 154 mJ (16x7) a launch.
+- **Card lesson:** a hung launch wedges the card's AIE side, and reloading the same xclbin does not clear it. Load a different
+  xclbin first. `combined_card.xclbin` needs the 12-08 kit's host, not the current one.
+- **Branch status:** sessions still on a branch write `.claude/0_WORKFLOW/inbox/<branch>.md`; fold it in here when it merges.
 - The dated 10-29 → 12-07 paragraphs that stood here moved verbatim to journal.md under 2026-12-09. Meow.
 
 Open work, one section per task. **Status lives here; evidence lives in a

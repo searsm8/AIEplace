@@ -1,5 +1,5 @@
 # Summary — project status at a glance
-*Updated 2026-12-09. Branch `pl_algo`. If this file and the code disagree, the code wins — say so.*
+*Updated 2026-12-28. Branch `pl_algo`. If this file and the code disagree, the code wins — say so.*
 > **Soft cap — one in, one out.** Current state only, ~2 screens. To add a line, remove one:
 > superseded snapshots & dated "Closed" narration → [[journal.md]]; finished task sections → [[history.md]].
 > If it's done and no longer live context, it isn't "where things stand" — evict it.
@@ -60,7 +60,7 @@
     legal solutions by 2.6% on the 11 unfenced designs and 12.5% on the fenced 9.
   → [[_NEW_REPORT_26_fence_regions_20260811.md]]
 
-## Where pl_algo stands — THE ACTIVE THREAD (state 2026-12-09)
+## Where pl_algo stands — THE ACTIVE THREAD (state 2026-12-28)
 - **#45 — integration in `/AIEplace/pl`.** These are standing decisions (Mark, 10-06):
   - slot order for every per-node array;
   - one parse feeds both the software and the PL;
@@ -81,31 +81,23 @@
     card (12-08, branches below).
 
   **The 11-02 blocker is gone:** the AIE FFT no longer goes wrong after the first frame.
-- **Not done: a placement loop on the card.**
-  - One kernel (`ft_pb`) peaks at ~220 MHz with slices at 89 % ([[HANDOFF_45_full_top_20261117.md]] §4.6).
-  - Multi-kernel `placer_pl`: 3-4 kernels and a host loop. Its model gate `check-placer-pl` is bit-exact with
-    the device field injected. It went through 10 link tries, and the outcome of try 10 is not recorded.
-- **Gradient: PL or AIE?**
-  - The AIE WA gradient takes 133 DSP and 76 K LUT, against 826 and 141 K for the float CU.
-  - It is 3.7× slower: bigblue4 15.7 ms per axis vs 4.26 ms.
-  - Session `aie-vs-pl-grad` (12-09) is explaining the gap.
-  - The gather stays on the PL (Mark 12-03; the AIE was ~5× too slow).
-- **Unmerged branches (12-09):**
-  - `claude/aie-hpwl-grad-38318e`;
-  - `claude/aie-field-math-38c272`;
-  - `claude/density-squeeze-2caff9`, which carries `claude/placer-pl-8832fa` (its session is running);
-  - `claude/aie-gather-math-e0fbf2`, a report only;
-  - stale: `claude/bin-density-cu-4fbfc0` and `claude/update-margin-ed7d28`.
-
-  Per-branch status lives in `.claude/0_WORKFLOW/inbox/`.
-- **Iteration time, estimated from the measured stage times (bigblue4):** ~40 ms with the PL gradient and
-  ~63 ms with the AIE gradient, vs XPlace's 10 ms on a 3090. The plan to take the density chain to 10 ms is
-  parked ([[PLAN_45_density_chain_10ms_20261126.md]]). Energy is the likelier thesis claim; XPlace's GPU joules
-  per iteration have not been measured yet.
-- **Waiting on Mark:**
-  - PL vs AIE gradient in the integrated build;
-  - a 200 MHz floor for the first full-loop build;
-  - the thesis claim: speed, energy or characterization.
+- 🏆 **The whole design runs full iterations on the VCK5000 (2026-12-24, `full_card_12`, 200 MHz)** and matches sw_flat:
+  - fft_a (1 and 10 iterations) and adaptec1 (10): bit-exact, except the field (rel_rms ≤ 2.8e-7) and gradient (≤ 2.8e-6).
+  - bigblue4: the 29-iteration trace ends within 1.3e-5 of sw_flat's HPWL. Its cell positions were not compared.
+  - **97.4 ms per iteration on bigblue4** (grid 1024), vs XPlace's 10 ms on a 3090. STEP 13.0, gradient 34.4 beside deposit
+    15.5 + field 2.8, gathers 27.5, COMBINE 18.6, host schedule 3.6. [[REPORT_45_full_card_host_20261223.md]]
+- **Not done: a finished placement on the card.** The longest run stopped at 30 iterations, overflow 0.869 (stop test 0.07).
+- **Known speedups, not yet on the card:** gathers beside the gradient (host only, coded, est. ~81 ms); burst STEP's and
+  COMBINE's two slow streams (est. ~69 ms with both, new link); the wider AIE gradient below; density back to 4 lanes.
+- **Gradient: the AIE, decided (Mark, 2026-12-10).** full_card_12 carries the old 4x28 layout (15.7 ms per axis on bigblue4).
+  Wider PLIO alone on the card: **16x7 4.70 ms, 8x14 4.98 ms**, vs the PL's 4.26. Two-port builds of both route at 250 MHz, not run
+  yet. The gather stays on the PL (Mark 12-03). [[REPORT_45_aie_vs_pl_gradient_20261209.md]]
+- **Merged into `pl_algo` 2026-12-28:** full-card-host (with density-squeeze, cut-the-fat, aie-field-math, placer-pl), aie-vs-pl-grad
+  (with aie-hpwl-grad), iteration-animation. **Still separate:** `u55c`, `claude/u55c-migration-plan-c3a9f8`,
+  `claude/youthful-wilson-bec6cd` and `claude/v80-pilot-18dd4d` (other chips, pushed); `claude/aie-gather-math-e0fbf2`,
+  `claude/bin-density-cu-4fbfc0`, `claude/update-margin-ed7d28` and `bin-density-real-fixtures` (local only, keep or drop).
+- **Waiting on Mark:** 8x14 or 16x7 for the next full link; the thesis claim (speed, energy or characterization); a Card Window;
+  the talk with Geert before `pl_algo` goes to `main`.
 
   → what is left, in order: [[REPORT_project_status_and_workflow_20261208.md]] §4 (supersedes the steps in
   [[PLAN_project_completion_20261110.md]]); [[PLAN_45_integration_20261006.md]]

@@ -17,6 +17,65 @@ status. **Never rewrite an entry; annotate.** The retraction trail is the point.
 
 ---
 
+## 2026-12-28 — the 12-09 #45 snapshot, shed when the milestone branches merged
+
+Superseded by the first full iterations on the card (12-24) and Mark's AIE gradient decision (12-10). Verbatim. Meow.
+
+### summary.md
+
+- **Not done: a placement loop on the card.**
+  - One kernel (`ft_pb`) peaks at ~220 MHz with slices at 89 % ([[HANDOFF_45_full_top_20261117.md]] §4.6).
+  - Multi-kernel `placer_pl`: 3-4 kernels and a host loop. Its model gate `check-placer-pl` is bit-exact with
+    the device field injected. It went through 10 link tries, and the outcome of try 10 is not recorded.
+- **Gradient: PL or AIE?**
+  - The AIE WA gradient takes 133 DSP and 76 K LUT, against 826 and 141 K for the float CU.
+  - It is 3.7× slower: bigblue4 15.7 ms per axis vs 4.26 ms.
+  - Session `aie-vs-pl-grad` (12-09) is explaining the gap.
+  - The gather stays on the PL (Mark 12-03; the AIE was ~5× too slow).
+- **Unmerged branches (12-09):**
+  - `claude/aie-hpwl-grad-38318e`;
+  - `claude/aie-field-math-38c272`;
+  - `claude/density-squeeze-2caff9`, which carries `claude/placer-pl-8832fa` (its session is running);
+  - `claude/aie-gather-math-e0fbf2`, a report only;
+  - stale: `claude/bin-density-cu-4fbfc0` and `claude/update-margin-ed7d28`.
+
+  Per-branch status lives in `.claude/0_WORKFLOW/inbox/`.
+- **Iteration time, estimated from the measured stage times (bigblue4):** ~40 ms with the PL gradient and
+  ~63 ms with the AIE gradient, vs XPlace's 10 ms on a 3090. The plan to take the density chain to 10 ms is
+  parked ([[PLAN_45_density_chain_10ms_20261126.md]]). Energy is the likelier thesis claim; XPlace's GPU joules
+  per iteration have not been measured yet.
+- **Waiting on Mark:**
+  - PL vs AIE gradient in the integrated build;
+  - a 200 MHz floor for the first full-loop build;
+  - the thesis claim: speed, energy or characterization.
+
+
+### tasks.md
+
+**Active Task (2026-12-09): #45 — a placement loop on the card.** The full state is in summary.md under
+"Where pl_algo stands". What is left, in order: [[REPORT_project_status_and_workflow_20261208.md]] §4.
+- **Now:**
+  - Session `aie-vs-pl-grad` (branch `claude/aie-vs-pl-grad-*`): why the AIE WA gradient is 3.7× slower than
+    the PL CU. It feeds the PL-vs-AIE gradient choice.
+  - Session `density-squeeze` (`claude/density-squeeze-2caff9`): route the density kernel in the full design's
+    footprint.
+- **Next:**
+  1. Merge aie-hpwl-grad, aie-field-math and density-squeeze/placer-pl into `pl_algo`, then run the gates.
+  2. One xclbin holding every stage.
+  3. The `placer_pl` loop on the card, checked against `check-placer-pl`.
+  4. Full GP, then `dse.py` legal-vs-legal vs XPlace.
+  5. Time and energy against XPlace on the GPU.
+- **Waiting on Mark:**
+  - PL vs AIE gradient;
+  - a 200 MHz floor for the first full loop;
+  - the thesis claim (speed, energy or characterization);
+  - a card booking;
+  - the talk with Geert before the merge to `main`.
+- **Card queue:** none open. Sessions list theirs in their inbox file. To run a card job by hand, use
+  `pl/card/Makefile` (`make run-vck|report|analyzer DESIGN=geert|efield`, 12-07).
+- **Branch status:** `.claude/0_WORKFLOW/inbox/<branch>.md`. Fold it in here when the branch merges, then
+  delete the file.
+
 ## 2026-12-28 — paragraphs the milestone branch had added to the old #45 status
 
 Written on `claude/density-squeeze-2caff9` and `claude/aie-field-math-38c272` before the 12-09 refresh, and superseded
